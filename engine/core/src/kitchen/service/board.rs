@@ -15,7 +15,6 @@ pub(super) struct BoardJob {
 impl BoardJob {
     fn required(&self) -> Option<CutStyle> {
         match (self.source, self.inputs[0].item) {
-            (Some(PreparationState::PoachedChicken), _) => Some(CutStyle::Slice),
             (_, Item::Ginger) => Some(CutStyle::Shred),
             _ => None,
         }
@@ -138,6 +137,9 @@ impl Room {
                 if job.required().is_some_and(|s| s != style) {
                     return Err("这份食材需要另一种刀法");
                 }
+                if job.source == Some(PreparationState::PoachedChicken) && style == CutStyle::Dice {
+                    return Err("熟鸡可切件或拆丝");
+                }
                 job.style = Some(style);
                 Ok(style.label())
             }
@@ -186,7 +188,11 @@ impl Room {
                 if !spoiled {
                     let state = match job.source {
                         Some(PreparationState::PoachedChicken) if job.ready => {
-                            PreparationState::ChickenPieces
+                            if job.style == Some(CutStyle::Shred) {
+                                PreparationState::ChickenShreds
+                            } else {
+                                PreparationState::ChickenPieces
+                            }
                         }
                         Some(source) => source,
                         None => PreparationState::Cut(job.style.unwrap()),

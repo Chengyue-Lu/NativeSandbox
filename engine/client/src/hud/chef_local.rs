@@ -67,7 +67,12 @@ pub(super) fn choices(
             {
                 continue;
             }
-            let visible = rule.load.iter().find_map(|&input| match input {
+            let portions = rule.load_for(|state| {
+                preps
+                    .iter()
+                    .any(|p| p.local && p.spoilage < 100 && p.state == state)
+            });
+            let visible = portions.iter().find_map(|&input| match input {
                 Input::Stock(n) if n.measure == kitchen::Measure::Piece => staging
                     .iter()
                     .flatten()
@@ -81,7 +86,9 @@ pub(super) fn choices(
             });
             let spice = player.chef_spice_rack(game.world(), panel.anchor);
             let available = visible.or_else(|| {
-                (process == Process::Sauce)
+                portions
+                    .iter()
+                    .all(|i| matches!(i,Input::Stock(n) if n.measure==kitchen::Measure::Seasoning))
                     .then(|| {
                         spice?
                             .slots()
@@ -93,7 +100,7 @@ pub(super) fn choices(
                     .flatten()
             });
             if let Some(icon) = available {
-                let missing = rule.load.iter().find(|&&input| match input {
+                let missing = portions.iter().find(|&&input| match input {
                     Input::Stock(n) if n.optional => false,
                     Input::Stock(n) if n.measure == kitchen::Measure::Seasoning => !spice
                         .is_some_and(|s| {
@@ -113,7 +120,7 @@ pub(super) fn choices(
                     }
                     _ => !preps
                         .iter()
-                        .any(|s| s.local && input.accepts(s.state, s.item)),
+                        .any(|s| s.local && s.spoilage < 100 && input.accepts(s.state, s.item)),
                 });
                 let label = if let Some(need) = missing {
                     format!("{} · 缺{}", rule.name, ingredient(*need))
@@ -150,7 +157,7 @@ pub(super) fn choices(
                 .any(|v| v.local && v.state == State::PoachedChicken)
             {
                 rows.push((
-                    "熟鸡切件".to_string(),
+                    "熟鸡切件或拆丝".to_string(),
                     Item::ChickenLeg,
                     Click::Action(Action::Board {
                         at,

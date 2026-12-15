@@ -160,6 +160,10 @@ pub enum PreparationState {
     PoachedChicken,
     RicePorridge,
     ChickenPieces,
+    ChickenShreds,
+    MeatFilling,
+    SushiVinegar,
+    PlainEgg,
     StockRice,
     PotatoMash,
     BeatenEgg,
@@ -179,7 +183,11 @@ impl PreparationState {
             Self::ChickenPieces => "熟鸡件",
             Self::StockRice => "鸡汤饭",
             Self::PotatoMash => "薯泥",
-            Self::BeatenEgg => "蛋液",
+            Self::ChickenShreds => "熟鸡丝",
+            Self::MeatFilling => "肉菜馅",
+            Self::SushiVinegar => "寿司醋",
+            Self::PlainEgg => "净蛋液",
+            Self::BeatenEgg => "调味蛋液",
             Self::VinegarRice => "醋饭",
             Self::SearedPatty => "煎肉饼",
             Self::ToastedBread => "烤面包片",
@@ -390,7 +398,10 @@ impl Recipe {
                             need(VEGETABLE, 1),
                         ],
                         None,
-                        lanes![note("分切熟肉和蔬菜", Board), note("铺料卷饼", Table)],
+                        lanes![
+                            note("肉切片或熟鸡拆丝，切菜", Board),
+                            note("铺料卷饼", Table)
+                        ],
                     )
                 }
             }
@@ -410,7 +421,7 @@ impl Recipe {
                         ],
                         Some(DinnerPlate),
                         lanes![
-                            note("肉菜切馅", Board),
+                            note("肉菜切丁", Board),
                             note("擀皮、包馅、压边", Rolling),
                             note("煎底、加水盖焖、收干", Pan)
                         ],

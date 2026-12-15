@@ -341,7 +341,7 @@ fn stage_missing(
                 && p.contents().iter().all(|&s| inv.food.fresh_enough(s))
                 && end.is_some_and(|p| p.rule().uses_part(view.state, view.item))
         })
-        .flat_map(|p| p.contents().iter().copied())
+        .flat_map(|p| p.contents().iter().map(move |s| (p.state, s.item)))
         .collect();
     let mut missing = false;
     let mut moved = false;
@@ -356,10 +356,15 @@ fn stage_missing(
                 let accepts = |stack: Stack| {
                     need.options.contains(&stack.item) && first_fruit != Some(stack.item)
                 };
-                if let Some(i) = ready.iter().position(|&s| accepts(s)) {
+                if let Some(i) = ready.iter().position(|&(state, item)| {
+                    (need.options.contains(&item) && first_fruit != Some(item))
+                        || (state == PreparationState::ChickenShreds
+                            && item == Item::ChickenLeg
+                            && need.options.contains(&Item::WhiteCutChicken))
+                }) {
                     let part = ready.remove(i);
                     if recipe == Recipe::SeasonalFruitPlate {
-                        first_fruit = Some(part.item);
+                        first_fruit = Some(part.1);
                     }
                     continue;
                 }

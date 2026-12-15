@@ -322,6 +322,8 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Entry::from_rule(Method::Processing, "在厨房出餐", "kitchen/menu.rs", parts);
         entry.note = if recipe == Recipe::HainanChickenRice {
             "浸鸡和焖饭可共用一座灶。完美挑战需两座灶。"
+        } else if recipe == Recipe::MeatWrap {
+            "也可以将浸熟的鸡腿直接拆丝，配切片蔬菜卷饼。"
         } else {
             "在工位按食材加工。可选调料从调味架点选。"
         };

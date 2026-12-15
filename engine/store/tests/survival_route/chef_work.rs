@@ -642,3 +642,219 @@ fn rice_and_water_can_be_saved_before_fish_is_even_available() {
     );
     assert_eq!(drawer_count(&g, t, Item::Rice), 0);
 }
+
+fn has_part(g: &Game, t: BlockPosition, state: kitchen::PreparationState) -> bool {
+    g.survival()
+        .unwrap()
+        .chef_preparations(g.world(), t)
+        .iter()
+        .any(|p| p.local && p.state == state)
+}
+
+#[test]
+fn prepare_filling_before_dough_and_reuse_it_once_without_seasoning_again() {
+    use kitchen::{PrepAction, PreparationState as S};
+    let mut g = camp();
+    let (t, _) = kitchen(&mut g);
+    let counter = t.checked_offset([0, 0, 1]).unwrap();
+    let board = counter.checked_offset([0, 1, 0]).unwrap();
+    place(&mut g, counter, Item::KitchenCounter);
+    place(&mut g, board, Item::KitchenRollingBoard);
+    install_spice_rack(&mut g, t);
+    give(&mut g, Item::FineSalt, 1);
+    fill_spice_rack(&mut g, t, Item::FineSalt);
+    for item in [Item::Pork, Item::Cabbage] {
+        put_pantry(&mut g, t, item);
+        cut(&mut g, t, item, CutStyle::Dice);
+    }
+    let salt = units(&g, t, Item::FineSalt);
+    run_task(&mut g, t, P::MixFilling);
+    assert!(has_part(&g, t, S::MeatFilling));
+    assert_eq!(units(&g, t, Item::FineSalt), salt - 1);
+    operation(&mut g, t, work(board, W::Load(P::Fill)), "缺少可用的半成品");
+    assert!(has_part(&g, t, S::MeatFilling));
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&g).unwrap();
+    let mut g = store.load().unwrap().unwrap();
+    assert!(has_part(&g, t, S::MeatFilling));
+    give(&mut g, Item::DirectDough, 1);
+    aim_down(&mut g, board);
+    action(
+        &mut g,
+        SurvivalAction::ChefPrep {
+            at: board,
+            action: PrepAction::Roll { all: false },
+        },
+        "开始擀皮",
+    );
+    advance(&mut g, 30);
+    action(
+        &mut g,
+        SurvivalAction::ChefPrep {
+            at: board,
+            action: PrepAction::StoreSheets,
+        },
+        "面皮已收好",
+    );
+    if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
+        let path = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&path).unwrap();
+        WorldStore::open(&path.join("filling.sqlite3"))
+            .unwrap()
+            .save(&g)
+            .unwrap();
+    }
+    for item in [Item::Pork, Item::Cabbage] {
+        give(&mut g, item, 1);
+    }
+    operation(
+        &mut g,
+        t,
+        Cook::StageMissing {
+            recipe: Recipe::Potstickers,
+            use_prepared: false,
+            portions: 1,
+        },
+        "材料不足或暂存已满",
+    );
+    for item in [Item::Pork, Item::Cabbage] {
+        assert_eq!(count(&g, item), 1);
+    }
+    run_task(&mut g, t, P::Fill);
+    assert!(!has_part(&g, t, S::MeatFilling));
+    assert!(!has_part(&g, t, S::Sheet));
+    assert!(has_part(&g, t, S::Dumplings));
+    assert_eq!(units(&g, t, Item::FineSalt), salt - 1);
+}
+
+#[test]
+fn vinegar_blend_waits_for_rice_and_charges_no_second_measure() {
+    use kitchen::PreparationState as S;
+    let mut g = camp();
+    let (t, _) = kitchen(&mut g);
+    install_spice_rack(&mut g, t);
+    let spices = [Item::AgedRiceVinegar, Item::RawSugar, Item::FineSalt];
+    for item in spices {
+        give(&mut g, item, 1);
+        fill_spice_rack(&mut g, t, item);
+    }
+    let start = spices.map(|item| units(&g, t, item));
+    run_task(&mut g, t, P::SeasonRiceVinegar);
+    assert!(has_part(&g, t, S::SushiVinegar));
+    assert_eq!(spices.map(|item| units(&g, t, item)), start.map(|q| q - 1));
+    operation(
+        &mut g,
+        t,
+        work(t, W::Load(P::VinegarRice)),
+        "暂存栏缺少需要的可用食材",
+    );
+    put_pantry(&mut g, t, Item::CookedRice);
+    run_task(&mut g, t, P::VinegarRice);
+    assert!(has_part(&g, t, S::VinegarRice));
+    assert!(!has_part(&g, t, S::SushiVinegar));
+    assert_eq!(spices.map(|item| units(&g, t, item)), start.map(|q| q - 1));
+}
+
+#[test]
+fn whisked_egg_is_not_ready_for_steaming_and_uses_its_original_bowl() {
+    use kitchen::PreparationState as S;
+    let mut g = camp();
+    let (t, _) = kitchen(&mut g);
+    let stove = t.checked_offset([0, 0, 1]).unwrap();
+    place(&mut g, stove, Item::KitchenStewStove);
+    place(
+        &mut g,
+        stove.checked_offset([0, 1, 0]).unwrap(),
+        Item::KitchenSteamer,
+    );
+    supply_order(&mut g, t, Recipe::SteamedEgg);
+    let salt = units(&g, t, Item::FineSalt);
+    run_task(&mut g, t, P::WhiskEgg);
+    assert!(has_part(&g, t, S::PlainEgg));
+    assert_eq!(drawer_count(&g, t, Item::BoiledWaterCup), 2);
+    assert_eq!(units(&g, t, Item::FineSalt), salt);
+    operation(
+        &mut g,
+        t,
+        work(stove, W::Load(P::SteamEgg)),
+        "缺少可用的半成品",
+    );
+    assert!(has_part(&g, t, S::PlainEgg));
+    run_task(&mut g, t, P::BeatEgg);
+    assert!(has_part(&g, t, S::BeatenEgg));
+    assert_eq!(units(&g, t, Item::FineSalt), salt - 1);
+    assert_eq!(drawer_count(&g, t, Item::BoiledWaterCup), 1);
+    run_task(&mut g, t, P::SteamEgg);
+    collect(&mut g, t, stove);
+    assert_eq!(count(&g, Item::SteamedEgg), 1);
+    assert_eq!(drawer_count(&g, t, Item::BoiledWaterCup), 0);
+    assert_eq!(count(&g, Item::Bowl), 0);
+    assert!(
+        !g.survival()
+            .unwrap()
+            .chef_room(t)
+            .unwrap()
+            .slots(Area::Vessels)
+            .iter()
+            .flatten()
+            .any(|s| s.item == Item::Bowl)
+    );
+}
+
+#[test]
+fn plain_poached_chicken_can_be_shredded_and_wrapped_without_a_plate() {
+    use kitchen::PreparationState as S;
+    let mut g = camp();
+    let (t, _) = kitchen(&mut g);
+    place(
+        &mut g,
+        t.checked_offset([0, 0, 1]).unwrap(),
+        Item::KitchenStewStove,
+    );
+    for item in [
+        Item::BoiledWaterCup,
+        Item::BoiledWaterCup,
+        Item::ChickenLeg,
+        Item::Charcoal,
+        Item::Flatbread,
+        Item::Cucumber,
+    ] {
+        put_pantry(&mut g, t, item);
+    }
+    run_task(&mut g, t, P::Poach);
+    cut(&mut g, t, Item::ChickenLeg, CutStyle::Shred);
+    cut(&mut g, t, Item::Cucumber, CutStyle::Slice);
+    assert!(has_part(&g, t, S::ChickenShreds));
+    assert!(!has_part(&g, t, S::ChickenPieces));
+    give(&mut g, Item::RoastedMeat, 1);
+    operation(
+        &mut g,
+        t,
+        Cook::StageMissing {
+            recipe: Recipe::MeatWrap,
+            use_prepared: false,
+            portions: 1,
+        },
+        "暂存里的食材已经备齐",
+    );
+    assert_eq!(count(&g, Item::RoastedMeat), 1);
+    run_task(&mut g, t, P::Wrap);
+    collect(&mut g, t, t);
+    assert_eq!(count(&g, Item::MeatWrap), 1);
+    assert_eq!(count(&g, Item::DinnerPlate), 0);
+    assert!(
+        g.survival()
+            .unwrap()
+            .chef_preparations(g.world(), t)
+            .is_empty()
+    );
+    assert_eq!(
+        g.survival()
+            .unwrap()
+            .chef_progress()
+            .dish(Recipe::WhiteCutChicken)
+            .cooked,
+        0
+    );
+}

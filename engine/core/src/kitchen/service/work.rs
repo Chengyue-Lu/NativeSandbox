@@ -220,13 +220,29 @@ impl Room {
             {
                 return Err("请先完成菜谱所需技法练习");
             }
-            let vessel = (process == Process::BeatEgg).then_some(Item::Bowl);
+            let load = rule.load_for(|state| {
+                pantry
+                    .bins
+                    .iter()
+                    .filter(|b| pantry.staging.contains(&Some(b.position)))
+                    .any(|b| {
+                        b.preparations.iter().any(|part| {
+                            part.accepted_by(owner, crate::kitchen::Input::Ready(state), &inv.food)
+                        })
+                    })
+            });
+            // The bowl travels with a whisked egg. Only a raw egg needs a new one.
+            let vessel = (matches!(process, Process::WhiskEgg | Process::BeatEgg)
+                && !load.iter().any(|i| {
+                    matches!(i, crate::kitchen::Input::Ready(PreparationState::PlainEgg))
+                }))
+            .then_some(Item::Bowl);
             let mut debit = pantry.draw(
                 owner,
                 &mut self.stock,
                 &self.spice_choices,
                 &inv.food,
-                rule.load,
+                &load,
                 intake::Transfer {
                     reserve: vessel,
                     reuse_plate: process == Process::PreparedRice,

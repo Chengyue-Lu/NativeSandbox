@@ -656,6 +656,11 @@ pub(super) fn part(
         kitchen::PreparationState::Cut(CutStyle::Shred) => "丝",
         kitchen::PreparationState::Cut(CutStyle::Dice) => "丁",
         kitchen::PreparationState::Sheet => "皮",
+        kitchen::PreparationState::ChickenShreds => "丝",
+        kitchen::PreparationState::MeatFilling => "馅",
+        kitchen::PreparationState::SushiVinegar => "醋",
+        kitchen::PreparationState::PlainEgg => "净",
+        kitchen::PreparationState::BeatenEgg => "调",
         _ => "备",
     };
     caption(

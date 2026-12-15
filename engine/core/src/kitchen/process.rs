@@ -22,6 +22,7 @@ impl Input {
                 (item, state),
                 (Item::RoastedMeat, State::Cut(CutStyle::Slice))
                     | (Item::WhiteCutChicken, State::Cut(CutStyle::Shred))
+                    | (Item::ChickenLeg, State::ChickenShreds)
             ),
         }
     }
@@ -52,6 +53,33 @@ impl ProcessRule {
             self.site,
             Worksite::Stew | Worksite::Steam | Worksite::Pan | Worksite::Oven
         )
+    }
+    /// Cold mixes are optional preparation stops. The same ingredients are
+    /// used inline when there is no usable portion of the mix in this kitchen.
+    pub fn load_for(self, available: impl Fn(State) -> bool) -> std::borrow::Cow<'static, [Input]> {
+        let mut resolved = std::borrow::Cow::Borrowed(self.load);
+        for (index, input) in self.load.iter().enumerate().rev() {
+            let Input::Ready(state) = *input else {
+                continue;
+            };
+            let producer = match state {
+                State::MeatFilling => Process::MixFilling,
+                State::SushiVinegar => Process::SeasonRiceVinegar,
+                State::PlainEgg => Process::WhiskEgg,
+                _ => continue,
+            };
+            if !available(state) {
+                let mix = producer.rule();
+                debug_assert_eq!(mix.result, Output::Intermediate(state));
+                debug_assert!(
+                    matches!(mix.steps, [step] if step.wait_ms == 0 && step.beat == Beat::Mix && step.inputs.is_empty())
+                );
+                resolved
+                    .to_mut()
+                    .splice(index..=index, mix.load.iter().copied());
+            }
+        }
+        resolved
     }
     fn inputs(self) -> impl Iterator<Item = &'static Input> {
         self.load
@@ -171,7 +199,9 @@ processes! {
         [LAYER,PLATE]=>Dish(Recipe::HainanChickenRice);
     Wrap:"铺料卷饼",Table,[raw(&[Flatbread],1),WrapMeat,Chopped(&[Cabbage,Cucumber],Slice)],
         [LAYER,SHAPE,PLATE]=>Dish(Recipe::MeatWrap);
-    Fill:"包馅、压边",Rolling,[Ready(State::Sheet),Chopped(&[Pork],Dice),Chopped(&[Cabbage],Dice),SALT,spice(&[Ginger],true)],
+    MixFilling:"拌肉菜馅",Table,[Chopped(&[Pork],Dice),Chopped(&[Cabbage],Dice),SALT,spice(&[Ginger],true)],
+        [MIX]=>Intermediate(State::MeatFilling);
+    Fill:"包馅、压边",Rolling,[Ready(State::Sheet),Ready(State::MeatFilling)],
         [LAYER]=>Intermediate(State::Dumplings);
     FryDumplings:"煎底、盖焖、收干",Pan,[Ready(State::Dumplings),spice(&[PeanutOil,RenderedAnimalOil],false)],
         [step(HeatHigh,0,&[]),step(Add,6000,inputs![WATER]),step(HeatMedium,9000,&[]),step(Serve,4000,&[])]=>Dish(Recipe::Potstickers);
@@ -192,12 +222,14 @@ processes! {
         [MIX,PLATE]=>Dish(Recipe::CucumberSalad);
     BoilEgg:"水煮蛋",Stew,[WATER,raw(&[Egg],1)],
         [step(HeatMedium,0,&[]),step(Serve,10000,&[])]=>Dish(Recipe::BoiledEgg);
-    BeatEgg:"调匀蛋液",Table,[raw(&[Egg],1),WATER,SALT],[MIX]=>Intermediate(State::BeatenEgg);
+    WhiskEgg:"打散鸡蛋",Table,[raw(&[Egg],1)],[MIX]=>Intermediate(State::PlainEgg);
+    BeatEgg:"加水、盐调匀蛋液",Table,[Ready(State::PlainEgg),WATER,SALT],[MIX]=>Intermediate(State::BeatenEgg);
     SteamEgg:"蒸蛋，撒葱",Steam,[Ready(State::BeatenEgg),WATER],
         [step(Steam,0,&[]),step(Serve,12000,inputs![spice(&[SpringOnion],false)])]=>Dish(Recipe::SteamedEgg);
     Soup:"煮菇菜，调味盛碗",Stew,[raw(&[WhiteMushroom],1),raw(&[Cabbage],1),raw(&[BoiledWaterCup],2)],
         [step(HeatMedium,0,&[]),step(Serve,14000,inputs![SALT])]=>Dish(Recipe::MushroomSoup);
-    VinegarRice:"拌醋饭",Table,[raw(&[CookedRice],1),VINEGAR,spice(&[RawSugar],false),SALT],[MIX]=>Intermediate(State::VinegarRice);
+    SeasonRiceVinegar:"调寿司醋",Table,[VINEGAR,spice(&[RawSugar],false),SALT],[MIX]=>Intermediate(State::SushiVinegar);
+    VinegarRice:"拌醋饭",Table,[raw(&[CookedRice],1),Ready(State::SushiVinegar)],[MIX]=>Intermediate(State::VinegarRice);
     Sushi:"握制三对，分区摆盘",Table,[Ready(State::VinegarRice),Chopped(&[RoastedFish],Slice),Chopped(&[BoiledEgg],Slice),Chopped(&[Cucumber],Shred)],
         [SHAPE,LAYER,SHAPE,LAYER,SHAPE,LAYER,PLATE]=>Dish(Recipe::SushiPlatter);
     Sear:"中火煎肉饼",Pan,[raw(&[BeefPatty],1)],
