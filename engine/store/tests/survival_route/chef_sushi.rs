@@ -196,12 +196,20 @@ fn prepare_research_and_cookbook(
     }
     action(
         game,
-        SurvivalAction::ChefBookChoice(kitchen::Recipe::SushiPlatter, 1),
+        SurvivalAction::ChefBookChoice(kitchen::CookbookRequest {
+            recipe: kitchen::Recipe::SushiPlatter,
+            portions: 1,
+            use_prepared: false,
+        }),
         "菜谱已送到厨台",
     );
     assert_eq!(
         game.survival().unwrap().chef_requested_recipe(),
-        Some((kitchen::Recipe::SushiPlatter, 1))
+        Some(kitchen::CookbookRequest {
+            recipe: kitchen::Recipe::SushiPlatter,
+            portions: 1,
+            use_prepared: false
+        })
     );
 
     make_wood_stock(game, &land, 9, 6);

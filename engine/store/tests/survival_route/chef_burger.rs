@@ -665,7 +665,11 @@ pub(in super::super) fn complete_burger(
     chef::train(game, *table, Technique::Turning);
     action(
         game,
-        SurvivalAction::ChefBookChoice(Recipe::Burger, 1),
+        SurvivalAction::ChefBookChoice(kitchen::CookbookRequest {
+            recipe: Recipe::Burger,
+            portions: 1,
+            use_prepared: false,
+        }),
         "菜谱已送到厨台",
     );
     let land = nearby(game, *basic);

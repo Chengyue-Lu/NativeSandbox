@@ -157,8 +157,8 @@ impl Run {
         if connection.owner() != Some(owner) {
             return Err("这片台面连接了两座厨台");
         }
-        if routine && !matches!(mode, Mode::Daily | Mode::Replica) {
-            return Err("现成白切鸡路径供日常制作");
+        if routine && mode == Mode::Challenge {
+            return Err("完美挑战需要双灶现做");
         }
         if mode == Mode::Challenge && recipe.definition().perfect_ms.is_none() {
             return Err("日常菜没有完美挑战");
@@ -242,6 +242,10 @@ impl Run {
         }
     }
 
+    pub(crate) fn uses_prepared(&self) -> bool {
+        self.routine
+    }
+
     pub(crate) fn recipe(&self) -> Recipe {
         self.recipe
     }
@@ -305,6 +309,15 @@ impl Run {
             progress.last_ms = now;
         }
         progress.remaining_ms == 0
+    }
+
+    pub(crate) fn challenge_elapsed_ms(&self, now: u64) -> Option<u64> {
+        (self.mode == Mode::Challenge).then(|| now.saturating_sub(self.started_at))
+    }
+
+    pub(crate) fn lane_progress(&self, i: usize) -> Option<(u8, u8)> {
+        let total = self.definition().lanes.get(i)?.steps.len() as u8;
+        Some((self.lane.get(i)?.next, total))
     }
 
     pub(crate) fn prompt(&self, i: usize) -> Option<Prompt> {

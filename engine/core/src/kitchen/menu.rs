@@ -678,7 +678,7 @@ impl Recipe {
     pub fn routine_variant(self) -> Option<Definition> {
         (self == Self::HainanChickenRice).then_some(
             const {
-                daily(
+                let mut definition = daily(
                     Item::HainanChickenRice,
                     needs![
                         need(&[Item::WhiteCutChicken], 1),
@@ -698,7 +698,9 @@ impl Recipe {
                             1
                         ),
                     ],
-                )
+                );
+                definition.techniques = &[Technique::Heat];
+                definition
             },
         )
     }

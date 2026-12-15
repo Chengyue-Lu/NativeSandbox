@@ -116,7 +116,7 @@ pub enum SurvivalAction {
         at: BlockPosition,
         action: crate::kitchen::Action,
     },
-    ChefBookChoice(crate::kitchen::Recipe, u8),
+    ChefBookChoice(crate::kitchen::CookbookRequest),
     ChefPrep {
         at: BlockPosition,
         action: crate::kitchen::PrepAction,
@@ -4364,7 +4364,7 @@ impl Survival {
         self.chef.active_room_for(at)
     }
 
-    pub fn chef_requested_recipe(&self) -> Option<(crate::kitchen::Recipe, u8)> {
+    pub fn chef_requested_recipe(&self) -> Option<crate::kitchen::CookbookRequest> {
         self.chef.pending_recipe
     }
 
@@ -5227,7 +5227,7 @@ impl Survival {
             };
             return (outcome, None);
         }
-        if let SurvivalAction::ChefBookChoice(recipe, portions) = action {
+        if let SurvivalAction::ChefBookChoice(mut request) = action {
             if !self
                 .crafting
                 .offhand()
@@ -5235,7 +5235,11 @@ impl Survival {
             {
                 return (Outcome::SurvivalMessage("请把食谱放在副手"), None);
             }
-            self.chef.pending_recipe = Some((recipe, portions.clamp(1, 16)));
+            if request.use_prepared && request.recipe.routine_variant().is_none() {
+                return (Outcome::SurvivalMessage("这道菜没有现成菜替代"), None);
+            }
+            request.portions = request.portions.clamp(1, 16);
+            self.chef.pending_recipe = Some(request);
             return (Outcome::SurvivalMessage("菜谱已送到厨台"), None);
         }
         if let SurvivalAction::ChefPrep { at, action } = action {

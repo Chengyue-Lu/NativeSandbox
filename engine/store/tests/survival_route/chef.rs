@@ -832,6 +832,104 @@ fn practice_counts_whole_manual_gold_groups_independently_of_learning() {
 }
 
 #[test]
+fn the_single_stove_chicken_rice_can_be_trialled_with_heat_qualification() {
+    let mut game = camp();
+    let (table, _) = kitchen(&mut game);
+    let stove = table.checked_offset([0, 0, 1]).unwrap();
+    place(&mut game, stove, Item::KitchenStewStove);
+    for (item, count) in [
+        (Item::WhiteCutChicken, 1),
+        (Item::Rice, 1),
+        (Item::ChickenStock, 2),
+        (Item::Charcoal, 1),
+    ] {
+        give(&mut game, item, count);
+        let bag_slot = slot(&game, item);
+        operation(
+            &mut game,
+            table,
+            Cook::QuickPut {
+                bag_slot,
+                area: Area::Staging,
+            },
+            "",
+        );
+    }
+    let recipe = Recipe::HainanChickenRice;
+    let begin = |mode| Cook::Begin {
+        recipe,
+        mode,
+        use_prepared: true,
+        sub_tick_ms: 0,
+    };
+    operation(
+        &mut game,
+        table,
+        begin(Mode::Trial),
+        "请先完成菜谱所需技法练习",
+    );
+    train(&mut game, table, kitchen::Technique::Heat);
+    operation(&mut game, table, begin(Mode::Daily), "先试制并完成这道菜");
+    operation(
+        &mut game,
+        table,
+        begin(Mode::Challenge),
+        "完美挑战需要双灶现做",
+    );
+    operation(&mut game, table, begin(Mode::Trial), "开始料理");
+    if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
+        let output = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&output).unwrap();
+        WorldStore::open(&output.join("single-stove.sqlite3"))
+            .unwrap()
+            .save(&game)
+            .unwrap();
+    }
+    for (index, at, beat, gesture, wait, message) in [
+        (0, stove, Beat::HeatMedium, Gesture::Key, 0, "完成一步"),
+        (0, stove, Beat::Take, Gesture::Key, 460, "完成一步"),
+        (
+            1,
+            table,
+            Beat::Arrange,
+            Gesture::Drop {
+                point: [500, 500],
+                zone: 1,
+            },
+            0,
+            "完成一步",
+        ),
+        (1, table, Beat::Serve, Gesture::Key, 0, "料理出餐"),
+    ] {
+        advance(&mut game, wait);
+        operation(
+            &mut game,
+            table,
+            Cook::Operate {
+                lane: index,
+                at,
+                beat,
+                gesture,
+                sub_tick_ms: 0,
+            },
+            message,
+        );
+    }
+    let result = game
+        .survival()
+        .unwrap()
+        .chef_room(table)
+        .unwrap()
+        .served()
+        .unwrap();
+    assert_eq!(result.item, Item::HainanChickenRice);
+    assert_eq!(result.kitchen_quality(), Some(Quality::Good));
+    operation(&mut game, table, Cook::Collect, "");
+    assert_eq!(count(&game, Item::DinnerPlate), 0);
+    assert_eq!(count(&game, Item::HainanChickenRice), 1);
+}
+
+#[test]
 fn a_trial_is_counted_and_unlocks_daily_cooking_without_a_perfect_record() {
     let mut game = camp();
     let (table, _) = kitchen(&mut game);

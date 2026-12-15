@@ -3413,13 +3413,14 @@ impl App {
 
     fn open_chef(&mut self, at: BlockPosition, part: Option<BlockPosition>) {
         let mut panel = hud::chef::Panel::new(at, part);
-        if let Some((recipe, portions)) = self
+        if let Some(request) = self
             .game
             .survival()
             .and_then(|player| player.chef_requested_recipe())
         {
-            panel.recipe = recipe;
-            panel.portions = portions;
+            panel.recipe = request.recipe;
+            panel.portions = request.portions;
+            panel.prepared = request.use_prepared;
         }
         self.chef = Some(panel);
         self.chef_filter.clear();
@@ -3443,6 +3444,14 @@ impl App {
     }
 
     fn close_chef(&mut self) {
+        if self
+            .chef
+            .as_mut()
+            .is_some_and(hud::chef::Panel::return_from_book)
+        {
+            self.chef_search = false;
+            return;
+        }
         if let Some(panel) = self.chef.take()
             && self
                 .game
@@ -4961,6 +4970,7 @@ impl ApplicationHandler for App {
                 }
                 if let Some(panel) = self.chef {
                     if self.chef_search {
+                        self.chef.as_mut().unwrap().recipe_page = 0;
                         match key {
                             KeyCode::Escape | KeyCode::Enter => self.chef_search = false,
                             KeyCode::Backspace => {
@@ -5236,6 +5246,22 @@ impl ApplicationHandler for App {
                     self.handbook.zoom_at(loaded.renderer.size(), cursor, lines);
                 }
             }
+            WindowEvent::MouseWheel { delta, .. } if self.chef.is_some() => {
+                if let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref()) {
+                    let amount = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => y,
+                        MouseScrollDelta::PixelDelta(position) => position.y as f32,
+                    };
+                    hud::chef::scroll(
+                        loaded.renderer.size(),
+                        self.chef.as_mut().unwrap(),
+                        &self.game,
+                        cursor,
+                        amount,
+                        &self.chef_filter,
+                    );
+                }
+            }
             WindowEvent::MouseWheel { delta, .. }
                 if self.game.survival().is_some() && self.inventory.is_none() =>
             {
@@ -5376,6 +5402,7 @@ impl ApplicationHandler for App {
                     point,
                     Instant::now(),
                     &self.chef_filter,
+                    self.modifiers.shift_key(),
                 );
                 self.chef_search = false;
                 panel.press = None;
@@ -5383,34 +5410,55 @@ impl ApplicationHandler for App {
                     Some(Click::Recipe(recipe)) => {
                         panel.recipe = recipe;
                         panel.prepared = false;
-                        panel.planning_challenge = false;
+                        panel.ingredient_scroll = 0;
+                        panel.reset_timeline();
                     }
-                    Some(Click::Lane(lane)) => {
-                        panel.lane = lane;
-                        panel.part = None;
+                    Some(Click::Site(at)) => {
+                        panel.part = Some(at);
+                        panel.practice_menu = false;
+                        panel.tab_scroll = None;
+                    }
+                    Some(Click::TabScroll(start)) => panel.tab_scroll = Some(start),
+                    Some(Click::RecipePage(page)) => panel.recipe_page = page,
+                    Some(Click::OpenBook) => {
+                        panel.book = true;
+                        panel.book_return = Some((panel.recipe, panel.prepared, panel.portions));
+                    }
+                    Some(Click::PracticeMenu) => {
+                        panel.practice_menu = !panel.practice_menu;
+                        panel.planning_challenge = false;
                     }
                     Some(Click::Area(area)) => panel.area = area,
                     Some(Click::Search) => self.chef_search = true,
                     Some(Click::Portions(delta)) => {
                         panel.portions = panel.portions.saturating_add_signed(delta).clamp(1, 16);
                     }
-                    Some(Click::Plan(index, delta)) => {
-                        panel.schedule[index] = panel.schedule[index]
-                            .saturating_add_signed(i16::from(delta))
-                            .min(180);
+                    Some(Click::PlanDrag { origin, end }) => {
+                        panel.edit_timeline(loaded.renderer.size(), origin, end);
                     }
-                    Some(Click::ChallengePlan) => panel.planning_challenge = true,
+                    Some(Click::ChallengePlan) => {
+                        panel.planning_challenge = !panel.planning_challenge;
+                    }
                     Some(Click::Prepared) => {
                         panel.prepared = !panel.prepared;
                         panel.planning_challenge = false;
                     }
                     Some(Click::Close) => self.close_chef(),
+                    Some(Click::Send) if panel.book_return.is_some() => {
+                        panel.book = false;
+                        panel.book_return = None;
+                        panel.practice_menu = false;
+                        panel.planning_challenge = false;
+                        panel.part = None;
+                    }
                     Some(Click::Send) => {
-                        let (recipe, portions) = (panel.recipe, panel.portions);
+                        let request = engine_core::kitchen::CookbookRequest {
+                            recipe: panel.recipe,
+                            portions: panel.portions,
+                            use_prepared: panel.prepared,
+                        };
                         self.input
-                            .push(Action::Survival(SurvivalAction::ChefBookChoice(
-                                recipe, portions,
-                            )));
+                            .push(Action::Survival(SurvivalAction::ChefBookChoice(request)));
                         self.close_chef();
                     }
                     Some(Click::Bench) => {

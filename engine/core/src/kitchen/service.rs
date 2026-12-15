@@ -51,6 +51,10 @@ pub enum Action {
         bag_slot: usize,
         area: Area,
     },
+    QuickPut {
+        bag_slot: usize,
+        area: Area,
+    },
     Take {
         area: Area,
         slot: usize,
@@ -89,6 +93,13 @@ pub enum Action {
         gesture: Gesture,
         sub_tick_ms: u8,
     },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CookbookRequest {
+    pub recipe: Recipe,
+    pub portions: u8,
+    pub use_prepared: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -465,6 +476,13 @@ impl Room {
         self.active.as_ref().map(|order| order.run.mode)
     }
 
+    pub fn challenge_elapsed_ms(&self, tick: u64) -> Option<u64> {
+        self.active
+            .as_ref()?
+            .run
+            .challenge_elapsed_ms(tick.saturating_mul(50))
+    }
+
     pub fn replication(&self) -> Option<(u64, bool)> {
         let order = self.active.as_ref()?;
         Some((order.run.replication_ms()?, order.working))
@@ -474,8 +492,18 @@ impl Room {
         self.queue.map_or(0, |queue| queue.remaining)
     }
 
+    pub fn uses_prepared(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|order| order.run.uses_prepared())
+    }
+
     pub fn recipe(&self) -> Option<Recipe> {
         self.active.as_ref().map(|order| order.run.recipe())
+    }
+
+    pub fn lane_progress(&self, lane: usize) -> Option<(u8, u8)> {
+        self.active.as_ref()?.run.lane_progress(lane)
     }
 
     pub fn prompt(&self, index: usize) -> Option<Prompt> {
@@ -623,7 +651,7 @@ impl Room {
         if mode == Mode::Replica && progress.dish(recipe).cooked == 0 {
             return Err("先亲自做成一份再复刻");
         }
-        if definition.perfect_ms.is_some()
+        if recipe.definition().perfect_ms.is_some()
             && mode == Mode::Daily
             && progress.dish(recipe).cooked == 0
         {
@@ -791,7 +819,7 @@ pub(crate) struct Service {
     #[serde(default)]
     mounts: Vec<(BlockPosition, super::GrillMount)>,
     #[serde(default)]
-    pub(crate) pending_recipe: Option<(Recipe, u8)>,
+    pub(crate) pending_recipe: Option<CookbookRequest>,
     #[serde(default)]
     displays: Vec<(BlockPosition, Stack)>,
     pub(crate) progress: Progress,
@@ -943,26 +971,46 @@ impl Service {
         let staging = connection.staging_positions(world);
         let room = self.ensure_room(at);
         match action {
-            Action::Put { bag_slot, area } => {
-                let one = inv.held(bag_slot).ok_or("选一个有物品的背包格")?.single();
-                if (area == Area::Seasoning && seasoning_capacity(one.item).is_none())
-                    || (area == Area::Vessels && !vessel(one.item))
+            Action::Put { bag_slot, area } | Action::QuickPut { bag_slot, area } => {
+                let mut stack = inv.held(bag_slot).ok_or("选一个有物品的背包格")?;
+                if matches!(action, Action::Put { .. }) {
+                    stack = stack.single();
+                }
+                if (area == Area::Seasoning && seasoning_capacity(stack.item).is_none())
+                    || (area == Area::Vessels && !vessel(stack.item))
                 {
                     return Err("这件物品不适用该栏");
                 }
-                let stored = if area == Area::Staging {
-                    if !super::stores(one.item) {
+                let left = if area == Area::Staging {
+                    if !super::stores(stack.item) {
                         return Err("厨台暂存可放食材和器具");
                     }
-                    deposit_staged(bins, staging, &mut inv.food, one)
+                    let mut remaining = stack;
+                    for position in staging.into_iter().flatten() {
+                        let Ok(index) = bins.binary_search_by_key(&position, |bin| bin.position)
+                        else {
+                            continue;
+                        };
+                        let bin = &mut bins[index];
+                        let storage = bin.stored_food();
+                        let left = inv.food.deposit_into(bin.slots_mut(), remaining, storage);
+                        remaining = remaining.food_suffix(remaining.count - left);
+                        if left == 0 {
+                            break;
+                        }
+                    }
+                    remaining.count
                 } else {
                     inv.food
-                        .deposit_whole(room.stock.area_mut(area), one, Storage::Sealed(at))
+                        .deposit_into(room.stock.area_mut(area), stack, Storage::Sealed(at))
                 };
-                if !stored {
+                if left == stack.count {
                     return Err("这个栏位已经放满");
                 }
-                Stack::take_from(inv.slot_mut(bag_slot).expect("valid bag slot"), 1);
+                Stack::take_from(
+                    inv.slot_mut(bag_slot).expect("valid bag slot"),
+                    stack.count - left,
+                );
             }
             Action::Take { area, slot } => {
                 let cell = if area == Area::Staging {
