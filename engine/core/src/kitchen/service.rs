@@ -13,6 +13,8 @@ use super::{
 
 mod board;
 mod intake;
+pub(crate) mod tray;
+pub use tray::{INPUT_SLOTS, SlotView, Source};
 mod parts;
 use super::PreparationState;
 mod work;
@@ -55,11 +57,20 @@ pub enum Area {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoardSource {
     Drawer(usize),
-    Chicken,
-    Ginger,
+    Chicken(usize),
+    Ginger(usize),
+    Bag(usize),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
+    Place {
+        at: BlockPosition,
+        source: Source,
+    },
+    Lift {
+        at: BlockPosition,
+        slot: usize,
+    },
     Work {
         at: BlockPosition,
         action: WorkAction,
@@ -114,6 +125,7 @@ pub enum Action {
         lane: usize,
     },
     ChooseSeasoning {
+        at: BlockPosition,
         rack: BlockPosition,
         slot: usize,
     },
@@ -498,6 +510,7 @@ impl Stock {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 struct SpiceChoice {
+    at: BlockPosition,
     rack: BlockPosition,
     slot: usize,
     item: Item,
@@ -785,9 +798,19 @@ impl Room {
         self.stock.area(area)
     }
 
-    pub fn chose_seasoning(&self, rack: BlockPosition, slot: usize, item: Item) -> bool {
-        self.spice_choices
-            .contains(&SpiceChoice { rack, slot, item })
+    pub fn chose_seasoning(
+        &self,
+        at: BlockPosition,
+        rack: BlockPosition,
+        slot: usize,
+        item: Item,
+    ) -> bool {
+        self.spice_choices.contains(&SpiceChoice {
+            at,
+            rack,
+            slot,
+            item,
+        })
     }
 
     pub fn served(&self) -> Option<Stack> {
@@ -903,6 +926,7 @@ impl Room {
     ) -> Result<(), &'static str> {
         let batch = self.queue.ok_or("没有等待的下一份")?;
         self.begin(
+            None,
             batch.recipe,
             batch.mode,
             batch.use_prepared,
@@ -940,6 +964,7 @@ impl Room {
 
     fn begin(
         &mut self,
+        manual: Option<&mut tray::Inputs>,
         recipe: Recipe,
         mode: Mode,
         use_prepared: bool,
@@ -1007,7 +1032,8 @@ impl Room {
         };
         order.reserve(
             &mut self.stock,
-            &self.spice_choices,
+            &mut self.spice_choices,
+            manual.map(|s| (s, self.anchor)),
             food,
             &mut intake::Pantry {
                 connection,
@@ -1186,6 +1212,7 @@ impl Service {
         world: &World<DenseSection>,
         inv: &mut Inventory,
         bins: &mut [crate::OutputBin],
+        trays: &mut tray::Inputs,
         tick: u64,
     ) -> Result<&'static str, &'static str> {
         // Personal notes must never create, reserve, advance or cancel a room.
@@ -1235,6 +1262,30 @@ impl Service {
         let spice = connection.spice_position(world);
         self.ensure_room(at);
         let index = self.rooms.binary_search_by_key(&at, |r| r.anchor).unwrap();
+        if self.rooms[index].active_mode() == Some(Mode::Challenge)
+            && matches!(
+                action,
+                Action::Put { .. }
+                    | Action::QuickPut { .. }
+                    | Action::Take { .. }
+                    | Action::StageMissing { .. }
+                    | Action::Place { .. }
+                    | Action::Lift { .. }
+                    | Action::ChooseSeasoning { .. }
+            )
+        {
+            return Err("挑战用料已锁定");
+        }
+        // A moved bottle no longer represents a selected dose. It cannot be
+        // silently substituted, or leave an invisible extra in the next challenge.
+        self.rooms[index].spice_choices.retain(|c| {
+            Some(c.rack) == spice
+                && bins
+                    .binary_search_by_key(&c.rack, |b| b.position)
+                    .ok()
+                    .and_then(|n| bins[n].slots().get(c.slot))
+                    .is_some_and(|s| s.is_some_and(|s| s.item == c.item))
+        });
         if let Action::Work { at: site, action } = action {
             if self
                 .rooms
@@ -1244,6 +1295,7 @@ impl Service {
                 return Err("工位已有其他厨房的加工");
             }
             return self.rooms[index].work(
+                trays,
                 site,
                 action,
                 &mut intake::Pantry {
@@ -1270,8 +1322,26 @@ impl Service {
         }
         match action {
             Action::Work { .. } => unreachable!(),
+            Action::Place { at: site, .. } | Action::Lift { at: site, .. } => {
+                if room.active.is_some() || room.lesson.is_some() {
+                    return Err("请先结束当前操作");
+                }
+                if connection.owner() != Some(at)
+                    || (site != at && !connection.devices.iter().any(|d| d.at == site))
+                {
+                    return Err("工位未接入厨台");
+                }
+                return match action {
+                    Action::Place { source, .. } => {
+                        trays.transfer(room, site, source, inv, bins, staging)
+                    }
+                    Action::Lift { slot, .. } => trays.lift(at, site, slot, inv, bins, staging),
+                    _ => unreachable!(),
+                };
+            }
             Action::Board { at, source } => {
                 return room.load_board(
+                    trays,
                     at,
                     source,
                     &mut intake::Pantry {
@@ -1280,7 +1350,7 @@ impl Service {
                         staging,
                         spice,
                     },
-                    &mut inv.food,
+                    inv,
                 );
             }
             Action::Pin(_) | Action::Mark { .. } | Action::EraseMarks { .. } => unreachable!(),
@@ -1447,7 +1517,10 @@ impl Service {
                     _ => unreachable!(),
                 };
             }
-            Action::ChooseSeasoning { rack, slot } => {
+            Action::ChooseSeasoning { at, rack, slot } => {
+                if at != room.anchor && !connection.devices.iter().any(|d| d.at == at) {
+                    return Err("工位未接入厨台");
+                }
                 if room.active.is_some() || spice != Some(rack) {
                     return Err("请在日常调味前选择已接入调味架里的调料");
                 }
@@ -1463,11 +1536,18 @@ impl Service {
                     .flatten()
                     .map(|stack| stack.item)
                     .ok_or("调料格是空的")?;
-                let was_selected = room.chose_seasoning(rack, slot, item);
-                room.spice_choices
-                    .retain(|choice| choice.rack == rack && choice.slot != slot);
+                let was_selected = room.chose_seasoning(at, rack, slot, item);
+                room.spice_choices.retain(|choice| {
+                    choice.at != at
+                        || (choice.rack == rack && choice.slot != slot && choice.item != item)
+                });
                 if !was_selected {
-                    room.spice_choices.push(SpiceChoice { rack, slot, item });
+                    room.spice_choices.push(SpiceChoice {
+                        at,
+                        rack,
+                        slot,
+                        item,
+                    });
                 }
                 return Ok(if was_selected {
                     "已取消选用调料"
@@ -1509,6 +1589,7 @@ impl Service {
                 sub_tick_ms,
             } => {
                 room.begin(
+                    (mode == Mode::Challenge).then_some(&mut *trays),
                     recipe,
                     mode,
                     use_prepared,
@@ -1537,6 +1618,7 @@ impl Service {
                     return Err("完美挑战只做一份");
                 }
                 room.begin(
+                    (mode == Mode::Challenge).then_some(&mut *trays),
                     recipe,
                     mode,
                     use_prepared,

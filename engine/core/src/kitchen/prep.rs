@@ -7,12 +7,14 @@ use crate::{
     guide::{Entry, Method, Part, Role},
 };
 
-use super::Fixture;
+use super::{Fixture, service::tray};
 mod rolling;
 pub use rolling::RollingView;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
+    Put { bag_slot: usize, all: bool },
+    Take(usize),
     Roll { all: bool },
     StoreSheets,
     CutNoodles,
@@ -141,7 +143,10 @@ impl Recipe {
         self.definition().ticks
     }
 
-    fn needs_fire(self) -> bool {
+    pub fn tools(self) -> &'static [Item] {
+        self.definition().retained
+    }
+    pub fn needs_fire(self) -> bool {
         matches!(
             self.definition().site,
             Fixture::Stew | Fixture::Grill | Fixture::Oven
@@ -183,14 +188,18 @@ impl Batch {
         at: BlockPosition,
         recipe: Recipe,
         inventory: &mut Inventory,
+        trays: &mut tray::Inputs,
     ) -> Result<Self, &'static str> {
         let definition = recipe.definition();
-        let mut reserved = inventory.clone();
+        let mut staged = trays.at(at).to_vec();
+        let pull = |slots: &mut Vec<tray::Ingredient>, accepts: &dyn Fn(Stack) -> bool| {
+            tray::pull(slots, &inventory.food, accepts).ok_or("请将材料、工具和燃料放到工位")
+        };
         let mut inputs = Vec::new();
         let mut returns = Vec::new();
         for input in definition.inputs {
             for _ in 0..input.count {
-                let stack = pull(&mut reserved, |stack| stack.item == input.item)?;
+                let stack = pull(&mut staged, &|stack| stack.item == input.item)?;
                 returns.extend(
                     crate::survival::meal_container(stack.item, true)
                         .or_else(|| match stack.item {
@@ -200,18 +209,21 @@ impl Batch {
                         })
                         .map(|item| Stack::new(item, 1)),
                 );
-                inputs.push(reserved.food.relocate(stack, Storage::Working));
+                inputs.push(stack);
             }
         }
         for &item in definition.retained {
-            returns.push(pull(&mut reserved, |stack| stack.item == item)?);
+            returns.push(pull(&mut staged, &|stack| stack.item == item)?);
         }
         if recipe.needs_fire() {
-            pull(&mut reserved, |stack| {
+            pull(&mut staged, &|stack| {
                 stack.item == Item::Charcoal || stack.item.is_raw_log()
             })?;
         }
-        *inventory = reserved;
+        trays.set(at, staged);
+        for s in &mut inputs {
+            *s = inventory.food.relocate(*s, Storage::Working);
+        }
         Ok(Self {
             at,
             recipe,
@@ -347,22 +359,6 @@ impl Batch {
     }
 }
 
-fn pull(inventory: &mut Inventory, accepts: impl Fn(Stack) -> bool) -> Result<Stack, &'static str> {
-    let Some((index, stack)) = inventory
-        .slots()
-        .iter()
-        .enumerate()
-        .find_map(|(index, slot)| {
-            slot.filter(|&s| accepts(s) && inventory.food.fresh_enough(s))
-                .map(|s| (index, s.single()))
-        })
-    else {
-        return Err("背包缺少配方所需的材料或用具");
-    };
-    Stack::take_from(inventory.slot_mut(index).expect("ingredient slot"), 1);
-    Ok(stack)
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct View {
     pub recipe: Recipe,
@@ -372,6 +368,8 @@ pub struct View {
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Preparations {
+    #[serde(default, skip_serializing_if = "tray::Inputs::is_empty")]
+    pub(crate) inputs: tray::Inputs,
     batches: Vec<Batch>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rollers: Vec<rolling::Rolling>,
@@ -379,7 +377,7 @@ pub(crate) struct Preparations {
 
 impl Preparations {
     pub(crate) fn is_empty(&self) -> bool {
-        self.batches.is_empty() && self.rollers.is_empty()
+        self.inputs.is_empty() && self.batches.is_empty() && self.rollers.is_empty()
     }
 
     pub(crate) fn at(&self, at: BlockPosition) -> Option<View> {
@@ -431,6 +429,21 @@ impl Preparations {
         inventory: &mut Inventory,
     ) -> Result<&'static str, &'static str> {
         let index = self.batches.binary_search_by_key(&at, |batch| batch.at);
+        match action {
+            Action::Put { bag_slot, all } => {
+                if Recipe::for_station(site).next().is_none() {
+                    return Err("这里没有备料工位");
+                }
+                if !inventory.held(bag_slot).is_some_and(|s| {
+                    uses_stock(s.item) || s.item == Item::Charcoal || s.item.is_raw_log()
+                }) {
+                    return Err("请放入材料、工具或燃料");
+                }
+                return self.inputs.place_bag(at, bag_slot, inventory, all);
+            }
+            Action::Take(slot) => return self.inputs.take_raw(at, slot, inventory),
+            _ => {}
+        }
         if let Action::Start(recipe) = action {
             if self.rollers.iter().any(|r| r.at == at && r.busy()) {
                 return Err("请先擀完当前一批");
@@ -439,7 +452,8 @@ impl Preparations {
                 return Err("这个工序需要相应厨具");
             }
             let i = index.err().ok_or("先取出本批成品")?;
-            self.batches.insert(i, Batch::new(at, recipe, inventory)?);
+            self.batches
+                .insert(i, Batch::new(at, recipe, inventory, &mut self.inputs)?);
             return Ok("备料已开始");
         }
         let i = index.map_err(|_| "这里没有备料工序")?;
@@ -448,7 +462,12 @@ impl Preparations {
             Action::Collect(count) => batch.reclaim(inventory, count)?,
             Action::Continue => batch.continue_vinegar(inventory)?,
             Action::Cancel => batch.cancel(inventory)?,
-            Action::Roll { .. } | Action::CutNoodles | Action::StoreSheets | Action::Start(_) => {
+            Action::Put { .. }
+            | Action::Take(_)
+            | Action::Roll { .. }
+            | Action::CutNoodles
+            | Action::StoreSheets
+            | Action::Start(_) => {
                 unreachable!()
             }
         };
@@ -521,6 +540,7 @@ impl Preparations {
                     .copied()
             })
             .chain(self.rollers.iter().flat_map(|r| r.contents()))
+            .chain(self.inputs.food_stacks())
     }
 }
 
@@ -572,8 +592,11 @@ mod tests {
             .food
             .update_clock(1122, 0, 20, crate::AirHumidity::Normal);
         assert_eq!(inventory.deposit(Stack::new(Item::FreshCheese, 1)), 0);
-        let mut batch =
-            Batch::new(BlockPosition([1, 1, 1]), Recipe::Aging, &mut inventory).unwrap();
+        let mut trays = tray::Inputs::default();
+        let rack = BlockPosition([1, 1, 1]);
+        assert!(Batch::new(rack, Recipe::Aging, &mut inventory, &mut trays).is_err());
+        trays.place_bag(rack, 0, &mut inventory, false).unwrap();
+        let mut batch = Batch::new(rack, Recipe::Aging, &mut inventory, &mut trays).unwrap();
         inventory
             .food
             .update_clock(1122, u64::from(DAY) * 2, 20, crate::AirHumidity::Normal);
@@ -598,10 +621,17 @@ mod tests {
         ] {
             assert_eq!(inventory.deposit(Stack::new(item, count)), 0);
         }
+        let brewery = BlockPosition([2, 1, 1]);
+        for slot in 0..3 {
+            trays
+                .place_bag(brewery, slot, &mut inventory, true)
+                .unwrap();
+        }
         let mut vinegar = Batch::new(
             BlockPosition([2, 1, 1]),
             Recipe::LightVinegar,
             &mut inventory,
+            &mut trays,
         )
         .unwrap();
         for _ in 0..DAY {

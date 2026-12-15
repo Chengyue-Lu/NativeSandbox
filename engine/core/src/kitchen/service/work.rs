@@ -192,6 +192,7 @@ impl Room {
     }
     pub(super) fn work(
         &mut self,
+        trays: &mut tray::Inputs,
         at: BlockPosition,
         action: WorkAction,
         pantry: &mut intake::Pantry<'_>,
@@ -220,17 +221,7 @@ impl Room {
             {
                 return Err("请先完成菜谱所需技法练习");
             }
-            let load = rule.load_for(|state| {
-                pantry
-                    .bins
-                    .iter()
-                    .filter(|b| pantry.staging.contains(&Some(b.position)))
-                    .any(|b| {
-                        b.preparations.iter().any(|part| {
-                            part.accepted_by(owner, crate::kitchen::Input::Ready(state), &inv.food)
-                        })
-                    })
-            });
+            let load=rule.load_for(|state|trays.at(at).iter().any(|slot|matches!(slot,tray::Ingredient::Part(p) if p.accepted_by(owner,crate::kitchen::Input::Ready(state),&inv.food))));
             // The bowl travels with a whisked egg. Only a raw egg needs a new one.
             let vessel = (matches!(process, Process::WhiskEgg | Process::BeatEgg)
                 && !load.iter().any(|i| {
@@ -240,7 +231,8 @@ impl Room {
             let mut debit = pantry.draw(
                 owner,
                 &mut self.stock,
-                &self.spice_choices,
+                &mut self.spice_choices,
+                Some((trays, at)),
                 &inv.food,
                 &load,
                 intake::Transfer {
@@ -248,6 +240,7 @@ impl Room {
                     reuse_plate: process == Process::PreparedRice,
                     ..Default::default()
                 },
+                false,
             )?;
             let mut job = StationJob {
                 at,
@@ -378,7 +371,8 @@ impl Room {
                     let mut debit = pantry.draw(
                         owner,
                         &mut self.stock,
-                        &self.spice_choices,
+                        &mut self.spice_choices,
+                        Some((trays, at)),
                         &inv.food,
                         spec.inputs,
                         intake::Transfer {
@@ -388,6 +382,7 @@ impl Room {
                             first_fruit: job.items.first().map(|s| s.item),
                             ..Default::default()
                         },
+                        false,
                     )?;
                     self.returns.append(&mut debit.returns);
                     job.add(debit, &mut inv.food);

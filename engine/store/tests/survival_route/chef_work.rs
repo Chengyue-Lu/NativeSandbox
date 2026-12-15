@@ -25,7 +25,7 @@ pub(super) fn device(game: &Game, table: BlockPosition, kind: kitchen::Fixture) 
         .at
 }
 pub(super) fn load(g: &mut Game, table: BlockPosition, at: BlockPosition, p: P) {
-    operation(g, table, work(at, W::Load(p)), "食材已放入工位");
+    station_step(g, table, at, W::Load(p), "食材已放入工位");
     assert!(
         g.survival()
             .unwrap()
@@ -64,7 +64,7 @@ pub(super) fn finish_task(g: &mut Game, table: BlockPosition, at: BlockPosition)
             _ => Gesture::Key,
         };
         advance(g, delay as u16);
-        operation(g, table, work(at, W::Perform(step.beat, gesture)), outcome);
+        station_step(g, table, at, W::Perform(step.beat, gesture), outcome);
     }
     panic!("operation did not finish")
 }
@@ -83,8 +83,25 @@ pub(super) fn run_task(g: &mut Game, table: BlockPosition, p: P) -> BlockPositio
 }
 pub(super) fn load_cut(g: &mut Game, table: BlockPosition, board: BlockPosition, item: Item) {
     let source = match item {
-        Item::Ginger => BoardSource::Ginger,
-        Item::ChickenLeg => BoardSource::Chicken,
+        Item::Ginger => BoardSource::Ginger(
+            g.survival()
+                .unwrap()
+                .chef_spice_rack(g.world(), table)
+                .unwrap()
+                .slots()
+                .iter()
+                .position(|s| s.is_some_and(|v| v.item == item))
+                .unwrap(),
+        ),
+        Item::ChickenLeg => BoardSource::Chicken(
+            g.survival()
+                .unwrap()
+                .chef_preparations(g.world(), table)
+                .iter()
+                .find(|v| v.state == kitchen::PreparationState::PoachedChicken)
+                .unwrap()
+                .slot,
+        ),
         _ => BoardSource::Drawer(
             g.survival()
                 .unwrap()
@@ -156,6 +173,7 @@ pub(crate) fn daily(g: &mut Game, table: BlockPosition, r: Recipe) -> BlockPosit
                 },
                 "",
             );
+            set_dough(g, rolling, false);
             action(
                 g,
                 SurvivalAction::ChefPrep {
@@ -285,11 +303,11 @@ fn two_stoves_and_a_board_advance_independently_across_notes_and_reload() {
     );
     assert_eq!(drawer_count(&g, t, Item::Rice), 1);
     load(&mut g, t, second, P::RiceInStock);
-    let heat = |at| work(at, W::Perform(Beat::HeatMedium, Gesture::Key));
-    operation(&mut g, t, heat(a), "完成一步");
+    let heat = W::Perform(Beat::HeatMedium, Gesture::Key);
+    station_step(&mut g, t, a, heat, "完成一步");
     assert_eq!(drawer_count(&g, t, Item::Charcoal), 1);
     advance(&mut g, 20);
-    operation(&mut g, t, heat(second), "完成一步");
+    station_step(&mut g, t, second, heat, "完成一步");
     operation(
         &mut g,
         t,
@@ -359,7 +377,7 @@ fn same_ingredient_cannot_be_loaded_twice_and_a_missing_late_input_keeps_the_clo
         &mut g,
         t,
         work(b, W::Load(P::BoilEgg)),
-        "暂存栏缺少需要的可用食材",
+        "请把所需食材放到当前工位",
     );
     assert_eq!(drawer_count(&g, t, Item::BoiledWaterCup), 1);
     assert!(g.survival().unwrap().chef_room(t).unwrap().job(b).is_none());
@@ -368,7 +386,13 @@ fn same_ingredient_cannot_be_loaded_twice_and_a_missing_late_input_keeps_the_clo
     advance(&mut g, 210);
     assert_eq!(job(&g, t, a).index(), 0);
     put_pantry(&mut g, t, Item::Charcoal);
-    operation(&mut g, t, ignite, "完成一步");
+    station_step(
+        &mut g,
+        t,
+        a,
+        W::Perform(Beat::HeatMedium, Gesture::Key),
+        "完成一步",
+    );
     assert!(job(&g, t, a).remaining_ms() > 9900);
     finish_task(&mut g, t, a);
     collect(&mut g, t, a);
@@ -397,10 +421,11 @@ fn a_pan_has_one_work_cost_and_sauce_is_not_a_property_of_the_patty() {
         put_pantry(&mut g, table, Item::BeefPatty);
         put_pantry(&mut g, table, Item::Charcoal);
         load(&mut g, table, grill, P::Sear);
-        operation(
+        station_step(
             &mut g,
             table,
-            work(grill, W::Perform(Beat::HeatMedium, Gesture::Key)),
+            grill,
+            W::Perform(Beat::HeatMedium, Gesture::Key),
             "完成一步",
         );
         advance(&mut g, turn_second * 20);
@@ -440,10 +465,11 @@ fn a_pan_has_one_work_cost_and_sauce_is_not_a_property_of_the_patty() {
         plate(&mut g, table);
         cut(&mut g, table, Item::Bread, CutStyle::Slice);
         load(&mut g, table, oven, P::Toast);
-        operation(
+        station_step(
             &mut g,
             table,
-            work(oven, W::Perform(Beat::Bake, Gesture::Key)),
+            oven,
+            W::Perform(Beat::Bake, Gesture::Key),
             "完成一步",
         );
         assert_eq!(job(&g, table, oven).remaining_ms(), 12950);
@@ -533,7 +559,7 @@ fn optional_seasoning_only_spends_the_players_choice_in_daily_cooking() {
     operation(
         &mut g,
         t,
-        Cook::ChooseSeasoning { rack, slot },
+        Cook::ChooseSeasoning { at: t, rack, slot },
         "已选用调料，随对应工序投入",
     );
     daily(&mut g, t, Recipe::CucumberSalad);
@@ -671,7 +697,12 @@ fn prepare_filling_before_dough_and_reuse_it_once_without_seasoning_again() {
     run_task(&mut g, t, P::MixFilling);
     assert!(has_part(&g, t, S::MeatFilling));
     assert_eq!(units(&g, t, Item::FineSalt), salt - 1);
-    operation(&mut g, t, work(board, W::Load(P::Fill)), "缺少可用的半成品");
+    operation(
+        &mut g,
+        t,
+        work(board, W::Load(P::Fill)),
+        "请把所需半成品放到当前工位",
+    );
     assert!(has_part(&g, t, S::MeatFilling));
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
@@ -680,6 +711,7 @@ fn prepare_filling_before_dough_and_reuse_it_once_without_seasoning_again() {
     assert!(has_part(&g, t, S::MeatFilling));
     give(&mut g, Item::DirectDough, 1);
     aim_down(&mut g, board);
+    set_dough(&mut g, board, false);
     action(
         &mut g,
         SurvivalAction::ChefPrep {
@@ -747,7 +779,7 @@ fn vinegar_blend_waits_for_rice_and_charges_no_second_measure() {
         &mut g,
         t,
         work(t, W::Load(P::VinegarRice)),
-        "暂存栏缺少需要的可用食材",
+        "请把所需食材放到当前工位",
     );
     put_pantry(&mut g, t, Item::CookedRice);
     run_task(&mut g, t, P::VinegarRice);
@@ -778,7 +810,7 @@ fn whisked_egg_is_not_ready_for_steaming_and_uses_its_original_bowl() {
         &mut g,
         t,
         work(stove, W::Load(P::SteamEgg)),
-        "缺少可用的半成品",
+        "请把所需半成品放到当前工位",
     );
     assert!(has_part(&g, t, S::PlainEgg));
     run_task(&mut g, t, P::BeatEgg);

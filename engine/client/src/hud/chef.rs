@@ -378,6 +378,7 @@ fn spice_applies(definition: kitchen::Definition, stack: Stack) -> bool {
 }
 
 fn draw_spices(
+    at: BlockPosition,
     l: &Layout,
     canvas: &mut Canvas,
     rack: Option<&engine_core::OutputBin>,
@@ -407,7 +408,7 @@ fn draw_spices(
             continue;
         };
         let selected =
-            room.is_some_and(|room| room.chose_seasoning(rack.position, slot, stack.item));
+            room.is_some_and(|room| room.chose_seasoning(at, rack.position, slot, stack.item));
         l.button(canvas, rect, "", selected);
         let icon = l.rect(
             684.0 + (slot % 5) as f32 * 38.0,
@@ -703,7 +704,12 @@ pub(crate) fn draw(
 
     if panel.pinned {
         if let Some(player) = player {
-            draw_recipe_leaf(&l, &mut canvas, panel, player.chef_progress(), busy);
+            let mut page = panel;
+            if panel.planning_challenge || challenge {
+                page.portions = 1;
+                page.planning_challenge = true;
+            }
+            draw_recipe_leaf(&l, &mut canvas, page, player.chef_progress(), busy);
         }
     } else {
         l.button(&mut canvas, l.rect(603., 30., 84., 24.), "查看食谱", false);
@@ -939,15 +945,7 @@ pub(crate) fn draw(
     } else if room.is_some_and(|r| r.served().is_none() && r.waiting_servings() > 0) {
         l.list(&mut canvas, 311., 214., "补齐食材后可继续下一份");
     } else if room.is_none_or(|r| r.served().is_none()) {
-        local::draw(
-            &l,
-            &mut canvas,
-            game,
-            panel,
-            selected.0,
-            selected.1,
-            &staging,
-        );
+        local::draw(&l, &mut canvas, game, panel, selected.0, selected.1);
     } else if let Some(food) = room.and_then(kitchen::Room::served) {
         case::served(&l, &mut canvas, food.item);
     }
@@ -1025,7 +1023,43 @@ pub(crate) fn draw(
             }
         }
     }
+    let input_at = if panel.planning_challenge {
+        panel.anchor
+    } else {
+        selected.0
+    };
+    if !active
+        && !panel.practice_menu
+        && room.is_none_or(|r| r.lesson().is_none())
+        && let Some(player) = player
+    {
+        let slots = player.chef_inputs(input_at);
+        case::input_shelf(&l, &mut canvas);
+        input_row(
+            &l,
+            &mut canvas,
+            &slots,
+            |i| l.tile(301., 382., i, 9),
+            &mut hovered,
+        );
+        let hint = if panel.planning_challenge {
+            "厨台投料 · 按一份配齐并点选调料"
+        } else if selected.1 == Item::KitchenPrepBoard {
+            "点抽屉食材切配 · Shift 点背包直放"
+        } else {
+            "点抽屉或 Shift 点背包投料 · 点上排取回"
+        };
+        book::caption(
+            &mut canvas,
+            l.rect(372., 423., 272., 20.),
+            hint,
+            INK,
+            0.94,
+            true,
+        );
+    }
     draw_spices(
+        input_at,
         &l,
         &mut canvas,
         player.and_then(|player| player.chef_spice_rack(game.world(), panel.anchor)),
@@ -1062,7 +1096,14 @@ pub(crate) fn draw(
     if let Some(p) = player {
         for part in p.chef_preparations(game.world(), panel.anchor) {
             let r = stock_tile(&l, Area::Staging, 262., part.slot);
-            case::part(&l, &mut canvas, r, part, panel.discard_part == Some(part));
+            case::part(
+                &l,
+                &mut canvas,
+                r,
+                part,
+                panel.discard_part == Some(part),
+                false,
+            );
         }
     }
     if let (Some(player), Some(point)) = (player, cursor) {
@@ -1092,6 +1133,26 @@ pub(crate) fn draw(
     canvas.vertices
 }
 
+fn input_row(
+    l: &Layout,
+    c: &mut Canvas,
+    slots: &[kitchen::SlotView],
+    tile: impl Fn(usize) -> Rect,
+    hovered: &mut Option<(Stack, super::InventorySlot)>,
+) {
+    for i in 0..kitchen::INPUT_SLOTS {
+        let r = tile(i);
+        if let Some(part) = slots.get(i).and_then(|v| v.portion) {
+            case::part(l, c, r, part, false, true);
+        } else {
+            let stack = slots.get(i).map(|v| v.stack);
+            l.stack(c, r, stack, true);
+            if l.over(r) {
+                *hovered = stack.map(|s| (s, super::InventorySlot::Container(i)));
+            }
+        }
+    }
+}
 fn definition_of(recipe: Recipe, prepared: bool) -> kitchen::Definition {
     if prepared {
         recipe.routine_variant().unwrap_or(recipe.definition())
@@ -1412,7 +1473,11 @@ pub(crate) fn click(
         return Some(Click::Action(Action::StageMissing {
             recipe: panel.recipe,
             use_prepared: panel.prepared,
-            portions: panel.portions,
+            portions: if panel.planning_challenge {
+                1
+            } else {
+                panel.portions
+            },
         }));
     }
 
@@ -1428,11 +1493,7 @@ pub(crate) fn click(
     {
         let station = panel.part.unwrap_or(panel.anchor);
         let item = sites.iter().find(|s| s.0 == station)?.1;
-        let staging = staging_slots(game, panel.anchor);
-        if let Some(action) = local::hit(
-            local::choices(&l, game, panel, station, item, &staging),
-            hit,
-        ) {
+        if let Some(action) = local::hit(local::choices(&l, game, panel, station, item), hit) {
             return Some(action);
         }
     }
@@ -1445,6 +1506,31 @@ pub(crate) fn click(
     for (i, &(at, _, _)) in sites.iter().skip(start).take(TAB_COUNT).enumerate() {
         if hit(l.tab(i)) {
             return Some(Click::Site(at));
+        }
+    }
+
+    let input_at = if panel.planning_challenge {
+        panel.anchor
+    } else {
+        panel.part.unwrap_or(panel.anchor)
+    };
+    let manual = !active && !panel.practice_menu && room.is_none_or(|r| r.lesson().is_none());
+    let board =
+        manual && kitchen::Fixture::at(game.world(), input_at) == Some(kitchen::Fixture::Board);
+    if manual {
+        for i in 0..kitchen::INPUT_SLOTS {
+            if hit(l.tile(301., 382., i, 9)) {
+                return Some(Click::Action(Action::Lift {
+                    at: input_at,
+                    slot: i,
+                }));
+            }
+        }
+    }
+    if active && room.and_then(kitchen::Room::active_mode) == Some(Mode::Challenge) {
+        // The timed order owns its ingredients. Bag, racks and drawer are outside it.
+        if (0..BAG_SIZE).any(|i| hit(l.bag(i))) || hit(l.rect(665., 142., 222., 469.)) {
+            return None;
         }
     }
 
@@ -1469,7 +1555,17 @@ pub(crate) fn click(
                     !panel.spice_for_recipe || definition.is_none_or(|d| spice_applies(d, stack))
                 }) && hit(spice_tile(&l, slot))
                 {
+                    if !manual {
+                        return None;
+                    }
+                    if board && stack.is_some_and(|s| s.item == Item::Ginger) {
+                        return Some(Click::Action(Action::Board {
+                            at: input_at,
+                            source: kitchen::BoardSource::Ginger(slot),
+                        }));
+                    }
                     return Some(Click::Action(Action::ChooseSeasoning {
+                        at: input_at,
                         rack: rack.position,
                         slot,
                     }));
@@ -1495,14 +1591,66 @@ pub(crate) fn click(
                     if quick && panel.discard_part != Some(part) {
                         return Some(Click::ConfirmDiscard(part));
                     }
-                    return quick.then_some(Click::Action(Action::ClearPreparation { slot }));
+                    if quick {
+                        return Some(Click::Action(Action::ClearPreparation { slot }));
+                    }
+                    if !manual {
+                        return None;
+                    }
+                    if board && part.state == kitchen::PreparationState::PoachedChicken {
+                        return Some(Click::Action(Action::Board {
+                            at: input_at,
+                            source: kitchen::BoardSource::Chicken(slot),
+                        }));
+                    }
+                    return Some(Click::Action(Action::Place {
+                        at: input_at,
+                        source: kitchen::Source::Portion(slot),
+                    }));
                 }
-                return Some(Click::Action(Action::Take { area, slot }));
+                if quick || !manual {
+                    return Some(Click::Action(Action::Take { area, slot }));
+                }
+                if board
+                    && area == Area::Staging
+                    && staging
+                        .get(slot)?
+                        .is_some_and(|s| kitchen::can_cut_raw(s.item))
+                {
+                    return Some(Click::Action(Action::Board {
+                        at: input_at,
+                        source: kitchen::BoardSource::Drawer(slot),
+                    }));
+                }
+                let source = if area == Area::Vessels {
+                    kitchen::Source::Vessels(slot)
+                } else {
+                    kitchen::Source::Drawer(slot)
+                };
+                return Some(Click::Action(Action::Place {
+                    at: input_at,
+                    source,
+                }));
             }
         }
     }
     for bag_slot in 0..BAG_SIZE {
         if hit(l.bag(bag_slot)) {
+            if manual && quick {
+                if board
+                    && game.survival()?.inventory().slots()[bag_slot]
+                        .is_some_and(|s| kitchen::can_cut_raw(s.item))
+                {
+                    return Some(Click::Action(Action::Board {
+                        at: input_at,
+                        source: kitchen::BoardSource::Bag(bag_slot),
+                    }));
+                }
+                return Some(Click::Action(Action::Place {
+                    at: input_at,
+                    source: kitchen::Source::Bag(bag_slot),
+                }));
+            }
             return Some(Click::Action(if quick {
                 Action::QuickPut {
                     bag_slot,
@@ -1801,18 +1949,52 @@ pub(crate) enum PrepClick {
 }
 
 impl PrepPanel {
+    fn supply(l: &Layout, i: usize) -> Rect {
+        l.tile(859., 208., if i < 9 { i + 27 } else { i - 9 }, 4)
+    }
+    fn tray(l: &Layout, i: usize) -> Rect {
+        l.tile(458., 499., i, 9)
+    }
     fn recipes(self) -> Vec<kitchen::PrepRecipe> {
         kitchen::PrepRecipe::for_station(self.fixture).collect()
     }
 
-    pub fn draw(self, size: (u32, u32), game: &Game, notice: Option<&str>) -> Vec<HudVertex> {
-        let l = Layout::new(size);
+    pub fn draw(
+        self,
+        size: (u32, u32),
+        game: &Game,
+        notice: Option<&str>,
+        cursor: Option<PhysicalPosition<f64>>,
+        details: bool,
+    ) -> Vec<HudVertex> {
+        let mut l = Layout::new(size);
+        l.cursor = cursor;
+        let mut hovered = None;
         let mut canvas = Canvas {
             size: [size.0 as f32, size.1 as f32],
             scale: l.s * 1.15,
             vertices: Vec::new(),
         };
         case::prep(&l, &mut canvas, self.fixture.item());
+        if let Some(player) = game.survival() {
+            for (i, &item) in player.inventory().slots().iter().enumerate() {
+                let r = Self::supply(&l, i);
+                l.stack(&mut canvas, r, item, false);
+                if l.over(r) {
+                    hovered = item.map(|s| (s, super::InventorySlot::Bag(i)));
+                }
+            }
+            let slots = player.chef_inputs(self.at);
+            input_row(&l, &mut canvas, &slots, |i| Self::tray(&l, i), &mut hovered);
+            book::caption(
+                &mut canvas,
+                l.rect(226., 500., 220., 29.),
+                "投料格 · 点击取回",
+                INK,
+                1.,
+                false,
+            );
+        }
         book::caption(
             &mut canvas,
             l.rect(269., 85., 380., 27.),
@@ -1865,6 +2047,13 @@ impl PrepPanel {
                     item,
                 );
             }
+            let mut extra = recipe.tools().iter().map(|&v| name(v)).collect::<Vec<_>>();
+            if recipe.needs_fire() {
+                extra.push("原木或木炭");
+            }
+            if !extra.is_empty() {
+                l.list(&mut canvas, x, 309., &extra.join("、"));
+            }
             l.list(
                 &mut canvas,
                 x,
@@ -1914,14 +2103,14 @@ impl PrepPanel {
         if let Some(notice) = notice {
             book::caption(
                 &mut canvas,
-                l.rect(224., 509., 590., 24.),
+                l.rect(224., 612., 590., 24.),
                 notice,
-                INK,
+                WHITE,
                 1.,
                 false,
             );
         }
-        for (index, label) in ["投入原料", "取一份", "取整批", "继续醇化", "收回本批"]
+        for (index, label) in ["开始加工", "取一份", "取整批", "继续醇化", "收回本批"]
             .into_iter()
             .enumerate()
         {
@@ -1933,6 +2122,19 @@ impl PrepPanel {
                 l.rect(224.0 + index as f32 * 118.0, 549.0, 111.0, 28.0),
                 label,
                 false,
+            );
+        }
+        if let (Some(p), Some((item, slot)), Some(point)) = (game.survival(), hovered, cursor) {
+            canvas.stack_tooltip(
+                p,
+                item,
+                point,
+                details,
+                l.s,
+                (
+                    super::CraftingStation::Kitchen(self.owner.unwrap_or(self.at)),
+                    slot,
+                ),
             );
         }
         canvas.vertices
@@ -1952,11 +2154,9 @@ impl PrepPanel {
             opts.push(("擀一份", Roll { all: false }));
             opts.push(("整批擀皮", Roll { all: true }));
             if work.is_some_and(|v| v.sheets > 0)
-                || self.owner.is_some_and(|owner| {
-                    player
-                        .chef_preparations(game.world(), owner)
-                        .iter()
-                        .any(|v| v.local && v.state == kitchen::PreparationState::Sheet)
+                || player.chef_inputs(self.at).iter().any(|v| {
+                    v.portion
+                        .is_some_and(|p| p.state == kitchen::PreparationState::Sheet)
                 })
             {
                 opts.push(("切面条", CutNoodles));
@@ -1987,8 +2187,22 @@ impl PrepPanel {
         size: (u32, u32),
         point: PhysicalPosition<f64>,
         game: &Game,
+        quick: bool,
     ) -> Option<PrepClick> {
         let l = Layout::new(size);
+        for i in 0..BAG_SIZE {
+            if inside(Self::supply(&l, i), point) {
+                return Some(PrepClick::Run(kitchen::PrepAction::Put {
+                    bag_slot: i,
+                    all: quick,
+                }));
+            }
+        }
+        for slot in 0..kitchen::INPUT_SLOTS {
+            if inside(Self::tray(&l, slot), point) {
+                return Some(PrepClick::Run(kitchen::PrepAction::Take(slot)));
+            }
+        }
         if inside(l.rect(792.0, 84.0, 30.0, 27.0), point) {
             return Some(PrepClick::Close);
         }

@@ -30,19 +30,6 @@ impl Preparation {
             vessel: None,
         }
     }
-    pub(crate) fn take_sheet(
-        bin: &mut OutputBin,
-        owner: BlockPosition,
-        food: &FoodBook,
-    ) -> Option<Stack> {
-        let i = bin.preparations.iter().position(|p| {
-            p.owner == owner
-                && p.state == PreparationState::Sheet
-                && p.inputs.len() == 1
-                && food.fresh_enough(p.inputs[0])
-        })?;
-        Some(bin.preparations.remove(i).inputs[0])
-    }
     pub(crate) fn contents(&self) -> &[Stack] {
         &self.inputs
     }

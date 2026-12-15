@@ -473,14 +473,7 @@ fn power_the_flour_mill(
 
 fn start_preparation(game: &mut Game, at: BlockPosition, recipe: PrepRecipe) {
     assert!(aim(game, at, false));
-    action(
-        game,
-        SurvivalAction::ChefPrep {
-            at,
-            action: PrepAction::Start(recipe),
-        },
-        "备料已开始",
-    );
+    crate::chef::start_prep(game, at, recipe);
 }
 
 fn provision_while_brewing(

@@ -153,6 +153,11 @@ pub(super) fn casework(l: &Layout, c: &mut Canvas, has_cabinet: bool, notice: Op
     }
 }
 
+pub(super) fn input_shelf(l: &Layout, c: &mut Canvas) {
+    let mut s = Surface(l, c);
+    s.frame([284., 375., 375., 47.], JADE, false);
+    s.block(297., 381., 348., 35., DEEP);
+}
 pub(super) fn header(l: &Layout, c: &mut Canvas, def: Definition, count: u8, mode: Option<Mode>) {
     icon(c, l.rect(310., 23., 34., 34.), def.product);
     let title = name(def.product);
@@ -517,6 +522,25 @@ pub(super) fn handoff(l: &Layout, c: &mut Canvas, site: Worksite, title: &str) {
 pub(super) fn prep(l: &Layout, c: &mut Canvas, item: Item) {
     let mut s = Surface(l, c);
     s.frame([200., 65., 640., 540.], PALE, false);
+    s.frame([844., 150., 181., 410.], IRON, true);
+    s.block(855., 162., 159., 36., JADE);
+    caption(
+        c,
+        l.rect(857., 163., 155., 33.),
+        "背包 · 点选投料",
+        WHITE,
+        1.,
+        true,
+    );
+    caption(
+        c,
+        l.rect(857., 523., 155., 25.),
+        "Shift 放入多份",
+        INK,
+        0.98,
+        true,
+    );
+    let mut s = Surface(l, c);
     s.block(211., 77., 618., 42., JADE);
     s.block(211., 490., 618., 51., PAPER);
     s.block(211., 541., 618., 49., DARK);
@@ -647,6 +671,7 @@ pub(super) fn part(
     r: Rect,
     part: kitchen::PreparationView,
     discard: bool,
+    on_site: bool,
 ) {
     l.bevel(c, r, if discard { DARK } else { JADE }, true);
     let [x, y, w, h] = r;
@@ -679,10 +704,12 @@ pub(super) fn part(
         };
         let hint = if !part.local {
             "请接回原厨房"
+        } else if on_site {
+            "从厨台投料格点选取回"
         } else if discard {
             "再次 Shift 点击清理"
         } else {
-            "工位取用，Shift 点击清理"
+            "点击投料，Shift 点击清理"
         };
         let mut s = Surface(l, c);
         s.block(297., 615., 575., 25., EDGE);

@@ -2,9 +2,7 @@
 //! can remain open on another page without changing any of these choices.
 use super::book::{caption, icon};
 use super::*;
-use kitchen::{
-    BoardSource, Fixture, Input, Output, PreparationState as State, Process, WorkAction as W,
-};
+use kitchen::{Fixture, Input, Output, Process, WorkAction as W};
 
 const PER_PAGE: usize = 4;
 pub(super) struct Choice {
@@ -19,7 +17,6 @@ pub(super) fn choices(
     panel: Panel,
     at: BlockPosition,
     site: Item,
-    staging: &[Option<Stack>],
 ) -> Vec<Choice> {
     let Some(player) = game.survival() else {
         return vec![];
@@ -49,7 +46,28 @@ pub(super) fn choices(
     if player.chef_preparation(at).is_none()
         && player.rolling_board(at).is_none_or(|q| q.waiting == 0)
     {
-        let preps = player.chef_preparations(game.world(), panel.anchor);
+        let slots = player.chef_inputs(at);
+        let staging: Vec<_> = slots
+            .iter()
+            .filter_map(|v| v.portion.is_none().then_some(Some(v.stack)))
+            .collect();
+        let preps: Vec<_> = slots.iter().filter_map(|v| v.portion).collect();
+        let chosen: Vec<_> = player
+            .chef_spice_rack(game.world(), panel.anchor)
+            .into_iter()
+            .flat_map(|rack| {
+                rack.slots()
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(i, entry)| {
+                        entry.filter(|s| {
+                            player
+                                .chef_room(panel.anchor)
+                                .is_some_and(|r| r.chose_seasoning(at, rack.position, i, s.item))
+                        })
+                    })
+            })
+            .collect();
         let connection = player.chef_connection(game.world(), panel.anchor);
         for &process in Process::ALL {
             let rule = process.rule();
@@ -84,31 +102,19 @@ pub(super) fn choices(
                     .find(|s| s.local && input.accepts(s.state, s.item))
                     .map(|s| s.item),
             });
-            let spice = player.chef_spice_rack(game.world(), panel.anchor);
             let available = visible.or_else(|| {
                 portions
                     .iter()
                     .all(|i| matches!(i,Input::Stock(n) if n.measure==kitchen::Measure::Seasoning))
-                    .then(|| {
-                        spice?
-                            .slots()
-                            .iter()
-                            .flatten()
-                            .find(|s| rule.uses(s.item))
-                            .map(|s| s.item)
-                    })
+                    .then(|| chosen.iter().find(|s| rule.uses(s.item)).map(|s| s.item))
                     .flatten()
             });
             if let Some(icon) = available {
                 let missing = portions.iter().find(|&&input| match input {
                     Input::Stock(n) if n.optional => false,
-                    Input::Stock(n) if n.measure == kitchen::Measure::Seasoning => !spice
-                        .is_some_and(|s| {
-                            s.slots()
-                                .iter()
-                                .flatten()
-                                .any(|s| n.options.contains(&s.item))
-                        }),
+                    Input::Stock(n) if n.measure == kitchen::Measure::Seasoning => {
+                        !chosen.iter().any(|s| n.options.contains(&s.item))
+                    }
                     Input::Stock(n) => {
                         staging
                             .iter()
@@ -133,53 +139,6 @@ pub(super) fn choices(
                     Click::Action(Action::Work {
                         at,
                         action: W::Load(process),
-                    }),
-                ));
-            }
-        }
-        if site == Item::KitchenPrepBoard {
-            for (slot, raw) in staging.iter().enumerate() {
-                if let Some(s) = raw
-                    && kitchen::can_cut_raw(s.item)
-                {
-                    rows.push((
-                        format!("切配 · {}", name(s.item)),
-                        s.item,
-                        Click::Action(Action::Board {
-                            at,
-                            source: BoardSource::Drawer(slot),
-                        }),
-                    ));
-                }
-            }
-            if preps
-                .iter()
-                .any(|v| v.local && v.state == State::PoachedChicken)
-            {
-                rows.push((
-                    "熟鸡切件或拆丝".to_string(),
-                    Item::ChickenLeg,
-                    Click::Action(Action::Board {
-                        at,
-                        source: BoardSource::Chicken,
-                    }),
-                ));
-            }
-            if player
-                .chef_spice_rack(game.world(), panel.anchor)
-                .is_some_and(|rack| {
-                    rack.slots()
-                        .iter()
-                        .flatten()
-                        .any(|s| s.item == Item::Ginger)
-                })
-            {
-                rows.push((
-                    "取一份姜切丝".to_string(),
-                    Item::Ginger,
-                    Click::Action(Action::Board {
-                        at,
-                        source: BoardSource::Ginger,
                     }),
                 ));
             }
@@ -225,9 +184,8 @@ pub(super) fn draw(
     panel: Panel,
     at: BlockPosition,
     site: Item,
-    staging: &[Option<Stack>],
 ) {
-    let rows = choices(l, game, panel, at, site, staging);
+    let rows = choices(l, game, panel, at, site);
     if rows.is_empty() {
         case::idle_bench(l, c, site);
         return;
@@ -389,7 +347,7 @@ pub(super) fn station(
             Some(step.wait_ms.max(job.process().total_heat_ms())),
         );
     } else if job.heat().is_none() && r.hot() {
-        l.list(c, 314., 317., "点火需要原木或木炭 ×1");
+        l.list(c, 314., 317., "放入原木或木炭 ×1 后点火");
     }
     let hint = if !step.inputs.is_empty() {
         step.inputs

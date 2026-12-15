@@ -4385,6 +4385,9 @@ impl Survival {
     pub fn rolling_board(&self, at: BlockPosition) -> Option<crate::kitchen::RollingView> {
         self.chef_prep.rolling_view(at)
     }
+    pub fn chef_inputs(&self, at: BlockPosition) -> Vec<crate::kitchen::SlotView> {
+        self.chef_prep.inputs.view(at, &self.inventory.food)
+    }
     pub fn chef_preparation(&self, at: BlockPosition) -> Option<crate::kitchen::PrepView> {
         self.chef_prep.at(at)
     }
@@ -5341,12 +5344,9 @@ impl Survival {
                             &mut self.bins,
                             &mut self.inventory.food,
                         ),
-                        PrepAction::CutNoodles => self.chef_prep.cut_noodles(
-                            at,
-                            world,
-                            &mut self.bins,
-                            &mut self.inventory,
-                        ),
+                        PrepAction::CutNoodles => {
+                            self.chef_prep.cut_noodles(at, world, &mut self.inventory)
+                        }
                         _ => unreachable!(),
                     }
                 }
@@ -5375,7 +5375,10 @@ impl Survival {
         }
         if let SurvivalAction::Chef { at, action } = action {
             let access = match action {
-                crate::kitchen::Action::Board { at, .. }
+                crate::kitchen::Action::Place { at, .. }
+                | crate::kitchen::Action::Lift { at, .. }
+                | crate::kitchen::Action::ChooseSeasoning { at, .. }
+                | crate::kitchen::Action::Board { at, .. }
                 | crate::kitchen::Action::Work { at, .. }
                 | crate::kitchen::Action::Operate { at, .. }
                 | crate::kitchen::Action::LoadHeat { at, .. }
@@ -5409,7 +5412,8 @@ impl Survival {
             let mut connection = self.chef.connection(world, at);
             if matches!(
                 action,
-                crate::kitchen::Action::Board { .. }
+                crate::kitchen::Action::Place { .. }
+                    | crate::kitchen::Action::Board { .. }
                     | crate::kitchen::Action::Work { .. }
                     | crate::kitchen::Action::Begin { .. }
                     | crate::kitchen::Action::BeginBatch { .. }
@@ -5434,6 +5438,7 @@ impl Survival {
                     world,
                     &mut self.inventory,
                     &mut self.bins,
+                    &mut self.chef_prep.inputs,
                     tick,
                 )
                 .unwrap_or_else(|error| error);
@@ -6507,7 +6512,7 @@ impl Survival {
         if [Some(block), block.checked_offset([0, 1, 0])]
             .into_iter()
             .flatten()
-            .any(|at| self.chef.daily_busy(at))
+            .any(|at| self.chef.daily_busy(at) || !self.chef_prep.inputs.at(at).is_empty())
         {
             return Err("请先完成并取走工位上的食材");
         }
@@ -6898,7 +6903,8 @@ impl Survival {
                 .bins
                 .binary_search_by_key(&drawer, |bin| bin.position)
                 .map_err(|_| "Kitchen drawer is unavailable")?;
-            if self.chef.room(kitchen.anchor).is_some_and(|r| r.in_use())
+            if self.chef_prep.inputs.has_owner(kitchen.anchor)
+                || self.chef.room(kitchen.anchor).is_some_and(|r| r.in_use())
                 || !self.bins[bin].preparations.is_empty()
                 || self.bins.iter().any(|b| {
                     b.preparations

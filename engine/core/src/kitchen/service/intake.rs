@@ -24,18 +24,18 @@ pub(super) struct Transfer {
     pub distinct_fruit: bool,
     pub first_fruit: Option<Item>,
     pub reuse_plate: bool,
-    /// Only explicit challenge/replication orders use the full ingredient list.
-    pub full_order: bool,
 }
 impl Pantry<'_> {
     pub(super) fn draw(
         &mut self,
         owner: BlockPosition,
         counter: &mut Stock,
-        choices: &[SpiceChoice],
+        choices: &mut Vec<SpiceChoice>,
+        manual: Option<(&mut tray::Inputs, BlockPosition)>,
         food: &FoodBook,
         due: &[Input],
         transfer: Transfer,
+        challenge: bool,
     ) -> Result<Draw, &'static str> {
         let Transfer {
             fuel,
@@ -43,17 +43,41 @@ impl Pantry<'_> {
             distinct_fruit,
             first_fruit: other_fruit,
             reuse_plate,
-            full_order,
         } = transfer;
+        // A missing manual source is reserved for a personally unlocked
+        // replica order. Never fall back to shared stocks for a missing slot.
+        let auto = manual.is_none();
+        let station = manual.as_ref().map_or(owner, |(_, at)| *at);
+        let mut row = manual
+            .as_ref()
+            .map_or_else(Vec::new, |(slots, at)| slots.at(*at).to_vec());
+        let mut used = Vec::new();
         let connection = self.connection;
         let bins = &mut *self.bins;
         let staging = self.staging;
         let spice = self.spice;
         let mut stock = counter.clone();
+        if challenge {
+            if auto {
+                return Err("请在厨台放入一份挑战用料");
+            }
+            if row.iter().any(|v| matches!(v, tray::Ingredient::Part(_))) {
+                return Err("完美挑战需要现做，请取回半成品");
+            }
+            if row.iter().any(|v| match v {
+                tray::Ingredient::Raw(s) => {
+                    food.reading(*s).is_some_and(|r| r.stage != Stage::Fresh)
+                }
+                _ => false,
+            }) {
+                return Err("完美挑战只接受新鲜食材");
+            }
+        }
         let selected_bins: Vec<_> = staging
             .into_iter()
             .flatten()
             .chain(connection.racks.iter().copied())
+            .filter(|at| auto || Some(*at) == spice)
             .filter_map(|at| bins.binary_search_by_key(&at, |bin| bin.position).ok())
             .collect();
         let mut storage: Vec<_> = selected_bins
@@ -72,19 +96,16 @@ impl Pantry<'_> {
         let mut parts = Vec::new();
         for &input in due {
             let Input::Stock(need) = input else {
-                let part = storage
-                    .iter_mut()
-                    .find_map(|bin| {
-                        if !staging.contains(&Some(bin.position)) {
-                            return None;
-                        }
-                        let slot = bin
-                            .preparations
-                            .iter()
-                            .position(|p| p.accepted_by(owner, input, food))?;
-                        Some(bin.preparations.remove(slot))
+                let slot = row
+                    .iter()
+                    .position(|v| match v {
+                        tray::Ingredient::Part(p) => p.accepted_by(owner, input, food),
+                        _ => false,
                     })
-                    .ok_or("缺少可用的半成品")?;
+                    .ok_or("请把所需半成品放到当前工位")?;
+                let tray::Ingredient::Part(part) = row.remove(slot) else {
+                    unreachable!()
+                };
                 if let Some(tool) = part.vessel {
                     if vessel.replace(tool).is_some() {
                         return Err("已有一件盛器");
@@ -102,18 +123,30 @@ impl Pantry<'_> {
             match need.measure {
                 Measure::Piece => {
                     for _ in 0..need.count {
-                        let pulled =
-                            stock.pull_with_storage(Area::Staging, &mut storage, |stack| {
-                                need.options.contains(&stack.item)
-                                    && (!distinct_fruit || first_fruit != Some(stack.item))
-                                    && food.fresh_enough(stack)
-                            });
-                        let Some((_, stack)) = pulled else {
-                            if need.optional {
+                        let matches = |stack: Stack| {
+                            need.options.contains(&stack.item)
+                                && (!distinct_fruit || first_fruit != Some(stack.item))
+                                && food.fresh_enough(stack)
+                        };
+                        let pulled = if auto {
+                            stock
+                                .pull_with_storage(Area::Staging, &mut storage, matches)
+                                .map(|(_, s)| s)
+                        } else {
+                            tray::pull(&mut row, food, matches)
+                        };
+                        let Some(stack) = pulled else {
+                            if need.optional && !challenge {
                                 imperfect = true;
                                 continue;
                             }
-                            return Err("暂存栏缺少需要的可用食材");
+                            return Err(if challenge {
+                                "请放齐一份挑战所需食材"
+                            } else if auto {
+                                "暂存栏缺少需要的可用食材"
+                            } else {
+                                "请把所需食材放到当前工位"
+                            });
                         };
                         first_fruit = Some(stack.item);
                         if let Some(profile) = stack.meal() {
@@ -136,22 +169,28 @@ impl Pantry<'_> {
                     }
                 }
                 Measure::Seasoning => {
-                    if need.optional
-                        && !full_order
-                        && !choices
-                            .iter()
-                            .any(|c| Some(c.rack) == spice && need.options.contains(&c.item))
-                    {
-                        continue;
+                    let optional = need.optional && !challenge;
+                    let specific = choices.iter().any(|c| {
+                        c.at == station && Some(c.rack) == spice && need.options.contains(&c.item)
+                    });
+                    if !auto && !specific {
+                        if optional {
+                            continue;
+                        }
+                        return Err(if challenge {
+                            "挑战调料需全部选齐"
+                        } else {
+                            "请点选当前工序需要的调料"
+                        });
                     }
                     let Some(rack) = spice_index.map(|index| &mut storage[index]) else {
-                        if need.optional {
+                        if optional && auto {
                             imperfect = true;
                             continue;
                         }
                         return Err("先接入调味架并备齐调料");
                     };
-                    let old = need.optional.then(|| rack.clone());
+                    let old = (optional && auto).then(|| rack.clone());
                     let n_returns = returns.len();
                     let n_inputs = tray.len();
                     let was_fresh_vinegar = fresh_vinegar;
@@ -161,9 +200,6 @@ impl Pantry<'_> {
                     let at = rack.position;
                     // A chosen bottle must still occupy its slot. Never silently
                     // spend the other vinegar after a player rearranges the rack.
-                    let specific = choices
-                        .iter()
-                        .any(|c| c.rack == at && need.options.contains(&c.item));
                     let mut remaining = need.count;
                     while remaining > 0 {
                         let contents = rack.slots_mut();
@@ -171,8 +207,9 @@ impl Pantry<'_> {
                             contents.iter_mut().enumerate().find(|(slot, cell)| {
                                 cell.is_some_and(|stack| {
                                     allowed(stack)
-                                        && (!specific
+                                        && (auto
                                             || choices.contains(&SpiceChoice {
+                                                at: station,
                                                 rack: at,
                                                 slot: *slot,
                                                 item: stack.item,
@@ -183,6 +220,27 @@ impl Pantry<'_> {
                             break;
                         };
                         let supply = cell.expect("matching spice stack").single();
+                        if challenge
+                            && food
+                                .reading(supply)
+                                .is_some_and(|r| r.stage != Stage::Fresh)
+                        {
+                            return Err("完美挑战只接受新鲜调料");
+                        }
+                        if challenge
+                            && supply.item == Item::AgedRiceVinegar
+                            && need.options.contains(&Item::LightRiceVinegar)
+                        {
+                            return Err("寿司完美挑战需要清香米醋");
+                        }
+                        if !auto {
+                            used.push(SpiceChoice {
+                                at: station,
+                                rack: at,
+                                slot,
+                                item: supply.item,
+                            });
+                        }
                         Stack::take_from(cell, 1);
                         imperfect |= food
                             .reading(supply)
@@ -223,17 +281,32 @@ impl Pantry<'_> {
             }
         }
         if let Some(item) = reserve {
-            stock
-                .pull_with_storage(Area::Vessels, &mut storage, |stack| stack.item == item)
-                .ok_or("餐具栏缺少本单需要的盛器")?;
+            if auto {
+                stock
+                    .pull_with_storage(Area::Vessels, &mut storage, |s| s.item == item)
+                    .ok_or("餐具栏缺少本单需要的盛器")?;
+            } else {
+                tray::pull(&mut row, food, |s| s.item == item).ok_or("请把所需盛器放到当前工位")?;
+            }
         }
-
         for _ in 0..fuel {
-            stock
-                .pull_with_storage(Area::Staging, &mut storage, |v| {
-                    v.item == Item::Charcoal || v.item.is_raw_log()
-                })
-                .ok_or("每座热工位需要一份原木或木炭")?;
+            let burn = |s: Stack| s.item == Item::Charcoal || s.item.is_raw_log();
+            if auto {
+                stock
+                    .pull_with_storage(Area::Staging, &mut storage, burn)
+                    .ok_or("每座热工位需要一份原木或木炭")?;
+            } else {
+                tray::pull(&mut row, food, burn).ok_or("每座热工位需要一份原木或木炭")?;
+            }
+        }
+        if challenge
+            && (!row.is_empty() || choices.iter().any(|c| c.at == station && !used.contains(c)))
+        {
+            return Err("挑战只收一份，请取回多余用料或取消多选的调料");
+        }
+        if let Some((slots, at)) = manual {
+            slots.set(at, row);
+            choices.retain(|c| !used.contains(c));
         }
         *counter = stock;
         for (i, new) in selected_bins.into_iter().zip(storage) {
@@ -255,7 +328,8 @@ impl Order {
     pub(super) fn reserve(
         &mut self,
         counter: &mut Stock,
-        choices: &[SpiceChoice],
+        choices: &mut Vec<SpiceChoice>,
+        manual: Option<(&mut tray::Inputs, BlockPosition)>,
         food: &FoodBook,
         pantry: &mut Pantry<'_>,
     ) -> Result<(), &'static str> {
@@ -276,19 +350,24 @@ impl Order {
                 )
             })
             .count();
+        let challenge = self.run.mode == Mode::Challenge;
+        if challenge != manual.is_some() {
+            return Err("挑战需要逐份备齐，用料来源不符");
+        }
         let debit = pantry.draw(
             pantry.connection.owner().ok_or("厨台未接通")?,
             counter,
             choices,
+            manual,
             food,
             &due,
             Transfer {
                 fuel,
                 reserve: def.vessel,
                 distinct_fruit: self.run.recipe() == Recipe::SeasonalFruitPlate,
-                full_order: true,
                 ..Default::default()
             },
+            challenge,
         )?;
         self.run.observe_food(debit.imperfect, debit.fresh_vinegar);
         self.tray = debit.items;
@@ -320,5 +399,69 @@ impl Order {
             started: false,
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_usable_portion_is_rejected_before_challenge_but_works_in_daily_cooking() {
+        let mut inv = Inventory::default();
+        inv.food.enable(1122);
+        inv.food
+            .update_clock(1122, 0, 20, crate::AirHumidity::Normal);
+        assert_eq!(inv.deposit(Stack::new(Item::Beef, 1)), 0);
+        inv.food
+            .update_clock(1122, crate::WORLD_DAY_TICKS, 20, crate::AirHumidity::Normal);
+        assert_eq!(
+            inv.food.reading(inv.held(0).unwrap()).unwrap().stage,
+            Stage::Usable
+        );
+        let owner = BlockPosition([0, 1, 0]);
+        let mut slots = tray::Inputs::default();
+        slots.place_bag(owner, 0, &mut inv, false).unwrap();
+        let mut stock = Stock::default();
+        let connection = Connection {
+            centers: vec![owner],
+            ..Default::default()
+        };
+        let mut pantry = Pantry {
+            connection: &connection,
+            bins: &mut [],
+            staging: [None, None],
+            spice: None,
+        };
+        let due = [Input::Stock(crate::kitchen::Need {
+            options: &[Item::Beef],
+            count: 1,
+            measure: Measure::Piece,
+            optional: false,
+        })];
+        let take = |pantry: &mut Pantry, stock: &mut Stock, slots: &mut tray::Inputs, challenge| {
+            pantry.draw(
+                owner,
+                stock,
+                &mut vec![],
+                Some((slots, owner)),
+                &inv.food,
+                &due,
+                Default::default(),
+                challenge,
+            )
+        };
+        assert!(matches!(
+            take(&mut pantry, &mut stock, &mut slots, true),
+            Err("完美挑战只接受新鲜食材")
+        ));
+        assert_eq!(slots.at(owner).len(), 1);
+        assert_eq!(
+            take(&mut pantry, &mut stock, &mut slots, false)
+                .unwrap()
+                .items
+                .len(),
+            1
+        );
+        assert!(slots.at(owner).is_empty());
     }
 }

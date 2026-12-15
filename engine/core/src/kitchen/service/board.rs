@@ -45,10 +45,11 @@ impl Room {
     }
     pub(super) fn load_board(
         &mut self,
+        trays: &mut tray::Inputs,
         at: BlockPosition,
         source: BoardSource,
         pantry: &mut intake::Pantry<'_>,
-        food: &mut FoodBook,
+        inv: &mut Inventory,
     ) -> Result<&'static str, &'static str> {
         if self.active.is_some()
             || self.occupied(at)
@@ -65,34 +66,72 @@ impl Room {
                 let cell =
                     staged_cell(pantry.bins, pantry.staging, slot).ok_or("请选暂存里的食材")?;
                 let input = cell
-                    .filter(|v| super::super::can_cut_raw(v.item) && food.fresh_enough(*v))
+                    .filter(|v| super::super::can_cut_raw(v.item) && inv.food.fresh_enough(*v))
                     .ok_or("请选择能直接切配的新鲜食材")?
                     .single();
                 Stack::take_from(cell, 1);
                 (vec![input], None)
             }
-            BoardSource::Chicken | BoardSource::Ginger => {
-                use crate::kitchen::Input;
-                let need = if source == BoardSource::Ginger {
-                    Input::Stock(crate::kitchen::Need {
-                        options: &[Item::Ginger],
-                        count: 1,
-                        optional: false,
-                        measure: Measure::Seasoning,
+            BoardSource::Bag(slot) => {
+                let item = inv
+                    .held(slot)
+                    .filter(|&s| super::super::can_cut_raw(s.item) && inv.food.fresh_enough(s))
+                    .ok_or("请选择能直接切配的新鲜食材")?
+                    .single();
+                Stack::take_from(inv.slot_mut(slot).unwrap(), 1);
+                (vec![item], None)
+            }
+            BoardSource::Chicken(slot) => {
+                let valid = pantry
+                    .staging
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|at| pantry.bins.iter().find(|b| b.position == at))
+                    .scan(0, |offset, b| {
+                        let begin = *offset + b.slots().len();
+                        *offset = begin + b.preparations.len();
+                        Some((begin, b))
                     })
-                } else {
-                    Input::Ready(PreparationState::PoachedChicken)
-                };
+                    .find_map(|(start, b)| b.preparations.get(slot.checked_sub(start)?))
+                    .is_some_and(|p| {
+                        p.accepted_by(
+                            self.anchor,
+                            crate::kitchen::Input::Ready(PreparationState::PoachedChicken),
+                            &inv.food,
+                        )
+                    });
+                if !valid {
+                    return Err("请选择浸熟的鸡腿");
+                }
+                let part = parts::discard(self.anchor, pantry.bins, pantry.staging, slot)?;
+                (part.inputs, Some(part.state))
+            }
+            BoardSource::Ginger(slot) => {
+                let rack = pantry.spice.ok_or("请点选调料架上的姜")?;
+                let need = crate::kitchen::Input::Stock(crate::kitchen::Need {
+                    options: &[Item::Ginger],
+                    count: 1,
+                    optional: false,
+                    measure: Measure::Seasoning,
+                });
+                let mut chosen = vec![SpiceChoice {
+                    at,
+                    rack,
+                    slot,
+                    item: Item::Ginger,
+                }];
                 let debit = pantry.draw(
                     self.anchor,
                     &mut self.stock,
-                    &self.spice_choices,
-                    food,
+                    &mut chosen,
+                    Some((trays, at)),
+                    &inv.food,
                     &[need],
                     Default::default(),
+                    false,
                 )?;
                 self.returns.extend(debit.returns);
-                (debit.items, debit.parts.first().copied())
+                (debit.items, None)
             }
         };
         let mut board = BoardJob {
@@ -104,7 +143,7 @@ impl Room {
             ready: false,
         };
         board.style = board.required();
-        board.move_food(food, Storage::Air(at));
+        board.move_food(&mut inv.food, Storage::Air(at));
         self.boards.push(board);
         Ok("食材已放到切配板")
     }

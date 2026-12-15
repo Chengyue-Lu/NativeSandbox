@@ -70,15 +70,19 @@ impl Preparations {
             return Err("这块板正在加工");
         }
         let mut pending = Vec::new();
-        while let Ok(portion) = pull(inventory, |stack| stack.item == Item::DirectDough) {
+        let mut row = self.inputs.at(at).to_vec();
+        while let Some(portion) =
+            tray::pull(&mut row, &inventory.food, |s| s.item == Item::DirectDough)
+        {
             pending.push(inventory.food.relocate(portion, Storage::Air(at)));
             if !all {
                 break;
             }
         }
         if pending.is_empty() {
-            return Err("背包里需要直接面团");
+            return Err("请在板上放入直接面团");
         }
+        self.inputs.set(at, row);
         pending.reverse();
         if let Some(work) = self.rollers.iter_mut().find(|v| v.at == at) {
             work.pending = pending;
@@ -136,7 +140,6 @@ impl Preparations {
         &mut self,
         at: BlockPosition,
         world: &World<DenseSection>,
-        bins: &mut [crate::OutputBin],
         inventory: &mut Inventory,
     ) -> Result<&'static str, &'static str> {
         let index = self
@@ -151,20 +154,20 @@ impl Preparations {
             r.finished.retain(|s| inventory.food.fresh_enough(*s));
             r.finished.pop()
         });
-        let input = local
-            .or_else(|| {
-                let connection = Connection::from_fixture(world, at);
-                let owner = connection.owner()?;
-                connection
-                    .staging_positions(world)
-                    .into_iter()
-                    .flatten()
-                    .find_map(|pos| {
-                        let bin = bins.iter_mut().find(|b| b.position == pos)?;
-                        Preparation::take_sheet(bin, owner, &inventory.food)
-                    })
-            })
-            .ok_or("先在板上擀一份面皮")?;
+        let input = if let Some(portion) = local {
+            portion
+        } else {
+            let owner = Connection::from_fixture(world, at)
+                .owner()
+                .ok_or("先在板上擀一份面皮")?;
+            let mut row = self.inputs.at(at).to_vec();
+            let n=row.iter().position(|v|matches!(v,tray::Ingredient::Part(p) if p.view(owner,0).local && p.view(owner,0).state==crate::kitchen::PreparationState::Sheet && inventory.food.fresh_enough(p.contents()[0]))).ok_or("请把面皮放到揉面板")?;
+            let tray::Ingredient::Part(part) = row.remove(n) else {
+                unreachable!()
+            };
+            self.inputs.set(at, row);
+            part.contents()[0]
+        };
         let recipe = Recipe::HandmadeNoodles;
         self.batches.insert(
             index,

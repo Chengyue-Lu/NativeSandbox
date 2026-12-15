@@ -76,10 +76,14 @@ fn ingredients(l: &Layout, c: &mut Canvas, panel: Panel, def: Definition, book: 
                 .collect::<Vec<_>>()
                 .join("／")
         } else {
-            let flag = if need.options.len() > 1 { "等" } else { "" };
+            let flag = if !panel.planning_challenge && need.options.len() > 1 {
+                "等"
+            } else {
+                ""
+            };
             format!("{}{flag}", name(need.options[0]))
         };
-        let label = if need.optional {
+        let label = if need.optional && !panel.planning_challenge {
             format!("{label} (可省)")
         } else {
             label
@@ -92,7 +96,11 @@ fn ingredients(l: &Layout, c: &mut Canvas, panel: Panel, def: Definition, book: 
             c,
             l.rect(x + pitch + 4., top, w - pitch - 9. - width, pitch),
             &label,
-            if need.optional { WARM } else { INK },
+            if need.optional && !panel.planning_challenge {
+                WARM
+            } else {
+                INK
+            },
             1.,
             false,
         );
@@ -189,10 +197,43 @@ pub(super) fn draw_recipe_leaf(
         1.19,
         false,
     );
-    let count = format!("{} 份", panel.portions);
+    let count = if panel.planning_challenge {
+        let fuel = def
+            .lanes
+            .iter()
+            .filter(|v| {
+                matches!(
+                    v.site,
+                    Worksite::Stew | Worksite::Steam | Worksite::Pan | Worksite::Oven
+                )
+            })
+            .count();
+        let vessel = def
+            .vessel
+            .map(|v| format!("{} ×1", name(v)))
+            .unwrap_or_default();
+        if fuel == 0 {
+            format!("一份 · {vessel}")
+        } else {
+            format!("{vessel}   燃料 ×{fuel}")
+        }
+    } else {
+        format!("{} 份", panel.portions)
+    };
     l.button(c, l.rect(194., 95., 47., 21.), "收起", false);
     caption(c, l.rect(98., 152., 140., 17.), &count, GREEN, 1., false);
-    caption(c, l.rect(53., 178., 184., 18.), "所需材料", WARM, 1., false);
+    caption(
+        c,
+        l.rect(53., 178., 184., 18.),
+        if panel.planning_challenge {
+            "一份挑战用料 · 全部新鲜"
+        } else {
+            "所需材料"
+        },
+        WARM,
+        1.,
+        false,
+    );
     ingredients(l, c, panel, def, false);
 
     let total = def.lanes.len();

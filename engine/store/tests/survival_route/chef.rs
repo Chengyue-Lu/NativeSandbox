@@ -1,3 +1,7 @@
+#[path = "chef_inputs.rs"]
+mod inputs;
+pub(crate) use inputs::start_prep;
+use inputs::*;
 #[path = "chef_work.rs"]
 pub(super) mod workstations;
 use super::{Scratch, action, advance, count, slot};
@@ -224,6 +228,7 @@ fn chosen_vinegar_spends_one_measure_only_at_dipping_sauce_after_poaching_and_cu
         .position(|stack| stack.is_some_and(|stack| stack.item == Item::AgedRiceVinegar))
         .unwrap();
     let choose = Cook::ChooseSeasoning {
+        at: table,
         rack,
         slot: aged_slot,
     };
@@ -620,17 +625,7 @@ pub(super) fn cook_order(
             .unwrap();
     }
     let opened_at = game.tick();
-    operation(
-        game,
-        at,
-        Cook::Begin {
-            recipe,
-            mode,
-            use_prepared: false,
-            sub_tick_ms: 0,
-        },
-        "开始料理",
-    );
+    begin(game, at, recipe, mode);
     let now = game.survival().unwrap().chef_room(at).unwrap();
     let lanes: Vec<_> = now.stations().map(|(i, pos, _)| (i, pos)).collect();
     let mut ordinal = [0u8; 4];
@@ -1364,17 +1359,7 @@ fn three_representative_recipes_use_one_kitchen_and_store_actual_challenge_resul
     make_patty(&mut game, BlockPosition([4, 2, 6]), board);
     bake_chef_bread(&mut game, at, units[2].0);
     supply_order(&mut game, at, Recipe::Burger);
-    operation(
-        &mut game,
-        at,
-        Cook::Begin {
-            recipe: Recipe::Burger,
-            mode: Mode::Challenge,
-            use_prepared: false,
-            sub_tick_ms: 0,
-        },
-        "开始料理",
-    );
+    begin(&mut game, at, Recipe::Burger, Mode::Challenge);
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
     store.save(&game).unwrap();
@@ -1554,14 +1539,7 @@ fn culinary_onions_are_a_natural_seed_source_in_a_new_standard_world() {
 
 fn prepare(game: &mut Game, at: BlockPosition, recipe: kitchen::PrepRecipe) {
     aim_down(game, at);
-    action(
-        game,
-        SurvivalAction::ChefPrep {
-            at,
-            action: kitchen::PrepAction::Start(recipe),
-        },
-        "备料已开始",
-    );
+    start_prep(game, at, recipe);
 }
 
 fn complete_preparation(game: &mut Game, at: BlockPosition) {
@@ -2069,7 +2047,7 @@ fn a_waiting_mixture_can_resume_and_late_vessels_do_not_restart_its_clock() {
     let mut g = store.load().unwrap().unwrap();
     load(&mut g, at, at, P::PlateMash);
     let serve = work(at, W::Perform(Beat::Serve, Gesture::Key));
-    operation(&mut g, at, serve, "餐具栏缺少本单需要的盛器");
+    operation(&mut g, at, serve, "请把所需盛器放到当前工位");
     assert_eq!(job(&g, at, at).remaining_ms(), 0);
     give(&mut g, Item::Bowl, 1);
     let bag_slot = slot(&g, Item::Bowl);
@@ -2082,7 +2060,13 @@ fn a_waiting_mixture_can_resume_and_late_vessels_do_not_restart_its_clock() {
         },
         "",
     );
-    operation(&mut g, at, serve, "料理出餐");
+    station_step(
+        &mut g,
+        at,
+        at,
+        W::Perform(Beat::Serve, Gesture::Key),
+        "料理出餐",
+    );
     collect(&mut g, at, at);
     assert_eq!(count(&g, Item::MashedPotatoes), 1);
     assert_eq!(count(&g, Item::Bowl), 0);
@@ -2172,6 +2156,7 @@ fn one_board_rolls_before_connection_and_the_same_sheet_can_feed_two_different_o
             msg,
         )
     };
+    set_dough(&mut game, rolling, true);
     run(&mut game, Prep::Roll { all: true }, "开始擀皮");
     advance(&mut game, 27);
     assert_eq!(
@@ -2235,6 +2220,16 @@ fn one_board_rolls_before_connection_and_the_same_sheet_can_feed_two_different_o
             .save(&game)
             .unwrap();
     }
+    run(&mut game, Prep::CutNoodles, "请把面皮放到揉面板");
+    operation(
+        &mut game,
+        table,
+        Cook::Place {
+            at: rolling,
+            source: kitchen::Source::Portion(portions[0].slot),
+        },
+        "已放入工位",
+    );
     run(&mut game, Prep::CutNoodles, "已取一份面皮切面");
     complete_preparation(&mut game, rolling);
     assert_eq!(count(&game, Item::HandmadeNoodles), 2);
@@ -2242,7 +2237,7 @@ fn one_board_rolls_before_connection_and_the_same_sheet_can_feed_two_different_o
         &mut game,
         table,
         work(rolling, W::Load(P::Fill)),
-        "缺少可用的半成品",
+        "请把所需半成品放到当前工位",
     );
     assert_eq!(
         game.survival()

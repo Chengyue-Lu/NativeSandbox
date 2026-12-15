@@ -1646,6 +1646,8 @@ impl App {
                 loaded.renderer.size(),
                 &self.game,
                 (!notice.is_empty()).then_some(notice),
+                self.cursor,
+                self.modifiers.shift_key(),
             ));
         }
         let minimap_visible = self.game.is_geology()
@@ -2664,6 +2666,26 @@ impl App {
         }
         self.mesh.invalidate(step.changed_sections);
         self.sync_furnace_materials();
+        // Rejected starts stay on the schedule with their exact inputs intact.
+        if let Some(panel) = self.chef.as_mut()
+            && panel.planning_challenge
+            && actions.iter().any(|a| {
+                matches!(
+                    a,
+                    Action::Survival(SurvivalAction::Chef {
+                        action: engine_core::kitchen::Action::Begin { .. },
+                        ..
+                    })
+                )
+            })
+            && self
+                .game
+                .survival()
+                .and_then(|mode| mode.chef_room(panel.anchor))
+                .is_some_and(|r| r.active_mode() == Some(engine_core::kitchen::Mode::Challenge))
+        {
+            panel.planning_challenge = false;
+        }
         for outcome in step.outcomes {
             let portable = match outcome {
                 Outcome::SeedBagOpened(id)
@@ -5362,7 +5384,12 @@ impl ApplicationHandler for App {
                     return;
                 };
                 let panel = self.chef_prep.unwrap();
-                match panel.click(loaded.renderer.size(), cursor, &self.game) {
+                match panel.click(
+                    loaded.renderer.size(),
+                    cursor,
+                    &self.game,
+                    self.modifiers.shift_key(),
+                ) {
                     Some(PrepClick::Close) => {
                         self.chef_prep = None;
                         self.set_capture(true);
@@ -5461,6 +5488,10 @@ impl ApplicationHandler for App {
                     }
                     Some(Click::ChallengePlan) => {
                         panel.planning_challenge = !panel.planning_challenge;
+                        if panel.planning_challenge {
+                            panel.part = Some(panel.anchor);
+                            panel.portions = 1;
+                        }
                     }
                     Some(Click::Prepared) => {
                         panel.prepared = !panel.prepared;
@@ -5497,13 +5528,6 @@ impl ApplicationHandler for App {
                         self.open_inventory(CraftingStation::Kitchen(at));
                     }
                     Some(Click::Action(action)) => {
-                        if matches!(
-                            action,
-                            engine_core::kitchen::Action::Begin { .. }
-                                | engine_core::kitchen::Action::BeginBatch { .. }
-                        ) {
-                            panel.planning_challenge = false;
-                        }
                         let at = panel.anchor;
                         self.send_chef_action(at, action);
                     }

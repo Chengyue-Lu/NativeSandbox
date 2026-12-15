@@ -285,14 +285,7 @@ fn prepare_at(
     river: &[(BlockPosition, BlockState)],
 ) {
     assert!(aim(game, at, false));
-    action(
-        game,
-        SurvivalAction::ChefPrep {
-            at,
-            action: PrepAction::Start(recipe),
-        },
-        "备料已开始",
-    );
+    crate::chef::start_prep(game, at, recipe);
     wait_at(game, river, "kitchen preparation", |g| {
         g.survival()
             .unwrap()
