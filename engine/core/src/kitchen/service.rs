@@ -64,6 +64,7 @@ pub enum Action {
     },
     BeginBatch {
         recipe: Recipe,
+        mode: Mode,
         use_prepared: bool,
         sub_tick_ms: u8,
         portions: u8,
@@ -76,6 +77,7 @@ pub enum Action {
         sub_tick_ms: u8,
     },
     Collect,
+    ResumeBatch,
     Cancel,
     BeginPractice(Technique),
     Practice {
@@ -98,12 +100,29 @@ pub struct Progress {
     records: Vec<(Recipe, DishRecord)>,
     techniques: u8,
     #[serde(default)]
+    proficiency: [u8; 4],
+    #[serde(default)]
     product_lines: u8,
     #[serde(default)]
     displayed: u32,
 }
 
 impl Progress {
+    pub const PROFICIENCY_TARGET: u8 = 3;
+
+    pub fn proficiency(&self, technique: Technique) -> u8 {
+        self.proficiency[technique as usize].min(Self::PROFICIENCY_TARGET)
+    }
+
+    pub fn fluent(&self, technique: Technique) -> bool {
+        self.proficiency(technique) == Self::PROFICIENCY_TARGET
+    }
+
+    fn record_perfect_group(&mut self, technique: Technique) {
+        self.proficiency[technique as usize] =
+            (self.proficiency(technique) + 1).min(Self::PROFICIENCY_TARGET);
+    }
+
     pub fn dish(&self, recipe: Recipe) -> DishRecord {
         self.records
             .iter()
@@ -149,6 +168,16 @@ impl Progress {
             f(&mut state);
             self.records.push((recipe, state));
         }
+    }
+
+    fn record_served(&mut self, recipe: Recipe, mode: Mode, quality: Quality, time_ms: u32) {
+        self.update(recipe, |entry| {
+            entry.cooked = entry.cooked.saturating_add(1);
+            entry.first_perfect |= quality == Quality::Perfect;
+            if mode == Mode::Challenge {
+                entry.best_ms = Some(entry.best_ms.map_or(time_ms, |prior| prior.min(time_ms)));
+            }
+        });
     }
 
     pub(crate) fn record_eaten(&mut self, item: Item) {
@@ -263,17 +292,19 @@ struct Lesson {
     started_at: u64,
     next: u8,
     hits: u8,
+    gold_hits: u8,
 }
 
 impl Lesson {
     fn prompt(self) -> Option<Prompt> {
         let steps: &[Beat] = match self.technique {
-            Technique::Cutting => &[Beat::Cut, Beat::Cut, Beat::Cut],
+            Technique::Cutting => &[Beat::Cut; 4],
             Technique::Turning => &[Beat::Turn; 4],
             Technique::Heat => &[Beat::HeatMedium, Beat::HeatLow, Beat::Take],
             Technique::Assembly => &[Beat::Arrange, Beat::Press],
         };
         let due_ms = match self.technique {
+            Technique::Cutting => Some(self.started_at + 900 + u64::from(self.next) * 1500),
             Technique::Turning => Some(self.started_at + 4000 + u64::from(self.next) * 1500),
             Technique::Heat if self.next != 0 => {
                 Some(self.started_at + u64::from(self.next) * 2000)
@@ -291,6 +322,7 @@ impl Lesson {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Queue {
     recipe: Recipe,
+    mode: Mode,
     use_prepared: bool,
     remaining: u8,
 }
@@ -331,6 +363,15 @@ impl Room {
         self.active.as_ref().map(|order| order.run.mode)
     }
 
+    pub fn replication(&self) -> Option<(u64, bool)> {
+        let order = self.active.as_ref()?;
+        Some((order.run.replication_ms()?, order.working))
+    }
+
+    pub fn waiting_servings(&self) -> u8 {
+        self.queue.map_or(0, |queue| queue.remaining)
+    }
+
     pub fn recipe(&self) -> Option<Recipe> {
         self.active.as_ref().map(|order| order.run.recipe())
     }
@@ -352,7 +393,7 @@ impl Room {
 
     fn close(&mut self) {
         if let Some(mut order) = self.active.take() {
-            if order.run.mode == Mode::Challenge {
+            if matches!(order.run.mode, Mode::Challenge | Mode::Replica) {
                 self.returns.append(&mut order.returns);
             } else {
                 self.returns.append(&mut order.tray);
@@ -362,6 +403,73 @@ impl Room {
         }
         self.lesson = None;
         self.queue = None;
+    }
+
+    fn finish(&mut self, food: &mut FoodBook, quality: Quality) -> (Recipe, Mode) {
+        let mut order = self.active.take().expect("finishing active order");
+        let recipe = order.run.recipe();
+        let item = recipe.definition().product;
+        let recipe_nutrients = item.nutrients().unwrap_or_default();
+        let nutrients = std::array::from_fn(|dimension| {
+            recipe_nutrients[dimension].max(order.ingredients[dimension])
+        });
+        let source = |stack: Stack| {
+            stack
+                .food_sources()
+                .and_then(|parts| parts.into_iter().flatten().next())
+                .unwrap_or(stack.item)
+        };
+        let sources = match recipe {
+            Recipe::MeatWrap => [
+                order
+                    .tray
+                    .iter()
+                    .copied()
+                    .find(|stack| matches!(stack.item, Item::RoastedMeat | Item::WhiteCutChicken))
+                    .map(source),
+                None,
+            ],
+            Recipe::SeasonalFruitPlate => [
+                order.tray.first().map(|&stack| source(stack)),
+                order.tray.get(1).map(|&stack| source(stack)),
+            ],
+            _ => [None; 2],
+        };
+        let meal = Stack::new(item, 1)
+            .with_meal_nutrients(nutrients)
+            .with_food_sources(sources)
+            .with_kitchen_quality(quality)
+            .with_plate_layout(order.run.plate_layout());
+        self.served = Some(food.relocate(meal, Storage::Air(self.anchor)));
+        self.returns.append(&mut order.returns);
+        self.return_to_stock(food);
+        (recipe, order.run.mode)
+    }
+
+    fn resume_batch(
+        &mut self,
+        connection: &Connection,
+        progress: &Progress,
+        food: &mut FoodBook,
+        now: u64,
+        bins: &mut [crate::OutputBin],
+    ) -> Result<(), &'static str> {
+        let batch = self.queue.ok_or("没有等待的下一份")?;
+        self.begin(
+            batch.recipe,
+            batch.mode,
+            batch.use_prepared,
+            connection,
+            progress,
+            food,
+            now,
+            bins,
+        )?;
+        self.queue = (batch.remaining > 1).then_some(Queue {
+            remaining: batch.remaining - 1,
+            ..batch
+        });
+        Ok(())
     }
 
     fn return_to_stock(&mut self, food: &mut FoodBook) {
@@ -394,6 +502,9 @@ impl Room {
             .any(|&technique| !progress.mastered(technique))
         {
             return Err("请先完成菜谱所需技法练习");
+        }
+        if mode == Mode::Replica && progress.dish(recipe).cooked == 0 {
+            return Err("先亲自做成一份再复刻");
         }
         if definition.perfect_ms.is_some()
             && mode == Mode::Daily
@@ -763,6 +874,7 @@ impl Service {
             }
             Action::BeginBatch {
                 recipe,
+                mode,
                 use_prepared,
                 portions,
                 sub_tick_ms,
@@ -770,9 +882,12 @@ impl Service {
                 if !(1..=16).contains(&portions) {
                     return Err("每批可安排一至十六份");
                 }
+                if !matches!(mode, Mode::Daily | Mode::Replica) {
+                    return Err("试制与挑战只做一份");
+                }
                 room.begin(
                     recipe,
-                    Mode::Daily,
+                    mode,
                     use_prepared,
                     connection,
                     &progress,
@@ -782,6 +897,7 @@ impl Service {
                 )?;
                 room.queue = (portions > 1).then_some(Queue {
                     recipe,
+                    mode,
                     use_prepared,
                     remaining: portions - 1,
                 });
@@ -828,57 +944,8 @@ impl Service {
                         return Ok("挑战失败，已收回餐具");
                     }
                     RunResult::Complete(quality, time_ms) => {
-                        let mut order = room.active.take().expect("finishing active order");
-                        let recipe = order.run.recipe();
-                        let item = recipe.definition().product;
-                        let recipe_nutrients = item.nutrients().unwrap_or_default();
-                        let nutrients = std::array::from_fn(|dimension| {
-                            recipe_nutrients[dimension].max(order.ingredients[dimension])
-                        });
-                        let source = |stack: Stack| {
-                            stack
-                                .food_sources()
-                                .and_then(|parts| parts.into_iter().flatten().next())
-                                .unwrap_or(stack.item)
-                        };
-                        let sources = match recipe {
-                            Recipe::MeatWrap => [
-                                order
-                                    .tray
-                                    .iter()
-                                    .copied()
-                                    .find(|stack| {
-                                        matches!(
-                                            stack.item,
-                                            Item::RoastedMeat | Item::WhiteCutChicken
-                                        )
-                                    })
-                                    .map(source),
-                                None,
-                            ],
-                            Recipe::SeasonalFruitPlate => [
-                                order.tray.first().map(|&stack| source(stack)),
-                                order.tray.get(1).map(|&stack| source(stack)),
-                            ],
-                            _ => [None; 2],
-                        };
-                        let meal = Stack::new(item, 1)
-                            .with_meal_nutrients(nutrients)
-                            .with_food_sources(sources)
-                            .with_kitchen_quality(quality)
-                            .with_plate_layout(order.run.plate_layout());
-                        room.served = Some(inv.food.relocate(meal, Storage::Air(room.anchor)));
-                        room.returns.append(&mut order.returns);
-                        room.return_to_stock(&mut inv.food);
-                        let challenge = order.run.mode == Mode::Challenge;
-                        self.progress.update(recipe, |entry| {
-                            entry.cooked = entry.cooked.saturating_add(1);
-                            entry.first_perfect |= quality == Quality::Perfect;
-                            if challenge {
-                                entry.best_ms =
-                                    Some(entry.best_ms.map_or(time_ms, |prior| prior.min(time_ms)));
-                            }
-                        });
+                        let (recipe, mode) = room.finish(&mut inv.food, quality);
+                        self.progress.record_served(recipe, mode, quality, time_ms);
                         return Ok("料理出餐");
                     }
                 }
@@ -889,31 +956,30 @@ impl Service {
                     return Err("背包已满");
                 }
                 room.served = None;
-                if let Some(batch) = room.queue.take() {
-                    if room
-                        .begin(
-                            batch.recipe,
-                            Mode::Daily,
-                            batch.use_prepared,
-                            connection,
-                            &progress,
-                            &mut inv.food,
-                            now,
-                            bins,
-                        )
-                        .is_ok()
-                    {
-                        room.queue = (batch.remaining > 1).then_some(Queue {
-                            remaining: batch.remaining - 1,
-                            ..batch
-                        });
-                        return Ok("已取一份，继续下一份");
-                    }
-                    room.queue = Some(batch);
-                    return Ok("已取一份，备齐余下用料即可继续");
+                if room.queue.is_some() {
+                    return Ok(
+                        if room
+                            .resume_batch(connection, &progress, &mut inv.food, now, bins)
+                            .is_ok()
+                        {
+                            "已取一份，继续下一份"
+                        } else {
+                            "已取一份，备齐余下用料即可继续"
+                        },
+                    );
                 }
             }
-            Action::Cancel => room.close(),
+            Action::ResumeBatch => {
+                room.resume_batch(connection, &progress, &mut inv.food, now, bins)?;
+                return Ok("开始下一份");
+            }
+            Action::Cancel => {
+                if room.queue.is_some_and(|batch| batch.mode == Mode::Replica) {
+                    room.queue = None;
+                    return Ok("已停止安排下一份");
+                }
+                room.close();
+            }
             Action::BeginPractice(technique) => {
                 use super::Fixture as F;
                 let equipment = match technique {
@@ -938,6 +1004,7 @@ impl Service {
                     started_at: now,
                     next: 0,
                     hits: 0,
+                    gold_hits: 0,
                 });
                 return Ok("已开始独立练习");
             }
@@ -952,9 +1019,11 @@ impl Service {
                 if prompt.beat != beat {
                     return Err("按练习提示操作");
                 }
-                let time_ok = prompt.due_ms.is_none_or(|due| now.abs_diff(due) <= 1000);
-                let hit = time_ok && run::practice_accuracy(lesson.technique, beat, gesture);
+                let timing_error = prompt.due_ms.map_or(0, |due| now.abs_diff(due));
+                let (hit, gold) =
+                    run::practice_accuracy(lesson.technique, beat, gesture, timing_error);
                 lesson.hits += u8::from(hit);
+                lesson.gold_hits += u8::from(gold);
                 lesson.next += 1;
                 if lesson.prompt().is_none() {
                     let pass = if lesson.technique == Technique::Turning {
@@ -963,7 +1032,11 @@ impl Service {
                         lesson.hits == lesson.next
                     };
                     let technique = lesson.technique;
+                    let perfect = lesson.gold_hits == lesson.next;
                     room.lesson = None;
+                    if perfect {
+                        self.progress.record_perfect_group(technique);
+                    }
                     if pass {
                         self.progress.techniques |= 1 << technique as u8;
                     }
@@ -983,10 +1056,9 @@ impl Service {
         let now = tick.saturating_mul(50);
         let mounts = &self.mounts;
         for room in &mut self.rooms {
-            if let Some(order) = &room.active
-                && order.run.mode == Mode::Challenge
-                && (order.run.expired(now)
-                    || !order.run.supports(&{
+            let connected = room.active.as_ref().is_some_and(|order| {
+                matches!(order.run.mode, Mode::Challenge | Mode::Replica)
+                    && order.run.supports(&{
                         let mut connection = Connection::scan(world, room.anchor);
                         for device in &mut connection.devices {
                             device.grill = mounts
@@ -994,14 +1066,22 @@ impl Service {
                                 .find_map(|&(at, mount)| (at == device.at).then_some(mount));
                         }
                         connection
-                    }))
+                    })
+            });
+            if let Some(order) = &room.active
+                && order.run.mode == Mode::Challenge
+                && (order.run.expired(now) || !connected)
             {
                 room.close();
             }
             if let Some(order) = &mut room.active
                 && order.run.mode != Mode::Challenge
             {
-                let working = order.run.progressing(now);
+                let working = if order.run.mode == Mode::Replica {
+                    connected && order.tray.iter().all(|&stack| food.fresh_enough(stack))
+                } else {
+                    order.run.progressing(now)
+                };
                 if order.working != working {
                     for stack in &mut order.tray {
                         *stack = food.relocate(
@@ -1014,6 +1094,11 @@ impl Service {
                         );
                     }
                     order.working = working;
+                }
+                if order.run.advance_replication(now, working) {
+                    let quality = Quality::Good;
+                    let (recipe, mode) = room.finish(food, quality);
+                    self.progress.record_served(recipe, mode, quality, 0);
                 }
             }
             if tick.is_multiple_of(20) {

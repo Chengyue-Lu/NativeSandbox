@@ -31,6 +31,7 @@ pub enum Mode {
     Daily,
     Trial,
     Challenge,
+    Replica,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -118,6 +119,12 @@ pub enum RunResult {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct Replication {
+    last_ms: u64,
+    remaining_ms: u64,
+}
+
 /// Current order state. Only total time and quality leave this structure.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Run {
@@ -130,6 +137,8 @@ pub(crate) struct Run {
     imperfect_ingredients: bool,
     fresh_vinegar: bool,
     zones: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replication: Option<Replication>,
     #[serde(default)]
     sushi_layout: [Option<u8>; 3],
 }
@@ -148,7 +157,7 @@ impl Run {
         if connection.owner() != Some(owner) {
             return Err("这片台面连接了两座厨台");
         }
-        if routine && mode != Mode::Daily {
+        if routine && !matches!(mode, Mode::Daily | Mode::Replica) {
             return Err("现成白切鸡路径供日常制作");
         }
         if mode == Mode::Challenge && recipe.definition().perfect_ms.is_none() {
@@ -193,6 +202,14 @@ impl Run {
             imperfect_ingredients,
             fresh_vinegar,
             zones: 0,
+            replication: if mode == Mode::Replica {
+                Some(Replication {
+                    last_ms: now,
+                    remaining_ms: recipe.replication_ms(routine).ok_or("没有这套复刻工时")?,
+                })
+            } else {
+                None
+            },
             sushi_layout: [None; 3],
         })
     }
@@ -272,7 +289,28 @@ impl Run {
             })
     }
 
+    pub(crate) fn replication_ms(&self) -> Option<u64> {
+        self.replication.map(|progress| progress.remaining_ms)
+    }
+
+    pub(crate) fn advance_replication(&mut self, now: u64, working: bool) -> bool {
+        let Some(progress) = &mut self.replication else {
+            return false;
+        };
+        if now > progress.last_ms {
+            if working {
+                progress.remaining_ms =
+                    progress.remaining_ms.saturating_sub(now - progress.last_ms);
+            }
+            progress.last_ms = now;
+        }
+        progress.remaining_ms == 0
+    }
+
     pub(crate) fn prompt(&self, i: usize) -> Option<Prompt> {
+        if self.replication.is_some() {
+            return None;
+        }
         let definition = self.definition();
         let lane = definition.lanes.get(i)?;
         let state = self.lane[i];
@@ -337,6 +375,9 @@ impl Run {
         gesture: Gesture,
         now: u64,
     ) -> Result<RunResult, &'static str> {
+        if self.replication.is_some() {
+            return Err("复刻按标准工时自动推进");
+        }
         if self.expired(now) {
             return Ok(RunResult::Failed);
         }
@@ -430,7 +471,12 @@ impl Run {
     }
 }
 
-pub(crate) fn practice_accuracy(technique: Technique, beat: Beat, gesture: Gesture) -> bool {
+pub(crate) fn practice_accuracy(
+    technique: Technique,
+    beat: Beat,
+    gesture: Gesture,
+    timing_error: u64,
+) -> (bool, bool) {
     let proper = match technique {
         Technique::Cutting => beat == Beat::Cut,
         Technique::Turning => beat == Beat::Turn,
@@ -440,7 +486,11 @@ pub(crate) fn practice_accuracy(technique: Technique, beat: Beat, gesture: Gestu
         ),
         Technique::Assembly => matches!(beat, Beat::Press | Beat::Arrange),
     };
-    proper && gesture.accuracy(beat) != Accuracy::Out
+    let gesture = gesture.accuracy(beat);
+    (
+        proper && timing_error <= USABLE_MS && gesture != Accuracy::Out,
+        proper && timing_error <= PERFECT_MS && gesture == Accuracy::Gold,
+    )
 }
 
 #[cfg(test)]
@@ -560,10 +610,10 @@ mod tests {
     #[test]
     fn burger_enforces_actual_milliseconds_and_independent_toast_window() {
         for (serve_at, expected) in [
-            (45_000, RunResult::Complete(Quality::Perfect, 45_000)),
-            (45_001, RunResult::Complete(Quality::Good, 45_001)),
-            (54_999, RunResult::Complete(Quality::Good, 54_999)),
-            (55_000, RunResult::Failed),
+            (55_000, RunResult::Complete(Quality::Perfect, 55_000)),
+            (55_001, RunResult::Complete(Quality::Good, 55_001)),
+            (64_999, RunResult::Complete(Quality::Good, 64_999)),
+            (65_000, RunResult::Failed),
         ] {
             let mut run = burger();
             fill_burger(&mut run, 34_000);

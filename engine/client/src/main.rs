@@ -5383,6 +5383,7 @@ impl ApplicationHandler for App {
                     Some(Click::Recipe(recipe)) => {
                         panel.recipe = recipe;
                         panel.prepared = false;
+                        panel.planning_challenge = false;
                     }
                     Some(Click::Lane(lane)) => {
                         panel.lane = lane;
@@ -5398,7 +5399,11 @@ impl ApplicationHandler for App {
                             .saturating_add_signed(i16::from(delta))
                             .min(180);
                     }
-                    Some(Click::Prepared) => panel.prepared = !panel.prepared,
+                    Some(Click::ChallengePlan) => panel.planning_challenge = true,
+                    Some(Click::Prepared) => {
+                        panel.prepared = !panel.prepared;
+                        panel.planning_challenge = false;
+                    }
                     Some(Click::Close) => self.close_chef(),
                     Some(Click::Send) => {
                         let (recipe, portions) = (panel.recipe, panel.portions);
@@ -5414,6 +5419,13 @@ impl ApplicationHandler for App {
                         self.open_inventory(CraftingStation::Kitchen(at));
                     }
                     Some(Click::Action(action)) => {
+                        if matches!(
+                            action,
+                            engine_core::kitchen::Action::Begin { .. }
+                                | engine_core::kitchen::Action::BeginBatch { .. }
+                        ) {
+                            panel.planning_challenge = false;
+                        }
                         let at = panel.anchor;
                         self.send_chef_action(at, action);
                     }

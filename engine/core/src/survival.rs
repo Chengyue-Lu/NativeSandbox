@@ -5278,7 +5278,10 @@ impl Survival {
             let mut connection = self.chef.connection(world, at);
             if matches!(
                 action,
-                crate::kitchen::Action::Begin { .. } | crate::kitchen::Action::BeginBatch { .. }
+                crate::kitchen::Action::Begin { .. }
+                    | crate::kitchen::Action::BeginBatch { .. }
+                    | crate::kitchen::Action::ResumeBatch
+                    | crate::kitchen::Action::Collect
             ) {
                 connection
                     .devices

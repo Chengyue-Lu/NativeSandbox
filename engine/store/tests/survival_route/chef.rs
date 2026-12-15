@@ -215,10 +215,10 @@ pub(super) fn train(game: &mut Game, at: BlockPosition, technique: kitchen::Tech
     let start = game.tick();
     operation(game, at, Cook::BeginPractice(technique), "已开始独立练习");
     let actions: Vec<(u64, Beat, Gesture)> = match technique {
-        Cutting => (0..3)
+        Cutting => (0..4)
             .map(|i| {
                 (
-                    i + 2,
+                    18 + i * 30,
                     Beat::Cut,
                     Gesture::Stroke {
                         from: [10, 500],
@@ -438,6 +438,162 @@ pub(super) fn cook_order(
             "{recipe:?} {prompt:?} {outcomes:?}"
         );
     }
+}
+
+#[test]
+fn replication_requires_service_and_keeps_its_clock_and_queue_across_reopen() {
+    let mut game = camp();
+    let (table, board) = kitchen(&mut game);
+    let recipe = Recipe::MeatWrap;
+    let begin = |portions| Cook::BeginBatch {
+        recipe,
+        mode: Mode::Replica,
+        use_prepared: false,
+        portions,
+        sub_tick_ms: 0,
+    };
+    let remaining = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .chef_room(table)
+            .unwrap()
+            .replication()
+    };
+    let credit = |game: &Game| game.survival().unwrap().chef_progress().dish(recipe);
+    let serving = |game: &Game| game.survival().unwrap().chef_room(table).unwrap().served();
+
+    give(&mut game, Item::MeatWrap, 1);
+    supply_order(&mut game, table, recipe);
+    operation(&mut game, table, begin(2), "先亲自做成一份再复刻");
+    cook_order(&mut game, table, recipe, Mode::Daily, [0; 4]);
+    operation(&mut game, table, Cook::Collect, "");
+    assert_eq!(credit(&game).cooked, 1);
+
+    supply_order(&mut game, table, recipe);
+    operation(&mut game, table, begin(2), "开始料理");
+    let (start, _) = remaining(&game).unwrap();
+    assert!((21_950..=22_000).contains(&start));
+    advance(&mut game, 80);
+    let (progressed, working) = remaining(&game).unwrap();
+    assert_eq!(start - progressed, 4_000);
+    assert!(working);
+
+    aim_down(&mut game, board);
+    let empty = game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .position(Option::is_none)
+        .unwrap();
+    action(
+        &mut game,
+        SurvivalAction::Mine(empty),
+        "Block mined - move close to pick up",
+    );
+    advance(&mut game, 1);
+    let (paused, working) = remaining(&game).unwrap();
+    assert!(!working);
+    advance(&mut game, 500);
+    assert_eq!(remaining(&game), Some((paused, false)));
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(remaining(&game), Some((paused, false)));
+    place(&mut game, board, Item::KitchenPrepBoard);
+    let (left, _) = remaining(&game).unwrap();
+    advance(&mut game, (left.div_ceil(50) - 1) as u16);
+    assert!(serving(&game).is_none());
+    advance(&mut game, 1);
+    assert_eq!(
+        serving(&game).unwrap().kitchen_quality(),
+        Some(Quality::Good)
+    );
+    assert_eq!(credit(&game).cooked, 2);
+    advance(&mut game, 500);
+    assert_eq!(credit(&game).cooked, 2);
+
+    aim_down(&mut game, table);
+    operation(
+        &mut game,
+        table,
+        Cook::Collect,
+        "已取一份，备齐余下用料即可继续",
+    );
+    operation(
+        &mut game,
+        table,
+        Cook::ResumeBatch,
+        "暂存栏缺少需要的可用食材",
+    );
+    supply_order(&mut game, table, recipe);
+    operation(&mut game, table, Cook::ResumeBatch, "开始下一份");
+    advance(&mut game, 440);
+    assert_eq!(
+        serving(&game).unwrap().kitchen_quality(),
+        Some(Quality::Good)
+    );
+    assert_eq!(credit(&game).cooked, 3);
+    assert!(!credit(&game).first_perfect);
+    assert!(credit(&game).best_ms.is_none());
+}
+
+#[test]
+fn practice_counts_whole_manual_gold_groups_independently_of_learning() {
+    use kitchen::Technique::Cutting;
+    let mut game = camp();
+    let (table, _) = kitchen(&mut game);
+    let reading = |game: &Game| {
+        let progress = game.survival().unwrap().chef_progress();
+        (
+            progress.mastered(Cutting),
+            progress.proficiency(Cutting),
+            progress.fluent(Cutting),
+        )
+    };
+    let start = game.tick();
+    operation(
+        &mut game,
+        table,
+        Cook::BeginPractice(Cutting),
+        "已开始独立练习",
+    );
+    for (index, time) in [18_u64, 48, 90, 108].into_iter().enumerate() {
+        let ticks = (start + time).saturating_sub(game.tick());
+        advance(&mut game, ticks as u16);
+        operation(
+            &mut game,
+            table,
+            Cook::Practice {
+                beat: Beat::Cut,
+                gesture: Gesture::Stroke {
+                    from: [10, 500],
+                    to: [980, 500],
+                },
+                sub_tick_ms: 0,
+            },
+            if index == 3 {
+                "已掌握这项技法"
+            } else {
+                ""
+            },
+        );
+    }
+    // The third beat arrived 600 ms late. Passing the lesson does not count this group.
+    assert_eq!(reading(&game), (true, 0, false));
+    for expected in [1, 2, 3, 3] {
+        train(&mut game, table, Cutting);
+        assert_eq!(reading(&game), (true, expected, expected == 3));
+    }
+
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let reopened = store.load().unwrap().unwrap();
+    assert_eq!(reading(&reopened), (true, 3, true));
 }
 
 #[test]
