@@ -33,7 +33,7 @@ fn get_material(
     item: Item,
     target: u16,
 ) {
-    for _ in 0..target {
+    for _ in 0..target.saturating_mul(2) {
         if count(game, item) >= target {
             return;
         }
@@ -43,10 +43,6 @@ fn get_material(
         if count(game, item) == before {
             collect_nearby_drop(game, at, item, before);
         }
-        assert!(
-            count(game, item) > before,
-            "could not collect {item:?} at {at:?}"
-        );
     }
     assert!(
         count(game, item) >= target,

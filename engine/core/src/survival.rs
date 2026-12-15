@@ -5285,6 +5285,7 @@ impl Survival {
         if let SurvivalAction::Chef { at, action } = action {
             let access = match action {
                 crate::kitchen::Action::Operate { at, .. }
+                | crate::kitchen::Action::LoadHeat { at, .. }
                 | crate::kitchen::Action::LoadCut { at, .. }
                 | crate::kitchen::Action::SelectCut { at, .. }
                 | crate::kitchen::Action::TakeCut { at, .. } => at,

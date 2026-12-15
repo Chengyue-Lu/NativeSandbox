@@ -3,7 +3,9 @@ use std::time::Instant;
 use engine_core::{
     BlockPosition, Game,
     content::{BAG_SIZE, Item, Stack},
-    kitchen::{self, Action, Area, Beat, BoardView, CutStyle, Gesture, Mode, Recipe, Technique},
+    kitchen::{
+        self, Action, Area, Beat, BoardView, CutStyle, Gesture, HeatView, Mode, Recipe, Technique,
+    },
 };
 use winit::dpi::PhysicalPosition;
 
@@ -640,8 +642,10 @@ pub(crate) fn draw(
     l.panel(&mut canvas, l.rect(298.0, 143.0, 348.0, 248.0), INNER);
     l.list(&mut canvas, 311.0, 158.0, selected.2);
     if panel.planning_challenge && (challenge || !active) && !panel.practice_menu {
-        let elapsed = room.and_then(|room| room.challenge_elapsed_ms(game.tick()));
-        panel.timeline.draw(&l, &mut canvas, definition, elapsed);
+        let running = room
+            .filter(|_| challenge)
+            .map(|room| (room, game.tick(), controls));
+        panel.timeline.draw(&l, &mut canvas, definition, running);
     } else if let Some((technique, prompt)) = room.and_then(kitchen::Room::lesson) {
         l.list(
             &mut canvas,
@@ -652,6 +656,26 @@ pub(crate) fn draw(
         draw_action(&l, &mut canvas, prompt, game.tick(), controls);
     } else if let Some(board) = room.and_then(|room| room.board(selected.0)) {
         draw_cut_board(&l, &mut canvas, board, controls, game.tick());
+    } else if let Some(heat) = room
+        .filter(|room| room.replication().is_none())
+        .and_then(|room| room.heat(selected.0))
+    {
+        draw_heat_station(
+            &l,
+            &mut canvas,
+            &heat,
+            room.and_then(|room| room.prompt(heat.lane)),
+            game.tick(),
+            controls,
+        );
+        if let Some(halves) = room.and_then(kitchen::Room::sauce_halves) {
+            l.list(
+                &mut canvas,
+                311.0,
+                369.0,
+                &format!("刷酱余量 {:.1} 份", halves as f32 / 2.0),
+            );
+        }
     } else if let Some((_, _, prompt)) = current(panel, game) {
         draw_action(&l, &mut canvas, prompt, game.tick(), controls);
         if let Some(halves) = room.and_then(kitchen::Room::sauce_halves) {
@@ -1094,6 +1118,55 @@ fn draw_cut_board(
     }
 }
 
+fn heat_button(l: &Layout) -> Rect {
+    l.rect(321.0, 252.0, 306.0, 35.0)
+}
+
+fn draw_heat_station(
+    l: &Layout,
+    canvas: &mut Canvas,
+    heat: &HeatView,
+    prompt: Option<kitchen::Prompt>,
+    tick: u64,
+    controls: Bindings,
+) {
+    let setting = match heat.heat {
+        Some(Beat::HeatLow) => "小火",
+        Some(Beat::HeatMedium) => "中火",
+        Some(Beat::HeatHigh) => "大火",
+        Some(Beat::Steam) => "蒸制",
+        Some(Beat::Bake) => "烘烤",
+        _ => "未开火",
+    };
+    l.list(canvas, 557.0, 157.0, setting);
+    if heat.waiting_for_load {
+        for (i, stack) in heat.available.iter().copied().take(8).enumerate() {
+            l.stack(canvas, l.tile(313.0, 181.0, i, 8), Some(stack), false);
+        }
+        if heat.blocked || heat.available.is_empty() {
+            l.list(
+                canvas,
+                314.0,
+                252.0,
+                if heat.blocked {
+                    "先完成相关备料"
+                } else {
+                    "缺少这段用料"
+                },
+            );
+        } else {
+            l.button(canvas, heat_button(l), "放入本工序用料", true);
+        }
+    } else if let Some(prompt) = prompt {
+        for (i, stack) in heat.active.iter().copied().take(8).enumerate() {
+            l.stack(canvas, l.tile(313.0, 181.0, i, 8), Some(stack), false);
+        }
+        draw_action(l, canvas, prompt, tick, controls);
+    } else {
+        l.list(canvas, 314.0, 192.0, "本单热加工已完成");
+    }
+}
+
 fn draw_action(
     layout: &Layout,
     canvas: &mut Canvas,
@@ -1413,7 +1486,18 @@ pub(crate) fn click(
             return None;
         }
     }
+    if let Some(heat) = room.and_then(|room| room.heat(at))
+        && heat.waiting_for_load
+    {
+        return (!heat.blocked && !heat.available.is_empty() && hit(heat_button(&l))).then_some(
+            Click::Action(Action::LoadHeat {
+                at,
+                lane: heat.lane,
+            }),
+        );
+    }
     let action = l.gesture();
+
     let (when, start) = panel.press?;
     if !inside(action, start) || !inside(action, point) {
         return None;

@@ -97,12 +97,14 @@ impl Gesture {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct LaneState {
     at: BlockPosition,
     phase: Option<u64>,
     completed_at: Option<u64>,
     next: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    phase_starts: Vec<(u8, u64)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -190,6 +192,7 @@ impl Run {
                 phase: None,
                 completed_at: None,
                 next: 0,
+                phase_starts: Vec::new(),
             });
         }
         Ok(Self {
@@ -315,9 +318,44 @@ impl Run {
         (self.mode == Mode::Challenge).then(|| now.saturating_sub(self.started_at))
     }
 
+    pub(crate) fn challenge_phase_start(&self, lane: usize, step: usize) -> Option<u64> {
+        let (_, start) = self
+            .lane
+            .get(lane)?
+            .phase_starts
+            .iter()
+            .find(|(index, _)| usize::from(*index) == step)?;
+        self.challenge_elapsed_ms(*start)
+    }
+
     pub(crate) fn lane_progress(&self, i: usize) -> Option<(u8, u8)> {
         let total = self.definition().lanes.get(i)?.steps.len() as u8;
         Some((self.lane.get(i)?.next, total))
+    }
+
+    pub(crate) fn step(&self, lane: usize) -> Option<(u8, super::Step)> {
+        let state = self.lane.get(lane)?;
+        let step = self
+            .definition()
+            .lanes
+            .get(lane)?
+            .steps
+            .get(usize::from(state.next))?;
+        Some((state.next, *step))
+    }
+
+    pub(crate) fn heat_setting(&self, lane: usize) -> Option<Beat> {
+        let executed = usize::from(self.lane.get(lane)?.next);
+        self.definition().lanes.get(lane)?.steps[..executed]
+            .iter()
+            .rev()
+            .map(|step| step.beat)
+            .find(|beat| {
+                matches!(
+                    beat,
+                    Beat::HeatLow | Beat::HeatMedium | Beat::HeatHigh | Beat::Steam | Beat::Bake
+                )
+            })
     }
 
     pub(crate) fn cut(&self, index: usize) -> Option<CutSpec> {
@@ -335,7 +373,7 @@ impl Run {
         }
         let definition = self.definition();
         let lane = definition.lanes.get(i)?;
-        let state = self.lane[i];
+        let state = &self.lane[i];
         let step = lane.steps.get(usize::from(state.next))?;
         let before = lane.before | step.before;
         Some(Prompt {
@@ -452,6 +490,9 @@ impl Run {
         }
         let state = &mut self.lane[index];
         let step = definition.lanes[index].steps[usize::from(state.next)];
+        if self.mode == Mode::Challenge && (step.new_phase || state.next == 0) {
+            state.phase_starts.push((state.next, now));
+        }
         state.next += 1;
         if step.new_phase {
             state.phase = Some(now);

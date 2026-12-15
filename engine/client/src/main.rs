@@ -5416,6 +5416,7 @@ impl ApplicationHandler for App {
                     Some(Click::Site(at)) => {
                         panel.part = Some(at);
                         panel.practice_menu = false;
+                        panel.planning_challenge = false;
                         panel.tab_scroll = None;
                     }
                     Some(Click::TabScroll(start)) => panel.tab_scroll = Some(start),

@@ -5,8 +5,8 @@ pub use prep::{Action as PrepAction, Recipe as PrepRecipe, View as PrepView};
 pub(crate) use service::Service;
 mod service;
 pub use service::{
-    Action, Area, BoardView, CookbookRequest, DishRecord, Progress, Room, seasoning_capacity,
-    serving_vessel, vessel,
+    Action, Area, BoardView, CookbookRequest, DishRecord, HeatView, Progress, Room,
+    seasoning_capacity, serving_vessel, vessel,
 };
 
 mod run;

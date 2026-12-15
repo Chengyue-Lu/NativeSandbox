@@ -58,6 +58,10 @@ pub enum Action {
         area: Area,
         slot: usize,
     },
+    LoadHeat {
+        at: BlockPosition,
+        lane: usize,
+    },
     LoadCut {
         at: BlockPosition,
         lane: usize,
@@ -422,6 +426,24 @@ pub struct BoardView {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct HeatAssignment {
+    lane: usize,
+    step: u8,
+    pieces: Vec<usize>,
+    started: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeatView {
+    pub lane: usize,
+    pub heat: Option<Beat>,
+    pub active: Vec<Stack>,
+    pub available: Vec<Stack>,
+    pub waiting_for_load: bool,
+    pub blocked: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Order {
     run: run::Run,
     tray: Vec<Stack>,
@@ -434,9 +456,82 @@ struct Order {
     board: Option<CutCell>,
     #[serde(default)]
     cut_pieces: Vec<usize>,
+    #[serde(default)]
+    heat: Vec<HeatAssignment>,
 }
 
 impl Order {
+    fn loadable_pieces(&self, lane: usize) -> Option<(u8, Vec<usize>)> {
+        let (step, spec) = self.run.step(lane)?;
+        if spec.loads.is_empty()
+            || self
+                .heat
+                .iter()
+                .any(|load| load.lane == lane && load.step == step)
+        {
+            return None;
+        }
+        let mut pieces = Vec::new();
+        for need in spec.loads {
+            for _ in 0..need.count {
+                let piece = self.tray.iter().enumerate().position(|(index, stack)| {
+                    need.options.contains(&stack.item)
+                        && !pieces.contains(&index)
+                        && !self.heat.iter().any(|load| load.pieces.contains(&index))
+                });
+                if let Some(index) = piece {
+                    pieces.push(index);
+                } else if !need.optional {
+                    return None;
+                }
+            }
+        }
+        Some((step, pieces))
+    }
+
+    fn heat_view(&self, at: BlockPosition) -> Option<HeatView> {
+        let (lane, _, _) = self.run.workstations().find(|&(_, position, site)| {
+            position == at
+                && matches!(
+                    site,
+                    Worksite::Stew | Worksite::Steam | Worksite::Pan | Worksite::Oven
+                )
+        })?;
+        let prompt = self.run.prompt(lane);
+        let available = self
+            .loadable_pieces(lane)
+            .map(|(_, pieces)| {
+                pieces
+                    .into_iter()
+                    .filter_map(|index| self.tray.get(index).copied())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(HeatView {
+            lane,
+            heat: prompt.and_then(|_| self.run.heat_setting(lane)),
+            active: self
+                .heat
+                .iter()
+                .filter(|heat| heat.lane == lane)
+                .flat_map(|load| {
+                    load.pieces
+                        .iter()
+                        .filter_map(|&index| self.tray.get(index).copied())
+                })
+                .collect(),
+            available,
+            waiting_for_load: self.run.step(lane).is_some_and(|(step, spec)| {
+                !spec.loads.is_empty()
+                    && !self
+                        .heat
+                        .iter()
+                        .any(|heat| heat.lane == lane && heat.step == step)
+            }),
+            blocked: prompt.is_some_and(|prompt| prompt.needs_other_lane),
+        })
+    }
+
     fn next_cut(&self, lane: usize) -> Option<(usize, CutStyle)> {
         let spec = self.run.cut(lane)?;
         self.tray.iter().enumerate().find_map(|(slot, stack)| {
@@ -558,6 +653,10 @@ impl Room {
             .challenge_elapsed_ms(tick.saturating_mul(50))
     }
 
+    pub fn challenge_phase_start(&self, lane: usize, step: usize) -> Option<u64> {
+        self.active.as_ref()?.run.challenge_phase_start(lane, step)
+    }
+
     pub fn replication(&self) -> Option<(u64, bool)> {
         let order = self.active.as_ref()?;
         Some((order.run.replication_ms()?, order.working))
@@ -575,6 +674,10 @@ impl Room {
 
     pub fn recipe(&self) -> Option<Recipe> {
         self.active.as_ref().map(|order| order.run.recipe())
+    }
+
+    pub fn heat(&self, at: BlockPosition) -> Option<HeatView> {
+        self.active.as_ref()?.heat_view(at)
     }
 
     pub fn board(&self, at: BlockPosition) -> Option<BoardView> {
@@ -916,6 +1019,7 @@ impl Room {
             working,
             board: None,
             cut_pieces: Vec::new(),
+            heat: Vec::new(),
         });
         self.lesson = None;
         Ok(())
@@ -1140,6 +1244,27 @@ impl Service {
                     return Err("背包已满");
                 }
             }
+            Action::LoadHeat { at, lane } => {
+                let order = room.active.as_mut().ok_or("先选择菜谱并开工")?;
+                if order.run.mode == Mode::Replica
+                    || !order.run.has_fixture(world, lane, at)
+                    || order
+                        .heat_view(at)
+                        .is_none_or(|view| view.lane != lane || view.blocked)
+                {
+                    return Err("当前工序还不能向这个热工位投料");
+                }
+                let (step, pieces) = order
+                    .loadable_pieces(lane)
+                    .ok_or("用料缺失或已经按工序放入")?;
+                order.heat.push(HeatAssignment {
+                    lane,
+                    step,
+                    pieces,
+                    started: false,
+                });
+                return Ok("已放入本工序用料");
+            }
             Action::LoadCut { at, lane }
             | Action::SelectCut { at, lane, .. }
             | Action::TakeCut { at, lane } => {
@@ -1332,6 +1457,20 @@ impl Service {
                         return Err("请选择本步需要的切法");
                     }
                 }
+                let loading = order
+                    .run
+                    .step(lane)
+                    .filter(|(_, step)| !step.loads.is_empty() && step.beat == beat)
+                    .map(|(index, _)| index);
+                let loading = loading
+                    .map(|step| {
+                        order
+                            .heat
+                            .iter()
+                            .position(|heat| heat.lane == lane && heat.step == step)
+                            .ok_or("先在热工位放入当前工序用料")
+                    })
+                    .transpose()?;
                 let result = order.run.apply(
                     lane,
                     at,
@@ -1339,6 +1478,11 @@ impl Service {
                     gesture,
                     now + u64::from(sub_tick_ms.min(49)),
                 )?;
+                if result != RunResult::Failed
+                    && let Some(index) = loading
+                {
+                    order.heat[index].started = true;
+                }
                 match result {
                     RunResult::InProgress => {
                         if beat == Beat::Cut {

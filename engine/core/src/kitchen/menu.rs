@@ -148,6 +148,7 @@ pub struct Step {
     pub new_phase: bool,
     pub(crate) cut: Option<CutSpec>,
     pub(crate) before: u8,
+    pub(crate) loads: &'static [Need],
 }
 
 const fn act(beat: Beat) -> Step {
@@ -157,6 +158,7 @@ const fn act(beat: Beat) -> Step {
         new_phase: false,
         cut: None,
         before: 0,
+        loads: &[],
     }
 }
 
@@ -167,6 +169,7 @@ const fn timed(beat: Beat, at_ms: u32) -> Step {
         new_phase: false,
         cut: None,
         before: 0,
+        loads: &[],
     }
 }
 
@@ -177,6 +180,7 @@ const fn heat(beat: Beat, at_ms: Option<u32>) -> Step {
         new_phase: true,
         cut: None,
         before: 0,
+        loads: &[],
     }
 }
 
@@ -185,6 +189,10 @@ const fn cut(accepts: &'static [Item], style: CutStyle) -> Step {
         cut: Some(CutSpec { accepts, style }),
         ..act(Beat::Cut)
     }
+}
+
+const fn load(step: Step, loads: &'static [Need]) -> Step {
+    Step { loads, ..step }
 }
 
 const fn after(step: Step, before: u8) -> Step {
@@ -364,8 +372,18 @@ impl Recipe {
                             lane(
                                 Stew,
                                 steps![
-                                    heat(HeatMedium, None),
-                                    heat(Add, Some(15_000)),
+                                    load(
+                                        heat(HeatMedium, None),
+                                        needs![
+                                            need(&[Carrot, Cabbage], 1),
+                                            need(&[Bean], 1),
+                                            need(&[BoiledWaterCup], 1)
+                                        ]
+                                    ),
+                                    load(
+                                        heat(Add, Some(15_000)),
+                                        needs![need(&[CookedRice], 1), spice(SALT, 1, false)]
+                                    ),
                                     timed(Serve, 3_000),
                                 ],
                                 1,
@@ -420,8 +438,19 @@ impl Recipe {
                             lane(
                                 Pan,
                                 steps![
-                                    heat(HeatHigh, None),
-                                    heat(Add, Some(6_000)),
+                                    load(
+                                        heat(HeatHigh, None),
+                                        needs![
+                                            need(&[DirectDough], 1),
+                                            need(&[Pork], 1),
+                                            need(&[Cabbage], 1),
+                                            spice(OIL, 1, false)
+                                        ]
+                                    ),
+                                    load(
+                                        heat(Add, Some(6_000)),
+                                        needs![need(&[BoiledWaterCup], 1)]
+                                    ),
                                     heat(HeatMedium, Some(9_000)),
                                     timed(Serve, 4_000),
                                 ],
@@ -447,7 +476,17 @@ impl Recipe {
                         ],
                         Some(DinnerPlate),
                         lanes![
-                            lane(Stew, steps![heat(HeatLow, None), timed(Take, 22_000)], 0),
+                            lane(
+                                Stew,
+                                steps![
+                                    load(
+                                        heat(HeatLow, None),
+                                        needs![need(&[ChickenLeg], 1), need(&[BoiledWaterCup], 3)]
+                                    ),
+                                    timed(Take, 22_000)
+                                ],
+                                0
+                            ),
                             lane(Board, steps![cut(&[ChickenLeg], Slice)], 1),
                             lane(Table, steps![act(Mix), act(Serve)], 3),
                         ],
@@ -473,8 +512,15 @@ impl Recipe {
                             lane(
                                 Stew,
                                 steps![
-                                    heat(HeatLow, None),
-                                    after(timed(Add, 16_000), 1),
+                                    load(
+                                        heat(HeatLow, None),
+                                        needs![
+                                            need(&[Beef], 1),
+                                            need(&[Onion], 1),
+                                            need(&[BeefStock], 2)
+                                        ]
+                                    ),
+                                    load(after(timed(Add, 16_000), 1), needs![need(&[Potato], 1)]),
                                     timed(Serve, 28_000),
                                 ],
                                 0,
@@ -506,9 +552,15 @@ impl Recipe {
                             lane(
                                 Stew,
                                 steps![
-                                    heat(HeatLow, None),
+                                    load(
+                                        heat(HeatLow, None),
+                                        needs![need(&[Rice], 1), need(&[BoiledWaterCup], 3)]
+                                    ),
                                     after(heat(HeatHigh, Some(18_000)), 1),
-                                    timed(Add, 3_000),
+                                    load(
+                                        timed(Add, 3_000),
+                                        needs![need(&[FishMeat], 1), spice(&[Ginger], 1, false)]
+                                    ),
                                     timed(Serve, 7_000),
                                 ],
                                 0,
@@ -574,7 +626,13 @@ impl Recipe {
                         None,
                         lanes![lane(
                             Stew,
-                            steps![heat(HeatMedium, None), timed(Serve, 10_000)],
+                            steps![
+                                load(
+                                    heat(HeatMedium, None),
+                                    needs![need(&[Egg], 1), need(&[BoiledWaterCup], 1)]
+                                ),
+                                timed(Serve, 10_000)
+                            ],
                             0,
                         )],
                     )
@@ -596,7 +654,13 @@ impl Recipe {
                             lane(Table, steps![act(Mix)], 0),
                             lane(
                                 Worksite::Steam,
-                                steps![heat(Steam, None), timed(Serve, 12_000)],
+                                steps![
+                                    load(
+                                        heat(Steam, None),
+                                        needs![need(&[Egg], 1), need(&[BoiledWaterCup], 2)]
+                                    ),
+                                    timed(Serve, 12_000)
+                                ],
                                 1,
                             ),
                         ],
@@ -617,7 +681,17 @@ impl Recipe {
                         Some(Bowl),
                         lanes![lane(
                             Stew,
-                            steps![heat(HeatMedium, None), timed(Serve, 14_000)],
+                            steps![
+                                load(
+                                    heat(HeatMedium, None),
+                                    needs![
+                                        need(&[WhiteMushroom], 1),
+                                        need(&[Cabbage], 1),
+                                        need(&[BoiledWaterCup], 2)
+                                    ]
+                                ),
+                                timed(Serve, 14_000)
+                            ],
                             0,
                         )],
                     )
@@ -644,13 +718,26 @@ impl Recipe {
                             lane(
                                 Stew,
                                 steps![
-                                    heat(HeatMedium, None),
+                                    load(
+                                        heat(HeatMedium, None),
+                                        needs![need(&[ChickenLeg], 1), need(&[BoiledWaterCup], 2)]
+                                    ),
                                     heat(HeatLow, Some(10_000)),
                                     timed(Take, 10_000),
                                 ],
                                 0,
                             ),
-                            lane(Stew, steps![heat(HeatMedium, None), timed(Take, 23_000)], 0),
+                            lane(
+                                Stew,
+                                steps![
+                                    load(
+                                        heat(HeatMedium, None),
+                                        needs![need(&[Rice], 1), need(&[ChickenStock], 2)]
+                                    ),
+                                    timed(Take, 23_000)
+                                ],
+                                0
+                            ),
                             lane(Board, steps![cut(&[ChickenLeg], Slice)], 1),
                             lane(Table, steps![act(Arrange), act(Serve)], 7),
                         ],
@@ -725,7 +812,7 @@ impl Recipe {
                             lane(
                                 Pan,
                                 steps![
-                                    heat(HeatHigh, None),
+                                    load(heat(HeatHigh, None), needs![need(&[BeefPatty], 1)]),
                                     timed(Turn, 13_000),
                                     heat(HeatLow, Some(20_000)),
                                     timed(Brush, 2_000),
@@ -735,7 +822,14 @@ impl Recipe {
                                 ],
                                 0,
                             ),
-                            lane(Oven, steps![heat(Bake, None), timed(Take, 13_000)], 1),
+                            lane(
+                                Oven,
+                                steps![
+                                    load(heat(Bake, None), needs![need(&[Bread], 1)]),
+                                    timed(Take, 13_000)
+                                ],
+                                1
+                            ),
                             lane(
                                 Table,
                                 steps![
@@ -770,7 +864,13 @@ impl Recipe {
                     lanes![
                         lane(
                             Worksite::Stew,
-                            steps![heat(Beat::HeatMedium, None), timed(Beat::Take, 23_000)],
+                            steps![
+                                load(
+                                    heat(Beat::HeatMedium, None),
+                                    needs![need(&[Item::Rice], 1), need(&[Item::ChickenStock], 2)]
+                                ),
+                                timed(Beat::Take, 23_000)
+                            ],
                             0,
                         ),
                         lane(

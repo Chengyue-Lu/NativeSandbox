@@ -627,6 +627,15 @@ pub(super) fn cook_order(
     mode: Mode,
     start_after: [u64; 4],
 ) {
+    if recipe == Recipe::Burger
+        && mode == Mode::Challenge
+        && let Some(path) = std::env::var_os("CHEF_BATCH5_BURGER_PLAN_WORLD")
+    {
+        WorldStore::open(std::path::Path::new(&path))
+            .unwrap()
+            .save(game)
+            .unwrap();
+    }
     let opened_at = game.tick();
     operation(
         game,
@@ -667,6 +676,21 @@ pub(super) fn cook_order(
         advance(game, ticks as u16);
         if prompt.beat == Beat::Cut {
             prepare_cut(game, at, pos, i);
+        }
+        if game
+            .survival()
+            .unwrap()
+            .chef_room(at)
+            .unwrap()
+            .heat(pos)
+            .is_some_and(|heat| heat.waiting_for_load)
+        {
+            operation(
+                game,
+                at,
+                Cook::LoadHeat { at: pos, lane: i },
+                "已放入本工序用料",
+            );
         }
         let gesture = match prompt.beat {
             Beat::Cut => Gesture::Stroke {
@@ -1165,6 +1189,55 @@ fn the_single_stove_chicken_rice_can_be_trialled_with_heat_qualification() {
             .save(&game)
             .unwrap();
     }
+    let heat = Cook::Operate {
+        lane: 0,
+        at: stove,
+        beat: Beat::HeatMedium,
+        gesture: Gesture::Key,
+        sub_tick_ms: 0,
+    };
+    operation(&mut game, table, heat, "先在热工位放入当前工序用料");
+    assert!(
+        game.survival()
+            .unwrap()
+            .chef_room(table)
+            .unwrap()
+            .prompt(0)
+            .unwrap()
+            .due_ms
+            .is_none()
+    );
+    let before = game
+        .survival()
+        .unwrap()
+        .chef_room(table)
+        .unwrap()
+        .heat(stove)
+        .unwrap();
+    assert!(before.waiting_for_load);
+    assert_eq!(
+        before
+            .available
+            .iter()
+            .map(|slot| slot.item)
+            .collect::<Vec<_>>(),
+        [Item::Rice, Item::ChickenStock, Item::ChickenStock]
+    );
+    operation(
+        &mut game,
+        table,
+        Cook::LoadHeat { at: stove, lane: 0 },
+        "已放入本工序用料",
+    );
+    let loaded = game
+        .survival()
+        .unwrap()
+        .chef_room(table)
+        .unwrap()
+        .heat(stove)
+        .unwrap();
+    assert!(!loaded.waiting_for_load);
+    assert_eq!(loaded.active, before.available);
     for (index, at, beat, gesture, wait, message) in [
         (0, stove, Beat::HeatMedium, Gesture::Key, 0, "完成一步"),
         (0, stove, Beat::Take, Gesture::Key, 460, "完成一步"),

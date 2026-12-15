@@ -513,8 +513,36 @@ fn provision_while_brewing(
     forage_provisions(game, produce);
 }
 
+fn make_room_for_produce(game: &mut Game, required: usize) {
+    while game
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .filter(|entry| entry.is_none())
+        .count()
+        < required
+    {
+        let spare = game
+            .survival()
+            .unwrap()
+            .inventory()
+            .slots()
+            .iter()
+            .position(|entry| {
+                entry
+                    .and_then(engine_core::content::Stack::seed_line)
+                    .is_some_and(|line| !matches!(line.crop, CropKind::Rice | CropKind::Wheat))
+            });
+        let Some(spare) = spare else { break };
+        action(game, SurvivalAction::DropStack(spare), "Item dropped");
+    }
+}
+
 fn forage_provisions(game: &mut Game, produce: &[(BlockPosition, BlockState)]) {
     let pose = game.player();
+    make_room_for_produce(game, 3);
     let crops = [
         CropKind::Potato,
         CropKind::Carrot,
@@ -523,9 +551,28 @@ fn forage_provisions(game: &mut Game, produce: &[(BlockPosition, BlockState)]) {
         CropKind::Strawberry,
         CropKind::Cucumber,
     ];
+    let safe_growth: Vec<_> = produce
+        .iter()
+        .copied()
+        .filter(|&(at, state)| {
+            crops.iter().any(|crop| state == crop.blocks()[0])
+                && game.world().block(at) == Some(state)
+                && [[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0]]
+                    .into_iter()
+                    .all(|[x, _, z]| {
+                        at.checked_offset([x, -1, z])
+                            .and_then(|point| game.world().block(point))
+                            .is_some_and(content::is_solid)
+                    })
+        })
+        .collect();
     let at = mine(
         game,
-        produce,
+        if safe_growth.is_empty() {
+            produce
+        } else {
+            &safe_growth
+        },
         |state| crops.iter().any(|crop| state == crop.blocks()[0]),
         None,
     );
@@ -738,7 +785,6 @@ fn brew_vinegar(
             Item::StoneHammer,
             Item::RottenFood,
             Item::TreeCutting,
-            Item::Seeds,
         ],
     );
     get_material(game, river, |s| s == content::CLAY, Item::Clay, 1);

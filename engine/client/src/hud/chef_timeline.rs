@@ -1,5 +1,6 @@
 use super::{Canvas, Layout, OUTLINE, SELECTED, SLOT_DARK, SLOT_LIGHT, inside};
-use engine_core::kitchen::{Definition, Lane};
+use crate::bindings::{Bindings, Control};
+use engine_core::kitchen::{Beat, Definition, Lane, Room};
 use winit::dpi::PhysicalPosition;
 
 const CAPACITY: usize = 64;
@@ -143,8 +144,9 @@ impl Timeline {
         l: &Layout,
         canvas: &mut Canvas,
         definition: Definition,
-        elapsed: Option<u64>,
+        running: Option<(&Room, u64, Bindings)>,
     ) {
+        let elapsed = running.and_then(|(room, tick, _)| room.challenge_elapsed_ms(tick));
         let rows = segments(definition);
         let total = span(definition);
         let position = |ms: u32| X + WIDTH * ms.min(total) as f32 / total as f32;
@@ -166,7 +168,11 @@ impl Timeline {
         {
             let segment = &rows[id];
             let y = Y + visible as f32 * ROW;
-            let starts = u32::from(self.starts[id]) * 500;
+            let planned = u32::from(self.starts[id]) * 500;
+            let calibrated = running.and_then(|(room, _, _)| {
+                room.challenge_phase_start(segment.lane_no, segment.start)
+            });
+            let starts = calibrated.map_or(planned, |ms| ms.min(u64::from(total)) as u32);
             let length = if segment.end_ms > 0 {
                 segment.end_ms
             } else {
@@ -180,7 +186,17 @@ impl Timeline {
                 (position(starts.saturating_add(length)) - position(starts)).max(1.0),
                 16.0,
             );
-            canvas.rect(sx, sy, sw, sh, SELECTED);
+            canvas.rect(
+                sx,
+                sy,
+                sw,
+                sh,
+                if elapsed.is_none() || calibrated.is_some() {
+                    SELECTED
+                } else {
+                    SLOT_DARK
+                },
+            );
             let start = segment.lane.steps[segment.start].beat.label();
             let end = segment.lane.steps[segment.end].beat.label();
             l.list(
@@ -221,6 +237,34 @@ impl Timeline {
                 ROW * VISIBLE_ROWS as f32,
             );
             canvas.rect(x, y, w, h, SLOT_DARK);
+        }
+        if let Some((room, tick, bindings)) = running {
+            let now = tick.saturating_mul(50);
+            if let Some((site, beat, left)) = room
+                .stations()
+                .filter_map(|(lane, _, site)| {
+                    let prompt = room.prompt(lane)?;
+                    let due = prompt.due_ms?;
+                    let left = due.saturating_sub(now);
+                    (!prompt.needs_other_lane && left <= 8_000).then_some((site, prompt.beat, left))
+                })
+                .min_by_key(|&(_, _, left)| left)
+            {
+                let key = match beat {
+                    Beat::Turn => bindings.caption(Control::ChefTurn),
+                    Beat::Brush => bindings.caption(Control::ChefBrush),
+                    _ => "鼠标".into(),
+                };
+                let label = format!(
+                    "{}　{key} {}　{:.1} 秒",
+                    super::name(site.item()),
+                    beat.label(),
+                    left as f64 / 1_000.0
+                );
+                let [x, y, w, _] = l.rect(309.0, 349.0, 333.0, 17.0);
+                let label = canvas.fit_catalog_text(&label, w);
+                canvas.text(x, y, &label, super::INK);
+            }
         }
         l.list(
             canvas,

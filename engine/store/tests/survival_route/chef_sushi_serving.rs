@@ -208,6 +208,14 @@ fn cook_egg_from_the_pen(
 fn cook_fresh_fish(world: &mut NaturalKitchen) {
     let NaturalKitchen { game, basic, .. } = world;
     let land = nearby(game, *basic);
+    make_room_for_produce(game, 4);
+    collect_materials(game, &land, 4, 1, 3);
+    while count(game, Item::GrassCord) < 1 {
+        craft(game, CraftingStation::Player, Item::GrassCord);
+    }
+    assert!(aim(game, *basic, false));
+    craft(game, CraftingStation::Table(*basic), Item::StoneAxe);
+    make_wood_stock(game, &land, 10, 0);
     make_wood_stock(game, &land, 3, 12);
     collect_materials(game, &land, 4, 0, 1);
     while count(game, Item::GrassCord) < 2 {
@@ -254,6 +262,7 @@ fn fire_serving_plate(world: &mut NaturalKitchen, river: &[(BlockPosition, Block
     wait_for_sushi(game, river, "dry dinner plate", |g| {
         g.world().block(ground) == Item::DryDinnerPlate.block()
     });
+    make_room_for_produce(game, 3);
     let at = mine(
         game,
         &[(ground, Item::DryDinnerPlate.block().unwrap())],
@@ -261,6 +270,9 @@ fn fire_serving_plate(world: &mut NaturalKitchen, river: &[(BlockPosition, Block
         None,
     );
     collect(game, at, |stack| stack.item == Item::DryDinnerPlate);
+    if count(game, Item::DryDinnerPlate) == 0 {
+        collect_nearby_drop(game, at, Item::DryDinnerPlate, 0);
+    }
     fire_batch(game, *basic, *kiln, Item::DryDinnerPlate, 1, river);
     assert_eq!(count(game, Item::DinnerPlate), 1);
 }
