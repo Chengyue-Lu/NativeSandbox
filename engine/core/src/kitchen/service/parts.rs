@@ -1,4 +1,4 @@
-//! Kitchen-only preparations take real space in the drawer/cabinet. They never
+//! Kitchen-only preparations occupy exact physical drawer slots. They never
 //! become a Stack in the general inventory. Ingredient batches remain authoritative.
 use super::*;
 use crate::OutputBin;
@@ -75,69 +75,70 @@ impl Preparation {
 pub(super) fn put(
     part: &mut Preparation,
     bins: &mut [OutputBin],
-    staging: [Option<BlockPosition>; 2],
+    staging: &StorageLinks,
     food: &mut FoodBook,
 ) -> Result<(), &'static str> {
-    let bin = staging
-        .into_iter()
-        .flatten()
-        .find_map(|p| {
-            bins.iter()
-                .position(|b| b.position == p && b.slots().iter().any(Option::is_none))
-        })
-        .ok_or("请给半成品留一格空间")?;
-    let storage = bins[bin].stored_food();
+    for pos in &staging.drawers {
+        if let Ok(i) = bins.binary_search_by_key(pos, |b| b.position)
+            && let Some(slot) = bins[i].empty_slot()
+        {
+            return place(part, &mut bins[i], slot, food);
+        }
+    }
+    Err("请给半成品留一格空间")
+}
+
+pub(super) fn place(
+    part: &mut Preparation,
+    bin: &mut OutputBin,
+    slot: usize,
+    food: &mut FoodBook,
+) -> Result<(), &'static str> {
+    if bin.slots().get(slot) != Some(&None) || bin.preparations.contains_key(&slot) {
+        return Err("请选择空余暂存格");
+    }
+    let storage = bin.stored_food();
     let inputs = std::mem::take(&mut part.inputs)
         .into_iter()
         .map(|s| food.relocate(s, storage))
         .collect();
-    bins[bin].store_preparation(Preparation {
-        owner: part.owner,
-        state: part.state,
-        inputs,
-        vessel: part.vessel.take(),
-    });
+    bin.preparations.insert(
+        slot,
+        Preparation {
+            owner: part.owner,
+            state: part.state,
+            inputs,
+            vessel: part.vessel.take(),
+        },
+    );
     Ok(())
 }
-pub(super) fn get(
+
+pub(super) fn get<'a>(
     owner: BlockPosition,
-    bins: &[OutputBin],
-    staging: [Option<BlockPosition>; 2],
-    mut slot: usize,
-) -> Option<&Preparation> {
-    for pos in staging.into_iter().flatten() {
-        let bin = bins.iter().find(|b| b.position == pos)?;
-        let size = bin.slots().len() + bin.preparations.len();
-        if slot < size {
-            return bin
-                .preparations
-                .get(slot.checked_sub(bin.slots().len())?)
-                .filter(|p| p.owner == owner);
-        }
-        slot -= size;
-    }
-    None
+    bins: &'a [OutputBin],
+    staging: &StorageLinks,
+    slot: usize,
+) -> Option<&'a Preparation> {
+    let (i, local) = staging.drawer_cell(bins, slot)?;
+    bins[i]
+        .preparations
+        .get(&local)
+        .filter(|p| p.owner == owner)
 }
 pub(super) fn discard(
     owner: BlockPosition,
     bins: &mut [OutputBin],
-    staging: [Option<BlockPosition>; 2],
-    mut slot: usize,
+    staging: &StorageLinks,
+    slot: usize,
 ) -> Result<Preparation, &'static str> {
-    for pos in staging.into_iter().flatten() {
-        let Some(bin) = bins.iter_mut().find(|b| b.position == pos) else {
-            continue;
-        };
-        let count = bin.slots().len();
-        if slot >= count + bin.preparations.len() {
-            slot -= count + bin.preparations.len();
-            continue;
-        }
-        let index = slot.checked_sub(count).ok_or("这里没有半成品")?;
-        if bin.preparations[index].owner != owner {
-            return Err("请接回原厨房使用");
-        }
-        return Ok(bin.preparations.remove(index));
+    let (i, local) = staging.drawer_cell(bins, slot).ok_or("这里没有半成品")?;
+    if bins[i]
+        .preparations
+        .get(&local)
+        .is_some_and(|p| p.owner != owner)
+    {
+        return Err("请接回原厨房使用");
     }
-    Err("这里没有半成品")
+    bins[i].preparations.remove(&local).ok_or("这里没有半成品")
 }

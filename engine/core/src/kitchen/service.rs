@@ -23,7 +23,6 @@ mod work;
 pub(crate) use parts::Preparation;
 pub use parts::PreparationView;
 pub use work::{StationJob, WorkAction};
-const VESSEL_SLOTS: usize = 5;
 
 pub fn seasoning_capacity(item: Item) -> Option<u8> {
     use Item::*;
@@ -70,6 +69,7 @@ pub enum Action {
         right: bool,
     },
     Settle,
+    ClaimReturns,
     Pack {
         recipe: Recipe,
         source: Source,
@@ -315,25 +315,68 @@ impl Progress {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-struct Stock {
-    vessels: [Option<Stack>; VESSEL_SLOTS],
+#[derive(Default)]
+struct StorageLinks {
+    drawers: Vec<BlockPosition>,
+    dishes: Option<BlockPosition>,
+}
+
+impl StorageLinks {
+    fn new(connection: &Connection, world: &World<DenseSection>) -> Self {
+        Self {
+            drawers: connection.staging_positions(world),
+            dishes: connection.vessel_position(world),
+        }
+    }
+    fn drawer_cell(&self, bins: &[crate::OutputBin], mut slot: usize) -> Option<(usize, usize)> {
+        for at in &self.drawers {
+            let index = bins.binary_search_by_key(at, |bin| bin.position).ok()?;
+            let size = bins[index].slots().len();
+            if slot < size {
+                return Some((index, slot));
+            }
+            slot -= size;
+        }
+        None
+    }
+    fn dish_bin<'a>(&self, bins: &'a mut [crate::OutputBin]) -> Option<&'a mut crate::OutputBin> {
+        let index = bins
+            .binary_search_by_key(&self.dishes?, |b| b.position)
+            .ok()?;
+        bins.get_mut(index)
+    }
+    fn return_item(
+        &self,
+        bins: &mut [crate::OutputBin],
+        food: &mut FoodBook,
+        stack: Stack,
+    ) -> bool {
+        if vessel(stack.item)
+            && let Some(rack) = self.dish_bin(bins)
+        {
+            let place = rack.stored_food();
+            if food.deposit_whole(rack.slots_mut(), stack, place) {
+                return true;
+            }
+        }
+        deposit_staged(bins, self, food, stack)
+    }
 }
 
 fn deposit_staged(
     bins: &mut [crate::OutputBin],
-    staging: [Option<BlockPosition>; 2],
+    staging: &StorageLinks,
     food: &mut FoodBook,
     stack: Stack,
 ) -> bool {
-    staging.into_iter().flatten().any(|at| {
+    staging.drawers.iter().copied().any(|at| {
         let Ok(index) = bins.binary_search_by_key(&at, |bin| bin.position) else {
             return false;
         };
         let bin = &mut bins[index];
         let storage = bin.stored_food();
         bin.station().accepts_storage(stack.item)
-            && food.deposit_whole(bin.slots_mut(), stack, storage)
+            && bin.with_item_slots(|slots| food.deposit_whole(slots, stack, storage))
     })
 }
 
@@ -341,15 +384,16 @@ fn stage_missing(
     owner: BlockPosition,
     inv: &mut Inventory,
     bins: &mut [crate::OutputBin],
-    staging: [Option<BlockPosition>; 2],
+    staging: &StorageLinks,
     recipe: Recipe,
     definition: super::Definition,
     use_prepared: bool,
     portions: u8,
 ) -> &'static str {
     let mut available: Vec<_> = staging
-        .into_iter()
-        .flatten()
+        .drawers
+        .iter()
+        .copied()
         .filter_map(|at| bins.binary_search_by_key(&at, |bin| bin.position).ok())
         .flat_map(|index| bins[index].slots().iter().copied())
         .collect();
@@ -359,10 +403,11 @@ fn stage_missing(
             && (recipe != Recipe::HainanChickenRice || use_prepared == (p == Process::PreparedRice))
     });
     let mut ready: Vec<_> = staging
-        .into_iter()
-        .flatten()
+        .drawers
+        .iter()
+        .copied()
         .filter_map(|at| bins.iter().find(|b| b.position == at))
-        .flat_map(|b| b.preparations.iter())
+        .flat_map(|b| b.preparations.values())
         .filter(|p| {
             let view = p.view(owner, 0);
             view.local
@@ -433,95 +478,16 @@ fn stage_missing(
     }
 }
 
-fn staged_cell(
-    bins: &mut [crate::OutputBin],
-    staging: [Option<BlockPosition>; 2],
-    mut slot: usize,
-) -> Option<&mut Option<Stack>> {
-    let mut target = None;
-    for at in staging.into_iter().flatten() {
-        let index = bins.binary_search_by_key(&at, |bin| bin.position).ok()?;
-        let size = bins[index].slots().len() + bins[index].preparations.len();
-        if slot < size {
-            target = Some(index);
-            break;
-        }
-        slot -= size;
+fn staged_cell<'a>(
+    bins: &'a mut [crate::OutputBin],
+    staging: &StorageLinks,
+    slot: usize,
+) -> Option<&'a mut Option<Stack>> {
+    let (i, cell) = staging.drawer_cell(bins, slot)?;
+    if bins[i].preparations.contains_key(&cell) {
+        return None;
     }
-    target.and_then(|index| bins[index].slots_mut().get_mut(slot))
-}
-
-impl Stock {
-    fn area(&self, kind: Area) -> &[Option<Stack>] {
-        match kind {
-            Area::Staging | Area::Seasoning => &[],
-            Area::Vessels => &self.vessels,
-        }
-    }
-
-    fn area_mut(&mut self, kind: Area) -> &mut [Option<Stack>] {
-        match kind {
-            Area::Staging | Area::Seasoning => &mut [],
-            Area::Vessels => &mut self.vessels,
-        }
-    }
-
-    fn pull(
-        &mut self,
-        kind: Area,
-        mut accepts: impl FnMut(Stack) -> bool,
-    ) -> Option<(usize, Stack)> {
-        let (index, slot) = self
-            .area_mut(kind)
-            .iter_mut()
-            .enumerate()
-            .find(|(_, slot)| slot.is_some_and(&mut accepts))?;
-        let one = slot.as_ref()?.single();
-        Stack::take_from(slot, 1);
-        Some((index, one))
-    }
-
-    fn pull_with_storage(
-        &mut self,
-        kind: Area,
-        storage: &mut [crate::OutputBin],
-        mut accepts: impl FnMut(Stack) -> bool,
-    ) -> Option<(Option<usize>, Stack)> {
-        if let Some((_, item)) = self.pull(kind, &mut accepts) {
-            return Some((None, item));
-        }
-        for (index, bin) in storage.iter_mut().enumerate() {
-            let fixture = crate::kitchen::Fixture::decode(bin.state()).map(|(kind, _)| kind);
-            let accepted = match kind {
-                Area::Staging => !matches!(
-                    fixture,
-                    Some(
-                        super::Fixture::SpiceRack
-                            | super::Fixture::DishRack
-                            | super::Fixture::CombinedRack
-                    )
-                ),
-                Area::Seasoning => false,
-                Area::Vessels => !matches!(fixture, Some(super::Fixture::SpiceRack)),
-            };
-            if accepted
-                && let Some(slot) = bin
-                    .slots_mut()
-                    .iter_mut()
-                    .find(|slot| slot.is_some_and(&mut accepts))
-            {
-                let one = slot.as_ref()?.single();
-                Stack::take_from(slot, 1);
-                return Some((Some(index), one));
-            }
-        }
-        None
-    }
-
-    fn return_stack(&mut self, position: BlockPosition, food: &mut FoodBook, stack: Stack) -> bool {
-        vessel(stack.item)
-            && food.deposit_whole(&mut self.vessels, stack, Storage::Sealed(position))
-    }
+    bins[i].slots_mut().get_mut(cell)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -757,7 +723,6 @@ pub struct Room {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     jobs: Vec<StationJob>,
     pub(crate) anchor: BlockPosition,
-    stock: Stock,
     #[serde(default)]
     spice_choices: Vec<SpiceChoice>,
     active: Option<Order>,
@@ -811,10 +776,6 @@ impl Room {
         self.active
             .iter()
             .flat_map(|order| order.tray.iter().copied())
-    }
-
-    pub fn slots(&self, area: Area) -> &[Option<Stack>] {
-        self.stock.area(area)
     }
 
     pub fn chose_seasoning(
@@ -929,7 +890,6 @@ impl Room {
         );
         self.served = Some(food.relocate(meal, Storage::Air(self.anchor)));
         self.returns.append(&mut order.returns);
-        self.return_to_stock(food);
         (recipe, order.run.mode)
     }
 
@@ -940,7 +900,7 @@ impl Room {
         food: &mut FoodBook,
         now: u64,
         bins: &mut [crate::OutputBin],
-        staging: [Option<BlockPosition>; 2],
+        staging: &StorageLinks,
         spice: Option<BlockPosition>,
     ) -> Result<(), &'static str> {
         let batch = self.queue.ok_or("没有等待的下一份")?;
@@ -964,21 +924,18 @@ impl Room {
         Ok(())
     }
 
-    fn return_to_stock(&mut self, food: &mut FoodBook) {
-        self.returns
-            .retain(|&stack| !self.stock.return_stack(self.anchor, food, stack));
+    pub fn pending_returns(&self) -> usize {
+        self.returns.iter().map(|s| usize::from(s.count)).sum()
     }
 
     fn return_to_kitchen(
         &mut self,
         food: &mut FoodBook,
         bins: &mut [crate::OutputBin],
-        staging: [Option<BlockPosition>; 2],
+        staging: &StorageLinks,
     ) {
-        self.returns.retain(|&stack| {
-            !self.stock.return_stack(self.anchor, food, stack)
-                && !deposit_staged(bins, staging, food, stack)
-        });
+        self.returns
+            .retain(|&stack| !staging.return_item(bins, food, stack));
     }
 
     fn begin(
@@ -992,7 +949,7 @@ impl Room {
         food: &mut FoodBook,
         now: u64,
         bins: &mut [crate::OutputBin],
-        staging: [Option<BlockPosition>; 2],
+        staging: &StorageLinks,
         spice: Option<BlockPosition>,
     ) -> Result<(), &'static str> {
         if mode == Mode::Daily {
@@ -1050,7 +1007,6 @@ impl Room {
             heat: Vec::new(),
         };
         order.reserve(
-            &mut self.stock,
             &mut self.spice_choices,
             manual.map(|s| (s, self.anchor)),
             food,
@@ -1099,13 +1055,7 @@ impl Service {
         };
         let mut room = self.rooms.remove(index);
         room.close();
-        room.stock
-            .vessels
-            .into_iter()
-            .chain([room.served])
-            .flatten()
-            .chain(room.returns)
-            .collect()
+        room.served.into_iter().chain(room.returns).collect()
     }
 
     pub(crate) fn displays(&self) -> impl Iterator<Item = (BlockPosition, Stack)> + '_ {
@@ -1163,11 +1113,6 @@ impl Service {
         let Some(r) = self.rooms.iter_mut().find(|r| r.anchor == at) else {
             return;
         };
-        for s in &mut r.stock.vessels {
-            if s.is_some_and(|stack| inv.deposit_whole(stack)) {
-                *s = None;
-            }
-        }
         r.returns.retain(|s| !inv.deposit_whole(*s));
     }
     pub(crate) fn raw_board(&self, at: BlockPosition) -> Option<Stack> {
@@ -1252,6 +1197,67 @@ impl Service {
         connection
     }
 
+    /// A disconnected tool may be holding a portion that could not settle
+    /// on its occupied surface. Adopt only work belonging to that tool.
+    pub(crate) fn attach_tools(
+        &mut self,
+        connection: &Connection,
+        world: &World<DenseSection>,
+        bins: &mut [crate::OutputBin],
+        trays: &mut tray::Inputs,
+        food: &mut FoodBook,
+    ) {
+        let Some(owner) = connection.owner() else {
+            return;
+        };
+        let storage = StorageLinks::new(connection, world);
+        for device in &connection.devices {
+            let at = device.at;
+            if at == owner {
+                continue;
+            }
+            trays.attach(at, owner);
+            let Ok(i) = self.rooms.binary_search_by_key(&at, |r| r.anchor) else {
+                continue;
+            };
+            let mut returns = std::mem::take(&mut self.rooms[i].returns);
+            let hand = self.rooms[i].hand.take();
+            if !returns.is_empty() {
+                self.ensure_room(owner).returns.append(&mut returns);
+            }
+            let Some(mut hand) = hand else { continue };
+            let stored = match &mut hand.item {
+                tray::Ingredient::Part(p) if p.owner == at => {
+                    p.owner = owner;
+                    if parts::put(p, bins, &storage, food).is_ok() {
+                        true
+                    } else {
+                        p.owner = at;
+                        false
+                    }
+                }
+                tray::Ingredient::Raw(s) if super::stores(s.item) => {
+                    storage.return_item(bins, food, *s)
+                }
+                _ => false,
+            };
+            if !stored {
+                let target = self.ensure_room(owner);
+                if target.hand.is_none() {
+                    if let tray::Ingredient::Part(p) = &mut hand.item
+                        && p.owner == at
+                    {
+                        p.owner = owner;
+                    }
+                    target.hand = Some(hand);
+                } else {
+                    // If both cursors are occupied the local tool remains
+                    // directly accessible until its own cursor is cleared.
+                    self.ensure_room(at).hand = Some(hand);
+                }
+            }
+        }
+    }
     pub(crate) fn follow_device(&mut self, at: BlockPosition, owner: BlockPosition) {
         if let Some(i) = self
             .rooms
@@ -1321,7 +1327,6 @@ impl Service {
                         boards: vec![],
                         jobs: vec![],
                         anchor: at,
-                        stock: Stock::default(),
                         spice_choices: Vec::new(),
                         active: None,
                         served: None,
@@ -1390,7 +1395,7 @@ impl Service {
         }
         let now = tick.saturating_mul(50);
         let progress = self.progress.clone();
-        let staging = connection.staging_positions(world);
+        let staging = &StorageLinks::new(connection, world);
         let spice = connection.spice_position(world);
         self.ensure_room(at);
         let index = self.rooms.binary_search_by_key(&at, |r| r.anchor).unwrap();
@@ -1486,6 +1491,14 @@ impl Service {
                 return room.touch(slot, right, connection, trays, inv, bins, staging);
             }
             Action::Settle => return room.settle(inv, bins, staging, trays),
+            Action::ClaimReturns => {
+                room.returns.retain(|stack| !inv.deposit_whole(*stack));
+                return Ok(if room.returns.is_empty() {
+                    ""
+                } else {
+                    "背包已满，余下物品仍可领取"
+                });
+            }
             Action::Work { .. } => unreachable!(),
             Action::Pack { recipe, source } => {
                 if room.active.is_some() || room.lesson.is_some() || connection.owner() != Some(at)
@@ -1494,7 +1507,6 @@ impl Service {
                 }
                 return trays.transfer(
                     at,
-                    &mut room.stock,
                     at,
                     source,
                     super::Inlet::Challenge(recipe),
@@ -1528,7 +1540,7 @@ impl Service {
                             .iter()
                             .find(|j| j.at() == site)
                             .map_or(super::Inlet::Idle(fixture), super::Inlet::Running);
-                        trays.transfer(at, &mut room.stock, site, source, form, inv, bins, staging)
+                        trays.transfer(at, site, source, form, inv, bins, staging)
                     }
                     Action::Lift { slot, .. } => trays.lift(at, site, slot, inv, bins, staging),
                     _ => unreachable!(),
@@ -1565,14 +1577,16 @@ impl Service {
                         return Err("厨台暂存可放食材和器具");
                     }
                     let mut remaining = stack;
-                    for position in staging.into_iter().flatten() {
+                    for position in staging.drawers.iter().copied() {
                         let Ok(index) = bins.binary_search_by_key(&position, |bin| bin.position)
                         else {
                             continue;
                         };
                         let bin = &mut bins[index];
                         let storage = bin.stored_food();
-                        let left = inv.food.deposit_into(bin.slots_mut(), remaining, storage);
+                        let left = bin.with_item_slots(|slots| {
+                            inv.food.deposit_into(slots, remaining, storage)
+                        });
                         remaining = remaining.food_suffix(remaining.count - left);
                         if left == 0 {
                             break;
@@ -1580,8 +1594,11 @@ impl Service {
                     }
                     remaining.count
                 } else {
-                    inv.food
-                        .deposit_into(room.stock.area_mut(area), stack, Storage::Sealed(at))
+                    let rack = staging
+                        .dish_bin(bins)
+                        .ok_or("请接入餐具架，或将餐具直接放入工位")?;
+                    let storage = rack.stored_food();
+                    inv.food.deposit_into(rack.slots_mut(), stack, storage)
                 };
                 if left == stack.count {
                     return Err("这个栏位已经放满");
@@ -1598,7 +1615,9 @@ impl Service {
                 let cell = if area == Area::Staging {
                     staged_cell(bins, staging, slot)
                 } else {
-                    room.stock.area_mut(area).get_mut(slot)
+                    staging
+                        .dish_bin(bins)
+                        .and_then(|b| b.slots_mut().get_mut(slot))
                 }
                 .ok_or("无此栏位")?;
                 let current = (*cell).ok_or("这里没有可以取出的物品")?;
@@ -1844,7 +1863,7 @@ impl Service {
                 if !order.run.supports(connection) {
                     if order.run.mode == Mode::Challenge {
                         room.close();
-                        room.return_to_stock(&mut inv.food);
+                        room.return_to_kitchen(&mut inv.food, bins, staging);
                         return Ok("厨具连接中断，已结束挑战");
                     }
                     if !order.run.has_fixture(world, lane, at) {
@@ -1875,7 +1894,7 @@ impl Service {
                     }
                     if order.run.mode == Mode::Challenge {
                         room.close();
-                        room.return_to_stock(&mut inv.food);
+                        room.return_to_kitchen(&mut inv.food, bins, staging);
                         return Ok("挑战失败，已收回餐具");
                     }
                     order.board.as_mut().unwrap().rhythm = None;
@@ -1922,7 +1941,7 @@ impl Service {
                     }
                     RunResult::Failed => {
                         room.close();
-                        room.return_to_stock(&mut inv.food);
+                        room.return_to_kitchen(&mut inv.food, bins, staging);
                         return Ok("挑战失败，已收回餐具");
                     }
                     RunResult::Complete(quality, time_ms) => {
@@ -2183,21 +2202,24 @@ impl Service {
                 }
             }
             if tick.is_multiple_of(20) {
-                room.returns.extend(crate::food_freshness::rot_slots(
-                    food,
-                    &mut room.stock.vessels,
-                ));
                 room.returns
                     .extend(food.rot_slot(&mut room.served).into_iter().flatten());
                 if !room.returns.is_empty() {
-                    let staging = Connection::scan(world, room.anchor).staging_positions(world);
+                    let mut connection = Connection::scan(world, room.anchor);
+                    connection.order_storage(bins);
+                    let staging = &StorageLinks::new(&connection, world);
                     room.return_to_kitchen(food, bins, staging);
                 }
             }
         }
     }
 
-    pub(crate) fn interrupt_saved_challenges(&mut self, food: &mut FoodBook) {
+    pub(crate) fn interrupt_saved_challenges(
+        &mut self,
+        world: &World<DenseSection>,
+        food: &mut FoodBook,
+        bins: &mut [crate::OutputBin],
+    ) {
         for room in &mut self.rooms {
             if room
                 .active
@@ -2205,7 +2227,9 @@ impl Service {
                 .is_some_and(|order| order.run.mode == Mode::Challenge)
             {
                 room.close();
-                room.return_to_stock(food);
+                let mut connection = Connection::scan(world, room.anchor);
+                connection.order_storage(bins);
+                room.return_to_kitchen(food, bins, &StorageLinks::new(&connection, world));
             }
         }
     }
@@ -2214,12 +2238,9 @@ impl Service {
         self.displays()
             .map(|(_, stack)| stack)
             .chain(self.rooms.iter().flat_map(|room| {
-                room.stock
-                    .vessels
+                room.hand
                     .iter()
-                    .flatten()
-                    .copied()
-                    .chain(room.hand.iter().flat_map(|h| h.contents().iter().copied()))
+                    .flat_map(|h| h.contents().iter().copied())
                     .chain(room.boards.iter().flat_map(|j| j.inputs.iter().copied()))
                     .chain(room.jobs.iter().flat_map(StationJob::contents))
                     .chain(room.returns.iter().copied())

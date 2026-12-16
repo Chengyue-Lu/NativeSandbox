@@ -111,7 +111,8 @@ impl Preparations {
         bins: &mut [crate::OutputBin],
         food: &mut FoodBook,
     ) -> Result<&'static str, &'static str> {
-        let connection = Connection::from_fixture(world, at);
+        let mut connection = Connection::from_fixture(world, at);
+        connection.order_storage(bins);
         let owner = connection.owner().ok_or("面皮留在板上，接入厨房后可转存")?;
         let work = self
             .rollers
@@ -119,18 +120,19 @@ impl Preparations {
             .find(|r| r.at == at)
             .ok_or("板上没有面皮")?;
         let mut moved = 0;
-        for pos in connection.staging_positions(world).into_iter().flatten() {
+        for pos in connection.staging_positions(world) {
             let Ok(index) = bins.binary_search_by_key(&pos, |bin| bin.position) else {
                 continue;
             };
             let bin = &mut bins[index];
-            while bin.slots().iter().any(Option::is_none) {
+            while let Some(slot) = bin.empty_slot() {
                 let Some(piece) = work.finished.pop() else {
                     break;
                 };
                 if food.fresh_enough(piece) {
                     let piece = food.relocate(piece, bin.stored_food());
-                    bin.store_preparation(Preparation::sheet(owner, piece));
+                    bin.preparations
+                        .insert(slot, Preparation::sheet(owner, piece));
                     moved += 1;
                 }
             }

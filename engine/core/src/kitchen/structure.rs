@@ -279,21 +279,45 @@ impl Connection {
         }
     }
 
-    /// The anchor drawer and the first connected cabinet provide the shared staging slots.
-    pub fn staging_positions(&self, world: &World<DenseSection>) -> [Option<BlockPosition>; 2] {
-        let Some(owner) = self.owner() else {
-            return [None, None];
+    pub(crate) fn order_storage(&mut self, bins: &[crate::OutputBin]) {
+        let key = |p: &BlockPosition| {
+            bins.binary_search_by_key(p, |b| b.position)
+                .ok()
+                .and_then(|i| bins[i].kitchen_link)
+                .map_or(u64::MAX, |(_, sequence)| sequence)
         };
-        let drawer = world
+        self.pantries.sort_by_key(key);
+        self.racks.sort_by_key(key);
+    }
+
+    pub fn staging_positions(&self, world: &World<DenseSection>) -> Vec<BlockPosition> {
+        let Some(owner) = self.owner() else {
+            return Vec::new();
+        };
+        let Some(drawer) = world
             .block(owner)
-            .and_then(|state| Kitchen::from_part(owner, state))
-            .and_then(Kitchen::drawer);
-        let cabinet = self
-            .pantries
-            .iter()
-            .copied()
-            .find(|&at| Fixture::at(world, at) == Some(Fixture::Cabinet));
-        [drawer, cabinet]
+            .and_then(|b| Kitchen::from_part(owner, b))
+            .and_then(Kitchen::drawer)
+        else {
+            return Vec::new();
+        };
+        std::iter::once(drawer)
+            .chain(
+                self.pantries
+                    .iter()
+                    .copied()
+                    .filter(|&at| Fixture::at(world, at) == Some(Fixture::Drawer)),
+            )
+            .collect()
+    }
+    pub fn vessel_position(&self, world: &World<DenseSection>) -> Option<BlockPosition> {
+        self.owner()?;
+        self.racks.iter().copied().find(|&at| {
+            matches!(
+                Fixture::at(world, at),
+                Some(Fixture::DishRack | Fixture::CombinedRack)
+            )
+        })
     }
 
     pub fn spice_position(&self, world: &World<DenseSection>) -> Option<BlockPosition> {
@@ -341,7 +365,7 @@ impl Connection {
                 centers.insert(kitchen.anchor);
                 pantries.extend(kitchen.drawer());
             }
-            if fixture.is_some_and(Fixture::has_storage) {
+            if fixture == Some(Fixture::Drawer) {
                 pantries.insert(at);
             }
 

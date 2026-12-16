@@ -175,7 +175,6 @@ impl Room {
                 }];
                 let debit = pantry.draw(
                     self.anchor,
-                    &mut self.stock,
                     &mut chosen,
                     Some((trays, at)),
                     &inv.food,
@@ -207,7 +206,7 @@ impl Room {
         fluent: bool,
         food: &mut FoodBook,
         bins: &mut [crate::OutputBin],
-        staging: [Option<BlockPosition>; 2],
+        staging: &StorageLinks,
     ) -> Result<&'static str, &'static str> {
         let addr = match action {
             Action::SelectCut { at, .. }

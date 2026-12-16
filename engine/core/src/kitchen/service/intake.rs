@@ -14,7 +14,7 @@ pub(super) struct Draw {
 pub(super) struct Pantry<'a> {
     pub connection: &'a Connection,
     pub bins: &'a mut [crate::OutputBin],
-    pub staging: [Option<BlockPosition>; 2],
+    pub staging: &'a StorageLinks,
     pub spice: Option<BlockPosition>,
 }
 #[derive(Default)]
@@ -25,11 +25,30 @@ pub(super) struct Transfer {
     pub first_fruit: Option<Item>,
     pub reuse_plate: bool,
 }
+fn pull_from(
+    storage: &mut [crate::OutputBin],
+    mut accepts: impl FnMut(Stack) -> bool,
+) -> Option<Stack> {
+    for bin in storage {
+        if bin.spice_shelves().is_some() {
+            continue;
+        }
+        if let Some(cell) = bin
+            .slots_mut()
+            .iter_mut()
+            .find(|c| c.is_some_and(&mut accepts))
+        {
+            let stack = cell.as_ref()?.single();
+            Stack::take_from(cell, 1);
+            return Some(stack);
+        }
+    }
+    None
+}
 impl Pantry<'_> {
     pub(super) fn draw(
         &mut self,
         owner: BlockPosition,
-        counter: &mut Stock,
         choices: &mut Vec<SpiceChoice>,
         manual: Option<(&mut tray::Inputs, BlockPosition)>,
         food: &FoodBook,
@@ -52,11 +71,9 @@ impl Pantry<'_> {
             .as_ref()
             .map_or_else(Vec::new, |(slots, at)| slots.at(*at).to_vec());
         let mut used = Vec::new();
-        let connection = self.connection;
         let bins = &mut *self.bins;
         let staging = self.staging;
         let spice = self.spice;
-        let mut stock = counter.clone();
         if challenge {
             if auto {
                 return Err("请在厨台放入一份挑战用料");
@@ -73,10 +90,13 @@ impl Pantry<'_> {
                 return Err("完美挑战只接受新鲜食材");
             }
         }
+        // The active rack is the same physical one shown in the sidebar.
+        // Never consult a second rack or a pantry cabinet behind the player.
         let selected_bins: Vec<_> = staging
+            .dishes
             .into_iter()
-            .flatten()
-            .chain(connection.racks.iter().copied())
+            .chain(staging.drawers.iter().copied())
+            .chain(spice)
             .filter(|at| auto || Some(*at) == spice)
             .filter_map(|at| bins.binary_search_by_key(&at, |bin| bin.position).ok())
             .collect();
@@ -129,9 +149,7 @@ impl Pantry<'_> {
                                 && food.fresh_enough(stack)
                         };
                         let pulled = if auto {
-                            stock
-                                .pull_with_storage(Area::Staging, &mut storage, matches)
-                                .map(|(_, s)| s)
+                            pull_from(&mut storage, matches)
                         } else {
                             tray::pull(&mut row, food, matches)
                         };
@@ -282,9 +300,7 @@ impl Pantry<'_> {
         }
         if let Some(item) = reserve {
             if auto {
-                stock
-                    .pull_with_storage(Area::Vessels, &mut storage, |s| s.item == item)
-                    .ok_or("餐具栏缺少本单需要的盛器")?;
+                pull_from(&mut storage, |s| s.item == item).ok_or("餐具栏缺少本单需要的盛器")?;
             } else {
                 tray::pull(&mut row, food, |s| s.item == item).ok_or("请把所需盛器放到当前工位")?;
             }
@@ -292,9 +308,7 @@ impl Pantry<'_> {
         for _ in 0..fuel {
             let burn = |s: Stack| s.item == Item::Charcoal || s.item.is_raw_log();
             if auto {
-                stock
-                    .pull_with_storage(Area::Staging, &mut storage, burn)
-                    .ok_or("每座热工位需要一份原木或木炭")?;
+                pull_from(&mut storage, burn).ok_or("每座热工位需要一份原木或木炭")?;
             } else {
                 tray::pull(&mut row, food, burn).ok_or("每座热工位需要一份原木或木炭")?;
             }
@@ -308,7 +322,6 @@ impl Pantry<'_> {
             slots.set(at, row);
             choices.retain(|c| !used.contains(c));
         }
-        *counter = stock;
         for (i, new) in selected_bins.into_iter().zip(storage) {
             bins[i] = new;
         }
@@ -327,7 +340,6 @@ impl Pantry<'_> {
 impl Order {
     pub(super) fn reserve(
         &mut self,
-        counter: &mut Stock,
         choices: &mut Vec<SpiceChoice>,
         manual: Option<(&mut tray::Inputs, BlockPosition)>,
         food: &FoodBook,
@@ -356,7 +368,6 @@ impl Order {
         }
         let debit = pantry.draw(
             pantry.connection.owner().ok_or("厨台未接通")?,
-            counter,
             choices,
             manual,
             food,
@@ -429,7 +440,7 @@ mod tests {
                 crate::kitchen::Inlet::Idle(Some(crate::kitchen::PrepRecipe::BeefMince.fixture())),
             )
             .unwrap();
-        let mut stock = Stock::default();
+        let links = StorageLinks::default();
         let connection = Connection {
             centers: vec![owner],
             ..Default::default()
@@ -437,7 +448,7 @@ mod tests {
         let mut pantry = Pantry {
             connection: &connection,
             bins: &mut [],
-            staging: [None, None],
+            staging: &links,
             spice: None,
         };
         let due = [Input::Stock(crate::kitchen::Need {
@@ -446,10 +457,9 @@ mod tests {
             measure: Measure::Piece,
             optional: false,
         })];
-        let take = |pantry: &mut Pantry, stock: &mut Stock, slots: &mut tray::Inputs, challenge| {
+        let take = |pantry: &mut Pantry, slots: &mut tray::Inputs, challenge| {
             pantry.draw(
                 owner,
-                stock,
                 &mut vec![],
                 Some((slots, owner)),
                 &inv.food,
@@ -459,17 +469,11 @@ mod tests {
             )
         };
         assert!(matches!(
-            take(&mut pantry, &mut stock, &mut slots, true),
+            take(&mut pantry, &mut slots, true),
             Err("完美挑战只接受新鲜食材")
         ));
         assert_eq!(slots.at(owner).len(), 1);
-        assert_eq!(
-            take(&mut pantry, &mut stock, &mut slots, false)
-                .unwrap()
-                .items
-                .len(),
-            1
-        );
+        assert_eq!(take(&mut pantry, &mut slots, false).unwrap().items.len(), 1);
         assert!(slots.at(owner).is_empty());
     }
 }

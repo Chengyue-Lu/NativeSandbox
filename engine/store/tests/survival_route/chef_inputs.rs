@@ -153,16 +153,18 @@ pub(super) fn placements(
         });
     }
     if let Some(v) = vessel {
-        let slot = room
-            .unwrap()
-            .slots(Area::Vessels)
-            .iter()
-            .position(|s| s.is_some_and(|s| s.item == v))
-            .expect("dish on rack");
-        every.push(Cook::Place {
-            at,
-            source: Source::Vessels(slot),
-        });
+        let source = if let Some(i) = player.chef_vessel_rack(g.world(), t).and_then(|b| {
+            b.slots()
+                .iter()
+                .position(|s| s.is_some_and(|s| s.item == v))
+        }) {
+            Source::Vessels(i)
+        } else if let Some(i) = food.iter().position(|s| s.is_some_and(|s| s.item == v)) {
+            Source::Drawer(i)
+        } else {
+            Source::Bag(slot(g, v))
+        };
+        every.push(Cook::Place { at, source });
     }
     portions.sort_unstable();
     every.extend(portions.into_iter().map(|slot| Cook::Place {

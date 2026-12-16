@@ -506,7 +506,7 @@ fn plate(g: &mut Game, t: BlockPosition) {
         t,
         Cook::Put {
             bag_slot,
-            area: Area::Vessels,
+            area: Area::Staging,
         },
         "",
     );
@@ -836,9 +836,7 @@ fn whisked_egg_is_not_ready_for_steaming_and_uses_its_original_bowl() {
     assert!(
         !g.survival()
             .unwrap()
-            .chef_room(t)
-            .unwrap()
-            .slots(Area::Vessels)
+            .chef_staging_slots(g.world(), t)
             .iter()
             .flatten()
             .any(|s| s.item == Item::Bowl)

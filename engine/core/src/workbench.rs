@@ -3145,7 +3145,7 @@ impl CraftingInventory {
         station: CraftingStation,
         action: SlotAction,
     ) -> Option<DragPreview> {
-        Self::with_container_rules(station, |rules| {
+        Self::with_container_rules(station, 0, |rules| {
             self.drag_preview_with_rules(bag, container, station, action, rules)
         })
     }
@@ -3372,8 +3372,9 @@ impl CraftingInventory {
         self.apply_at(bag, container, station, action, Storage::Carried)
     }
 
-    fn with_container_rules<R>(
+    pub(crate) fn with_container_rules<R>(
         station: CraftingStation,
+        reserved: u32,
         run: impl FnOnce(&ContainerRules<'_>) -> R,
     ) -> R {
         let furnace = matches!(station, CraftingStation::Furnace(_));
@@ -3381,6 +3382,9 @@ impl CraftingInventory {
             output: &|index| furnace && index == 2,
             take: &|_| Ok(()),
             put: &|index, stack, _| {
+                if reserved & (1u32 << index) != 0 {
+                    return Err("此格存有厨房半成品");
+                }
                 if !station.accepts_storage(stack.item) {
                     return Err(station.storage_rejection());
                 }
@@ -3397,7 +3401,7 @@ impl CraftingInventory {
         action: SlotAction,
         storage: Storage,
     ) -> Result<(), &'static str> {
-        Self::with_container_rules(station, |rules| {
+        Self::with_container_rules(station, 0, |rules| {
             self.apply_with_rules(bag, container, station, action, storage, rules)
         })
     }

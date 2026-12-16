@@ -250,7 +250,6 @@ impl Room {
             .then_some(Item::Bowl);
             let mut debit = pantry.draw(
                 owner,
-                &mut self.stock,
                 &mut self.spice_choices,
                 Some((trays, at)),
                 &inv.food,
@@ -390,7 +389,6 @@ impl Room {
                 if !spec.inputs.is_empty() || fuel != 0 || vessel.is_some() {
                     let mut debit = pantry.draw(
                         owner,
-                        &mut self.stock,
                         &mut self.spice_choices,
                         Some((trays, at)),
                         &inv.food,

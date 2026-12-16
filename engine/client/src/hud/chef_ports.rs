@@ -379,33 +379,33 @@ fn source_at(
             return Some((Source::Bag(i), raw((*slot)?)));
         }
     }
+    if panel.solo {
+        return None;
+    }
     let store = staging_slots(game, panel.anchor);
-    for (area, _, count, y) in stock_areas(store.len()) {
-        for i in 0..count {
-            if !inside(stock_tile(l, area, y, i), point) {
-                continue;
-            }
-            if area == Area::Vessels {
-                return Some((
-                    Source::Vessels(i),
-                    raw(player.chef_room(panel.anchor)?.slots(area)[i]?),
-                ));
-            }
-            if let Some(s) = store[i] {
-                return Some((Source::Drawer(i), raw(s)));
-            }
-            let p = player
-                .chef_preparations(game.world(), panel.anchor)
-                .into_iter()
-                .find(|p| p.slot == i)?;
-            return Some((
-                Source::Portion(i),
-                SlotView {
-                    stack: Stack::new(p.item, 1),
-                    portion: Some(p),
-                },
-            ));
+    let rack = player.chef_vessel_rack(game.world(), panel.anchor);
+    let page = DrawerPage::new(store.len(), panel.drawer_page, rack.is_some());
+    for (area, i) in page.visible() {
+        if !page.tile(l, area, i).is_some_and(|r| inside(r, point)) {
+            continue;
         }
+        if area == Area::Vessels {
+            return Some((Source::Vessels(i), raw(rack?.slots()[i]?)));
+        }
+        if let Some(s) = store.get(i).copied().flatten() {
+            return Some((Source::Drawer(i), raw(s)));
+        }
+        let p = player
+            .chef_preparations(game.world(), panel.anchor)
+            .into_iter()
+            .find(|p| p.slot == i)?;
+        return Some((
+            Source::Portion(i),
+            SlotView {
+                stack: Stack::new(p.item, 1),
+                portion: Some(p),
+            },
+        ));
     }
     None
 }

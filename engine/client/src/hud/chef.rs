@@ -61,7 +61,7 @@ pub(crate) struct Panel {
     pub spice_for_recipe: bool,
     pub recipe_page: usize,
     pub tab_scroll: Option<usize>,
-    pub area: Area,
+    pub drawer_page: usize,
     press: Option<Press>,
 }
 
@@ -151,7 +151,7 @@ impl Panel {
             spice_for_recipe: false,
             recipe_page: 0,
             tab_scroll: None,
-            area: Area::Staging,
+            drawer_page: 0,
             press: None,
         }
     }
@@ -173,7 +173,7 @@ pub(crate) enum Click {
     ConfirmDiscard(kitchen::PreparationView),
     ConfirmJob(BlockPosition),
     SpiceFilter,
-    Area(Area),
+    DrawerPage(usize),
     Prepared,
     Bench,
     Send,
@@ -375,6 +375,15 @@ const SLOT_LIGHT: [f32; 4] = [0.78, 0.82, 0.84, 1.0];
 const TAB_COUNT: usize = 9;
 const RECIPES_PER_PAGE: usize = 13;
 
+pub(super) fn drawer_portion(canvas: &mut Canvas, rect: Rect, part: kitchen::PreparationView) {
+    let layout = Layout {
+        x: 0.,
+        y: 0.,
+        s: canvas.scale,
+        cursor: None,
+    };
+    case::part(&layout, canvas, rect, part, false);
+}
 fn name(item: Item) -> &'static str {
     crate::catalog_data::chinese_name(item).unwrap_or_else(|| item.label())
 }
@@ -430,16 +439,69 @@ fn show_mode(mode: Mode, recipe: Recipe, game: &Game, use_prepared: bool) -> boo
     }
 }
 
-fn stock_areas(staging: usize) -> [(Area, &'static str, usize, f32); 2] {
-    [
-        (Area::Staging, "厨台抽屉", staging, 262.0),
-        (
-            Area::Vessels,
-            "餐具",
-            5,
-            if staging > 10 { 545. } else { 383. },
-        ),
-    ]
+/// The two main rows stay put. Only the four extension rows scroll.
+/// Visible row indices are never used as inventory addresses.
+#[derive(Clone, Copy)]
+struct DrawerPage {
+    page: usize,
+    pages: usize,
+    extra: usize,
+    dishes: bool,
+}
+impl DrawerPage {
+    fn new(total: usize, requested: usize, dishes: bool) -> Self {
+        let rows = total.saturating_sub(10) / 5;
+        let pages = rows.div_ceil(4).max(1);
+        let page = requested.min(pages - 1);
+        Self {
+            page,
+            pages,
+            extra: (rows - page * 4).min(4),
+            dishes,
+        }
+    }
+    fn end(self) -> f32 {
+        if self.extra == 0 {
+            368.
+        } else {
+            391. + self.extra as f32 * 35.
+        }
+    }
+    fn tile(self, l: &Layout, area: Area, index: usize) -> Option<Rect> {
+        match area {
+            Area::Staging if index < 10 => Some(l.tile(681., 285., index, 5)),
+            Area::Staging => {
+                let visible = index.checked_sub(10 + 20 * self.page)?;
+                (visible < self.extra * 5).then(|| l.tile(681., 377., visible, 5))
+            }
+            Area::Vessels if self.dishes && index < 5 => {
+                Some(l.tile(681., self.end() + 37., index, 5))
+            }
+            _ => None,
+        }
+    }
+    fn visible(self) -> impl Iterator<Item = (Area, usize)> {
+        let base = 10 + self.page * 20;
+        (0..10)
+            .chain(base..base + self.extra * 5)
+            .map(|i| (Area::Staging, i))
+            .chain((0..if self.dishes { 5 } else { 0 }).map(|i| (Area::Vessels, i)))
+    }
+    fn arrows(self, l: &Layout) -> impl Iterator<Item = (Rect, usize, &'static str)> {
+        [
+            (l.rect(824., 356., 21., 19.), self.page.checked_sub(1), "‹"),
+            (
+                l.rect(848., 356., 21., 19.),
+                (self.page + 1 < self.pages).then_some(self.page + 1),
+                "›",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(r, p, t)| Some((r, p?, t)))
+    }
+}
+fn claim_returns(l: &Layout) -> Rect {
+    l.rect(537., 424., 104., 20.)
 }
 
 fn spice_tile(l: &Layout, slot: usize) -> Rect {
@@ -503,15 +565,6 @@ fn draw_spices(
             );
         }
     }
-}
-
-fn stock_tile(layout: &Layout, area: Area, y: f32, slot: usize) -> Rect {
-    let cabinet_gap = if area == Area::Staging && slot >= 10 {
-        22.0
-    } else {
-        0.0
-    };
-    layout.tile(681.0, y + 23.0 + cabinet_gap, slot, 5)
 }
 
 fn staging_slots(game: &Game, anchor: BlockPosition) -> Vec<Option<Stack>> {
@@ -643,6 +696,13 @@ pub(crate) fn scroll(
                 .saturating_add_signed(delta)
                 .min(max),
         );
+    } else if !panel.book && !panel.solo && inside(l.rect(665., 349., 222., 182.), point) {
+        let page = DrawerPage::new(
+            staging_slots(game, panel.anchor).len(),
+            panel.drawer_page,
+            false,
+        );
+        panel.drawer_page = page.page.saturating_add_signed(delta).min(page.pages - 1);
     } else if inside(
         if panel.book {
             l.rect(425.0, 149.0, 450.0, 218.0)
@@ -713,6 +773,8 @@ pub(crate) fn draw(
     };
     let definition = definition_of(recipe, prepared);
     let staging = staging_slots(game, panel.anchor);
+    let dishes = player.and_then(|p| p.chef_vessel_rack(game.world(), panel.anchor));
+    let page = DrawerPage::new(staging.len(), panel.drawer_page, dishes.is_some());
     let sites = kitchen_sites(panel, game);
     let selected_at = panel.part.unwrap_or(panel.anchor);
     let selected = sites
@@ -743,7 +805,7 @@ pub(crate) fn draw(
     case::casework(
         &l,
         &mut canvas,
-        staging.len() > 10,
+        page,
         notice,
         panel.solo,
         spice_rack.is_some(),
@@ -1224,38 +1286,98 @@ pub(crate) fn draw(
             (active || panel.pinned).then_some(definition),
             panel.spice_for_recipe,
         );
-        let empty = [None; 5];
-        for (area, label, count, y) in stock_areas(staging.len()) {
-            l.button(
-                &mut canvas,
-                l.rect(681.0, y, 84.0, 20.0),
-                label,
-                panel.area == area,
-            );
-            if area == Area::Staging && count > 10 {
-                l.list(&mut canvas, 681.0, y + 98.0, "厨柜");
-                l.list(&mut canvas, 842.0, y + 98.0, "20 格");
-            }
-            let slots = if area == Area::Staging {
-                &staging
+        book::caption(
+            &mut canvas,
+            l.rect(681., 260., 126., 20.),
+            "厨台抽屉",
+            INK,
+            1.1,
+            false,
+        );
+        book::caption(
+            &mut canvas,
+            l.rect(810., 260., 59., 20.),
+            &format!("{} 格", staging.len()),
+            INK,
+            1.,
+            true,
+        );
+        if page.extra > 0 {
+            let src = (10 + page.page * 20..10 + page.page * 20 + page.extra * 5)
+                .find(|&i| page.tile(&l, Area::Staging, i).is_some_and(|r| l.over(r)))
+                .and_then(|i| {
+                    player?
+                        .chef_connection(game.world(), panel.anchor)
+                        .staging_positions(game.world())
+                        .get(1 + (i - 10) / 5)
+                        .copied()
+                });
+            let title = if let Some(BlockPosition([x, y, z])) = src {
+                format!("抽屉  {x} {y} {z}")
+            } else if page.pages > 1 {
+                format!("外接抽屉   {}/{}", page.page + 1, page.pages)
             } else {
-                room.map_or(&empty[..count], |room| room.slots(area))
+                "外接抽屉".to_string()
             };
-            for (i, &stack) in slots.iter().enumerate() {
-                let tile = stock_tile(&l, area, y, i);
-                l.stack(&mut canvas, tile, stack, false);
-                if l.over(tile) {
-                    hovered = stack.map(|item| (item, InventorySlot::Container(i)));
+            book::caption(
+                &mut canvas,
+                l.rect(681., 355., 141., 20.),
+                &title,
+                INK,
+                1.,
+                false,
+            );
+            for (rect, _, text) in page.arrows(&l) {
+                l.button(&mut canvas, rect, text, false);
+            }
+        }
+        if let Some(rack) = dishes {
+            let name = kitchen::Fixture::at(game.world(), rack.position)
+                .map_or("餐具架", |f| f.label());
+            book::caption(
+                &mut canvas,
+                l.rect(681., page.end() + 13., 186., 20.),
+                name,
+                INK,
+                1.1,
+                false,
+            );
+        }
+        for (area, i) in page.visible() {
+            let Some(tile) = page.tile(&l, area, i) else {
+                continue;
+            };
+            let stack = if area == Area::Staging {
+                staging.get(i).copied().flatten()
+            } else {
+                dishes.and_then(|b| b.slots().get(i).copied().flatten())
+            };
+            l.stack(&mut canvas, tile, stack, false);
+            if l.over(tile) {
+                hovered = stack.map(|item| (item, InventorySlot::Container(i)));
+            }
+        }
+        if let Some(p) = player {
+            for part in p.chef_preparations(game.world(), panel.anchor) {
+                if let Some(rect) = page.tile(&l, Area::Staging, part.slot) {
+                    case::part(
+                        &l,
+                        &mut canvas,
+                        rect,
+                        part,
+                        panel.discard_part == Some(part),
+                    );
                 }
             }
         }
-
-        if let Some(p) = player {
-            for part in p.chef_preparations(game.world(), panel.anchor) {
-                let r = stock_tile(&l, Area::Staging, 262., part.slot);
-                case::part(&l, &mut canvas, r, part, panel.discard_part == Some(part));
-            }
-        }
+    }
+    if let Some(n) = room.map(kitchen::Room::pending_returns).filter(|&n| n > 0) {
+        l.button(
+            &mut canvas,
+            claim_returns(&l),
+            &format!("领回余物 {n}"),
+            false,
+        );
     }
     if let (Some(player), Some(point)) = (player, cursor) {
         if let Some(rack) = player.chef_spice_rack(game.world(), panel.anchor) {
@@ -1570,6 +1692,9 @@ pub(crate) fn click(
         .survival()
         .and_then(|player| player.chef_room(panel.anchor));
     let challenge = room.and_then(kitchen::Room::active_mode) == Some(Mode::Challenge);
+    if room.is_some_and(|r| r.pending_returns() > 0) && hit(claim_returns(&l)) {
+        return Some(Click::Action(Action::ClaimReturns));
+    }
     let busy = room.is_some_and(|r| {
         r.in_use() || r.recipe().is_some() || r.waiting_servings() > 0 || r.lesson().is_some()
     });
@@ -1714,48 +1839,55 @@ pub(crate) fn click(
 
     let staging = staging_slots(game, panel.anchor);
     if !panel.solo && !panel.practice_menu {
-        for (area, _, count, y) in stock_areas(staging.len()) {
-            if hit(l.rect(681.0, y, 84., 20.)) {
-                return Some(Click::Area(area));
+        let page = DrawerPage::new(
+            staging.len(),
+            panel.drawer_page,
+            game.survival()?
+                .chef_vessel_rack(game.world(), panel.anchor)
+                .is_some(),
+        );
+        for (rect, to, _) in page.arrows(&l) {
+            if hit(rect) {
+                return Some(Click::DrawerPage(to));
             }
-            for slot in 0..count {
-                if !hit(stock_tile(&l, area, y, slot)) {
-                    continue;
-                }
-                if !quick {
-                    return touch(if area == Area::Vessels {
-                        H::Vessel(slot)
-                    } else {
-                        H::Drawer(slot)
-                    });
-                }
-                if area == Area::Staging
-                    && let Some(part) = game
-                        .survival()?
-                        .chef_preparations(game.world(), panel.anchor)
-                        .into_iter()
-                        .find(|p| p.slot == slot)
-                {
-                    if right {
-                        if panel.discard_part != Some(part) {
-                            return Some(Click::ConfirmDiscard(part));
-                        }
-                        return Some(Click::Action(Action::ClearPreparation { slot }));
-                    }
-                    if board && part.state == kitchen::PreparationState::PoachedChicken {
-                        return Some(Click::Action(Action::Board {
-                            at: input_at,
-                            source: kitchen::BoardSource::Chicken(slot),
-                        }));
-                    }
-                    return Some(Click::Action(ports::feed(
-                        panel,
-                        input_at,
-                        kitchen::Source::Portion(slot),
-                    )));
-                }
-                return Some(Click::Action(Action::Take { area, slot }));
+        }
+        for (area, slot) in page.visible() {
+            if !page.tile(&l, area, slot).is_some_and(hit) {
+                continue;
             }
+            if !quick {
+                return touch(if area == Area::Vessels {
+                    H::Vessel(slot)
+                } else {
+                    H::Drawer(slot)
+                });
+            }
+            if area == Area::Staging
+                && let Some(part) = game
+                    .survival()?
+                    .chef_preparations(game.world(), panel.anchor)
+                    .into_iter()
+                    .find(|p| p.slot == slot)
+            {
+                if right {
+                    if panel.discard_part != Some(part) {
+                        return Some(Click::ConfirmDiscard(part));
+                    }
+                    return Some(Click::Action(Action::ClearPreparation { slot }));
+                }
+                if board && part.state == kitchen::PreparationState::PoachedChicken {
+                    return Some(Click::Action(Action::Board {
+                        at: input_at,
+                        source: kitchen::BoardSource::Chicken(slot),
+                    }));
+                }
+                return Some(Click::Action(ports::feed(
+                    panel,
+                    input_at,
+                    kitchen::Source::Portion(slot),
+                )));
+            }
+            return Some(Click::Action(Action::Take { area, slot }));
         }
     }
     for bag_slot in 0..BAG_SIZE {
@@ -1787,7 +1919,7 @@ pub(crate) fn click(
             }
             return Some(Click::Action(Action::QuickPut {
                 bag_slot,
-                area: panel.area,
+                area: Area::Staging,
             }));
         }
     }
@@ -2120,6 +2252,42 @@ mod pointer_tests {
         let mut reopened = Panel::new(at, Some(at));
         assert!(reopened.pointer_up(MouseButton::Right).is_none());
     }
+    #[test]
+    fn drawer_pages_keep_the_first_ten_fixed_and_only_show_linked_slots() {
+        for size in [(960, 540), (1280, 720), (1920, 1080)] {
+            let l = Layout::for_panel(size, false, false);
+            for total in [10, 15, 20, 25, 30, 35, 50, 55] {
+                let first = DrawerPage::new(total, 0, false);
+                let mut seen = std::collections::BTreeSet::new();
+                assert!(first.tile(&l, Area::Vessels, 0).is_none());
+                for n in 0..first.pages {
+                    let page = DrawerPage::new(total, n, true);
+                    let mut tiles = vec![];
+                    for (area, i) in page.visible() {
+                        let r = page.tile(&l, area, i).unwrap();
+                        if area == Area::Staging {
+                            if i < 10 {
+                                assert_eq!(Some(r), first.tile(&l, area, i));
+                            } else {
+                                assert!(seen.insert(i));
+                            }
+                        }
+                        assert!(r[1] + r[3] < l.rect(0., 610., 1., 1.)[1]);
+                        assert!(tiles.iter().all(|b: &Rect| r[0] + r[2] <= b[0]
+                            || b[0] + b[2] <= r[0]
+                            || r[1] + r[3] <= b[1]
+                            || b[1] + b[3] <= r[1]));
+                        tiles.push(r);
+                    }
+                }
+                assert_eq!(
+                    seen.into_iter().collect::<Vec<_>>(),
+                    (10..total).collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+
     #[test]
     fn real_close_needs_both_ends_inside_and_right_split_still_works() {
         use kitchen::HandSlot;

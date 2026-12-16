@@ -123,7 +123,7 @@ impl Surface<'_> {
 pub(super) fn casework(
     l: &Layout,
     c: &mut Canvas,
-    has_cabinet: bool,
+    page: DrawerPage,
     notice: Option<&str>,
     solo: bool,
     spices: bool,
@@ -146,15 +146,12 @@ pub(super) fn casework(
         if spices {
             s.frame([665., 142., 222., 107.], CORK, false);
         }
-        s.frame(
-            [665., 249., 222., if has_cabinet { 282. } else { 119. }],
-            PAPER,
-            false,
-        );
-        let vy = if has_cabinet { 532. } else { 370. };
-        s.frame([665., vy, 222., 79.], PAPER, false);
+        s.frame([665., 249., 222., page.end() - 249.], PAPER, false);
+        if page.dishes {
+            s.frame([665., page.end() + 1., 222., 79.], PAPER, false);
+        }
         s.handle(764., 252.);
-        if has_cabinet {
+        if page.extra > 0 {
             s.block(680., 344., 190., 2., BEAD);
             s.handle(764., 343.);
         }

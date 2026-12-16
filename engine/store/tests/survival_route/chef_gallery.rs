@@ -196,7 +196,7 @@ fn validate(g: &Game) {
             .count(),
         10
     );
-    assert_eq!(player.chef_staging_slots(g.world(), HUB).len(), 30);
+    assert_eq!(player.chef_staging_slots(g.world(), HUB).len(), 15);
     assert_eq!(
         c.spice_position(g.world()),
         Some(BlockPosition([34, 2, 10]))
@@ -372,9 +372,49 @@ fn complete_kitchen_and_lit_individual_stations_round_trip() {
         (FreshCheese, 3),
         (MeatSoup, 2),
         (ChickenStock, 3),
+        (KitchenCounterDrawer, 4),
+        (KitchenCabinet, 1),
     ] {
         give(&mut g, item, count);
     }
+    // A visible serving rack, plus a real sheet in the rolling board's
+    // drawer. The extended-page capture is a separate copy of this yard.
+    aim_down(&mut g, HUB);
+    for item in [Bowl, DinnerPlate] {
+        give(&mut g, item, 1);
+        let bag_slot = slot(&g, item);
+        operation(
+            &mut g,
+            HUB,
+            Cook::Put {
+                bag_slot,
+                area: Area::Vessels,
+            },
+            "",
+        );
+    }
+    let rolling = BlockPosition([29, 2, 10]);
+    let prep = |action| SurvivalAction::ChefPrep {
+        at: rolling,
+        action,
+    };
+    set_dough(&mut g, rolling, false);
+    action(
+        &mut g,
+        prep(kitchen::PrepAction::Roll { all: false }),
+        "开始擀皮",
+    );
+    advance(&mut g, 26);
+    action(&mut g, prep(kitchen::PrepAction::TakeSheet), "");
+    operation(
+        &mut g,
+        HUB,
+        Cook::Touch {
+            slot: kitchen::HandSlot::Drawer(12),
+            right: false,
+        },
+        "",
+    );
     let mut snapshot = g.snapshot();
     pose(&mut snapshot, [32.5, 1., 19.7], 0., -0.14);
     let mut mode = serde_json::to_value(snapshot.survival.take().unwrap()).unwrap();
@@ -393,6 +433,48 @@ fn complete_kitchen_and_lit_individual_stations_round_trip() {
     );
     let mut store = WorldStore::open(&out).unwrap();
     store.save(&g).unwrap();
-    let loaded = store.load().unwrap().unwrap();
+    let mut loaded = store.load().unwrap().unwrap();
     validate(&loaded);
+    let p = loaded.survival().unwrap();
+    assert_eq!(p.chef_preparations(loaded.world(), HUB)[0].slot, 12);
+    assert_eq!(
+        p.chef_vessel_rack(loaded.world(), HUB).unwrap().slots()[0]
+            .unwrap()
+            .item,
+        Bowl
+    );
+    if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
+        for x in 29..33 {
+            install(
+                &mut loaded,
+                BlockPosition([x, 1, 9]),
+                Facing::North,
+                KitchenCounterDrawer,
+            );
+        }
+        aim_down(&mut loaded, HUB);
+        for i in [12, 32] {
+            operation(
+                &mut loaded,
+                HUB,
+                Cook::Touch {
+                    slot: kitchen::HandSlot::Drawer(i),
+                    right: false,
+                },
+                "",
+            );
+        }
+        assert_eq!(
+            loaded
+                .survival()
+                .unwrap()
+                .chef_preparations(loaded.world(), HUB)[0]
+                .slot,
+            32
+        );
+        WorldStore::open(&PathBuf::from(dir).join("extension-page.sqlite3"))
+            .unwrap()
+            .save(&loaded)
+            .unwrap();
+    }
 }

@@ -774,7 +774,7 @@ pub(in super::super) fn complete_burger(
         (Item::Cabbage, Area::Staging),
         (Item::Bread, Area::Staging),
         (Item::BurgerSauce, Area::Seasoning),
-        (Item::DinnerPlate, Area::Vessels),
+        (Item::DinnerPlate, Area::Staging),
     ] {
         if area == Area::Seasoning {
             chef::fill_spice_rack(game, *table, item);

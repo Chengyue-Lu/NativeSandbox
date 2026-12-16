@@ -1826,7 +1826,7 @@ impl Game {
             }
             mode.restore_devices()?;
             mode.restore_food()?;
-            mode.restore_chef();
+            mode.restore_chef(&world);
             mode.restore_farmland(&farmland_blocks)?;
             mode.restore_saplings(&sapling_blocks, tick)?;
             mode.restore_farm_wheels(wheels);

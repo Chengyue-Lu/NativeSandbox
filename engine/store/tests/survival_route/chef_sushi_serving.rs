@@ -388,7 +388,7 @@ pub(super) fn complete_sushi(
         (Item::LightRiceVinegar, Area::Seasoning),
         (Item::RawSugar, Area::Seasoning),
         (Item::FineSalt, Area::Seasoning),
-        (Item::DinnerPlate, Area::Vessels),
+        (Item::DinnerPlate, Area::Staging),
     ] {
         if area == Area::Seasoning {
             chef::fill_spice_rack(game, *table, item);

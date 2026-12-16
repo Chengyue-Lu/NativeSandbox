@@ -4785,6 +4785,26 @@ impl Canvas {
                 if hovered_slot == Some(slot) {
                     hover = Some((stack, slot));
                 }
+            } else if let InventorySlot::Container(i) = slot
+                && let CraftingStation::KitchenDrawer(at)
+                | CraftingStation::ChefStorage(at, engine_core::kitchen::Fixture::Drawer) =
+                    station
+                && let Some(part) = player.drawer_portion(at, i)
+            {
+                chef::drawer_portion(self, rect, part);
+                if hovered_slot == Some(slot) {
+                    let label = format!(
+                        "{}   鲜度 {}%",
+                        part.state.label(),
+                        100u8.saturating_sub(part.spoilage)
+                    );
+                    self.text(
+                        grid_x + 112. * s,
+                        y + 12. * s,
+                        &label,
+                        [0.10, 0.26, 0.20, 1.],
+                    );
+                }
             } else {
                 self.slot_hint(rect, slot, icon_size);
             }

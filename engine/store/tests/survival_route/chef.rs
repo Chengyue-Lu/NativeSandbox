@@ -2,6 +2,8 @@
 mod gallery;
 #[path = "chef_inputs.rs"]
 mod inputs;
+#[path = "chef_storage.rs"]
+mod physical_storage;
 pub(crate) use inputs::start_prep;
 use inputs::*;
 #[path = "chef_work.rs"]
@@ -612,7 +614,7 @@ fn supply_order(game: &mut Game, at: BlockPosition, recipe: Recipe) {
             at,
             Cook::Put {
                 bag_slot,
-                area: Area::Vessels,
+                area: Area::Staging,
             },
             "",
         );
@@ -880,7 +882,7 @@ fn staging_one_click_transfers_only_missing_food_and_can_be_retried() {
 }
 
 #[test]
-fn staging_uses_the_physically_connected_drawer_and_only_one_cabinet() {
+fn staging_adds_drawers_in_link_order_and_ignores_cabinets() {
     let mut game = camp();
     let (table, _) = kitchen(&mut game);
     let drawer = kitchen::Kitchen::from_part(table, game.world().block(table).unwrap())
@@ -912,16 +914,29 @@ fn staging_uses_the_physically_connected_drawer_and_only_one_cabinet() {
     let far = table.checked_offset([0, 0, -2]).unwrap();
     let left = far.checked_offset([-1, 0, 0]).unwrap();
     place(&mut game, bridge, Item::KitchenCounter);
-    place(&mut game, far, Item::KitchenCabinet);
-    assert_eq!(read(&game).len(), 30);
-    place(&mut game, left, Item::KitchenCabinet);
-    assert_eq!(read(&game).len(), 30);
-
-    let cabinet = kitchen::Connection::from_fixture(game.world(), table)
-        .staging_positions(game.world())[1]
-        .unwrap();
-    let (_, facing) = kitchen::Fixture::decode(game.world().block(cabinet).unwrap()).unwrap();
-    let [x, y, z] = cabinet.0.map(|coordinate| coordinate as f32 + 0.5);
+    place(&mut game, far, Item::KitchenCounterDrawer);
+    assert_eq!(read(&game).len(), 15);
+    place(&mut game, left, Item::KitchenCounterDrawer);
+    assert_eq!(read(&game).len(), 20);
+    for offset in [1, 2] {
+        place(
+            &mut game,
+            far.checked_offset([offset, 0, 0]).unwrap(),
+            Item::KitchenCabinet,
+        );
+        assert_eq!(read(&game).len(), 20);
+    }
+    let attached = game
+        .survival()
+        .unwrap()
+        .chef_connection(game.world(), table);
+    assert_eq!(
+        attached.staging_positions(game.world()),
+        [drawer, far, left]
+    );
+    let external = left;
+    let (_, facing) = kitchen::Fixture::decode(game.world().block(external).unwrap()).unwrap();
+    let [x, y, z] = external.0.map(|coordinate| coordinate as f32 + 0.5);
     let [dx, _, dz] = facing.front().map(|axis| axis as f32);
     let mut snapshot = game.snapshot();
     let distance = 1.15;
@@ -932,26 +947,26 @@ fn staging_uses_the_physically_connected_drawer_and_only_one_cabinet() {
     snapshot.player.horizontal_motion = [0.0; 2];
     game = Game::restore(snapshot).unwrap();
     give(&mut game, Item::Tomato, 1);
-    assert_eq!(game.aim().unwrap().block, cabinet);
+    assert_eq!(game.aim().unwrap().block, external);
     assert_eq!(
         game.step(
             Motion::default(),
-            &[Action::Survival(SurvivalAction::OpenChest(cabinet))]
+            &[Action::Survival(SurvivalAction::OpenChest(external))]
         )
         .outcomes,
-        [Outcome::ChestOpened(cabinet)]
+        [Outcome::ChestOpened(external)]
     );
     let tomato = slot(&game, Item::Tomato);
     action(
         &mut game,
         SurvivalAction::Inventory {
-            station: CraftingStation::ChefStorage(cabinet, kitchen::Fixture::Cabinet),
+            station: CraftingStation::ChefStorage(external, kitchen::Fixture::Drawer),
             action: SlotAction::Quick(InventorySlot::Bag(tomato)),
         },
         "",
     );
-    action(&mut game, SurvivalAction::CloseChest(cabinet), "");
-    assert_eq!(read(&game)[10].unwrap().item, Item::Tomato);
+    action(&mut game, SurvivalAction::CloseChest(external), "");
+    assert_eq!(read(&game)[15].unwrap().item, Item::Tomato);
     assert_eq!(count(&game, Item::Tomato), 0);
 
     aim_down(&mut game, bridge);
@@ -972,7 +987,7 @@ fn staging_uses_the_physically_connected_drawer_and_only_one_cabinet() {
     assert_eq!(
         game.survival()
             .unwrap()
-            .output_bin(cabinet)
+            .output_bin(external)
             .unwrap()
             .slots()[0]
             .unwrap()
@@ -986,22 +1001,22 @@ fn staging_uses_the_physically_connected_drawer_and_only_one_cabinet() {
     let mut game = store.load().unwrap().unwrap();
     assert_eq!(read(&game).len(), 10);
     place(&mut game, bridge, Item::KitchenCounter);
-    assert_eq!(read(&game)[10].unwrap().item, Item::Tomato);
+    assert_eq!(read(&game)[15].unwrap().item, Item::Tomato);
     aim_down(&mut game, table);
     operation(
         &mut game,
         table,
         Cook::Take {
             area: Area::Staging,
-            slot: 10,
+            slot: 15,
         },
         "",
     );
-    assert!(read(&game)[10].is_none());
+    assert!(read(&game)[15].is_none());
     assert!(
         game.survival()
             .unwrap()
-            .output_bin(cabinet)
+            .output_bin(external)
             .unwrap()
             .slots()[0]
             .is_none()
@@ -1010,7 +1025,7 @@ fn staging_uses_the_physically_connected_drawer_and_only_one_cabinet() {
     if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
         let output = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&output).unwrap();
-        WorldStore::open(&output.join("staging-cabinet.sqlite3"))
+        WorldStore::open(&output.join("staging-drawers.sqlite3"))
             .unwrap()
             .save(&game)
             .unwrap();
@@ -1416,8 +1431,10 @@ fn three_representative_recipes_use_one_kitchen_and_store_actual_challenge_resul
     let reopened_room = reopened.survival().unwrap().chef_room(at).unwrap();
     assert!(reopened_room.recipe().is_none());
     assert_eq!(
-        reopened_room
-            .slots(Area::Vessels)
+        reopened
+            .survival()
+            .unwrap()
+            .chef_staging_slots(reopened.world(), at)
             .iter()
             .flatten()
             .filter(|stack| stack.item == Item::DinnerPlate)
@@ -1643,7 +1660,7 @@ fn cabinet_only_stores_food_and_cooling_uses_a_separate_aging_rack() {
     let board = cabinet.checked_offset([0, 1, 0]).unwrap();
     place(&mut game, board, Item::KitchenPrepBoard);
     let player = game.survival().unwrap();
-    assert_eq!(player.chef_staging_slots(game.world(), table).len(), 30);
+    assert_eq!(player.chef_staging_slots(game.world(), table).len(), 10);
     assert_eq!(player.kitchen_owner(game.world(), cabinet), None);
     assert_eq!(player.kitchen_owner(game.world(), board), Some(table));
     assert_eq!(player.output_bin(cabinet).unwrap().slots().len(), 20);
@@ -2334,7 +2351,7 @@ fn a_waiting_mixture_can_resume_and_late_vessels_do_not_restart_its_clock() {
         at,
         Cook::Put {
             bag_slot,
-            area: Area::Vessels,
+            area: Area::Staging,
         },
         "",
     );

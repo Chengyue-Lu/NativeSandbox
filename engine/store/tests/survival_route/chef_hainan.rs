@@ -655,7 +655,7 @@ fn reserve_serving_materials(world: &mut NaturalKitchen) {
         (Item::Ginger, Area::Staging),
         (Item::SpringOnion, Area::Staging),
         (Item::FineSalt, Area::Staging),
-        (Item::DinnerPlate, Area::Vessels),
+        (Item::DinnerPlate, Area::Staging),
     ] {
         assert!(count(game, item) > 0);
         while count(game, item) != 0 {

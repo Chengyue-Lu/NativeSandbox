@@ -496,11 +496,15 @@ impl Batch {
         Ok("已收回本批")
     }
 
-    fn continue_vinegar(
-        &mut self,
-        inventory: &mut Inventory,
-    ) -> Result<&'static str, &'static str> {
-        if self.done() && self.recipe == Recipe::HalfRisen && !self.outputs.is_empty() {
+    fn continue_batch(&mut self, inventory: &mut Inventory) -> Result<&'static str, &'static str> {
+        if !self.done()
+            || self.outputs.len() != 1
+            || self.outputs[0].item != self.recipe.product()
+            || !inventory.food.fresh_enough(self.outputs[0])
+        {
+            return Err("需要尚未变质的本批余料");
+        }
+        if self.recipe == Recipe::HalfRisen {
             self.recipe = Recipe::FullyRisen;
             self.progress = Recipe::HalfRisen.ticks() * 4;
             self.required = self.recipe.ticks() * 4;
@@ -511,7 +515,7 @@ impl Batch {
             );
             return Ok("余量继续发酵");
         }
-        if !self.done() || self.recipe != Recipe::LightVinegar || self.outputs.is_empty() {
+        if self.recipe != Recipe::LightVinegar {
             return Err("取走部分清香米醋后，余量可继续酿造");
         }
         let qty = self.outputs[0].count;
@@ -686,7 +690,7 @@ impl Preparations {
         let batch = &mut self.batches[i];
         let message = match action {
             Action::Collect(count) => batch.reclaim(inventory, count)?,
-            Action::Continue => batch.continue_vinegar(inventory)?,
+            Action::Continue => batch.continue_batch(inventory)?,
             Action::Cancel => batch.cancel(inventory)?,
             Action::Put { .. }
             | Action::Take(_)
@@ -883,7 +887,7 @@ mod tests {
         }
         assert_eq!(vinegar.outputs[0].count, 4);
         vinegar.reclaim(&mut inventory, 1).unwrap();
-        vinegar.continue_vinegar(&mut inventory).unwrap();
+        vinegar.continue_batch(&mut inventory).unwrap();
         for _ in 0..DAY {
             vinegar.advance(20, &mut inventory.food);
         }

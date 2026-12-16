@@ -84,7 +84,7 @@ impl Room {
         right: bool,
         inv: &mut Inventory,
         bins: &mut [crate::OutputBin],
-        staging: [Option<BlockPosition>; 2],
+        staging: &StorageLinks,
     ) -> Result<(), &'static str> {
         if let HandSlot::Drawer(i) = slot
             && self.hand.is_none()
@@ -105,10 +105,8 @@ impl Room {
             let HandSlot::Drawer(i) = slot else {
                 return Err("半成品只能放回本厨房");
             };
-            if !staged_cell(bins, staging, i).is_some_and(|s| s.is_none()) {
-                return Err("请选择空余暂存格");
-            }
-            parts::put(part, bins, staging, &mut inv.food)?;
+            let (bin, local) = staging.drawer_cell(bins, i).ok_or("没有接入的暂存格")?;
+            parts::place(part, &mut bins[bin], local, &mut inv.food)?;
             self.hand = None;
             return Ok(());
         }
@@ -131,21 +129,10 @@ impl Room {
                 if held.is_some_and(|s| !super::super::stores(s.item)) {
                     return Err("这里不能存放该物品");
                 }
-                let mut index = i;
-                let bin = staging
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|p| bins.iter().position(|b| b.position == p))
-                    .find(|&n| {
-                        let size = bins[n].slots().len() + bins[n].preparations.len();
-                        if index < size {
-                            true
-                        } else {
-                            index -= size;
-                            false
-                        }
-                    })
-                    .ok_or("没有接入的储物格")?;
+                let (bin, index) = staging.drawer_cell(bins, i).ok_or("没有接入的暂存格")?;
+                if bins[bin].preparations.contains_key(&index) {
+                    return Err("半成品占用该格");
+                }
                 let place = bins[bin].stored_food();
                 let cell = bins[bin]
                     .slots_mut()
@@ -157,15 +144,10 @@ impl Room {
                 if held.is_some_and(|s| !vessel(s.item)) {
                     return Err("这里放餐具");
                 }
-                let cell = self.stock.vessels.get_mut(i).ok_or("没有这个餐具格")?;
-                crate::workbench::click(
-                    cell,
-                    &mut held,
-                    right,
-                    &mut inv.food,
-                    Storage::Sealed(self.anchor),
-                    capacity,
-                );
+                let rack = staging.dish_bin(bins).ok_or("未连接餐具架")?;
+                let place = rack.stored_food();
+                let cell = rack.slots_mut().get_mut(i).ok_or("没有这个餐具格")?;
+                crate::workbench::click(cell, &mut held, right, &mut inv.food, place, capacity);
             }
             _ => unreachable!(),
         }
@@ -188,7 +170,7 @@ impl Room {
         trays: &mut tray::Inputs,
         inv: &mut Inventory,
         bins: &mut [crate::OutputBin],
-        staging: [Option<BlockPosition>; 2],
+        staging: &StorageLinks,
     ) -> Result<&'static str, &'static str> {
         let owner = self.anchor;
         let at = slot.at(owner);
@@ -351,7 +333,7 @@ impl Room {
         &mut self,
         inv: &mut Inventory,
         bins: &mut [crate::OutputBin],
-        staging: [Option<BlockPosition>; 2],
+        staging: &StorageLinks,
         trays: &mut tray::Inputs,
     ) -> Result<&'static str, &'static str> {
         let Some(mut hand) = self.hand.take() else {
@@ -364,11 +346,17 @@ impl Room {
                 }
             }
             Ingredient::Part(p) => {
+                if let HandSlot::Drawer(i) = hand.from
+                    && let Some((bin, cell)) = staging.drawer_cell(bins, i)
+                    && parts::place(p, &mut bins[bin], cell, &mut inv.food).is_ok()
+                {
+                    return Ok("");
+                }
                 if parts::put(p, bins, staging, &mut inv.food).is_ok() {
                     return Ok("");
                 }
                 let src = hand.from.at(self.anchor);
-                if src != self.anchor || staging[0].is_none() {
+                if src != self.anchor || staging.drawers.is_empty() {
                     if trays.at(src).is_empty() && !self.occupied(src) {
                         trays.set(src, vec![hand.item]);
                         return Ok("备料留在原工位");

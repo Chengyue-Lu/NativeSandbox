@@ -5434,7 +5434,7 @@ impl ApplicationHandler for App {
                         panel.practice_menu = !panel.practice_menu;
                         panel.planning_challenge = false;
                     }
-                    Some(Click::Area(area)) => panel.area = area,
+                    Some(Click::DrawerPage(page)) => panel.drawer_page = page,
                     Some(Click::SpiceFilter) => panel.spice_for_recipe = !panel.spice_for_recipe,
                     Some(Click::Search) => self.chef_search = true,
                     Some(Click::Portions(delta)) => {

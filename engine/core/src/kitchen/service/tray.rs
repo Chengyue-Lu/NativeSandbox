@@ -62,6 +62,17 @@ impl Inputs {
             self.0.push((at, next));
         }
     }
+    pub(crate) fn attach(&mut self, at: BlockPosition, owner: BlockPosition) {
+        if let Some((_, row)) = self.0.iter_mut().find(|(p, _)| *p == at) {
+            for input in row {
+                if let Ingredient::Part(p) = input
+                    && p.owner == at
+                {
+                    p.owner = owner;
+                }
+            }
+        }
+    }
     pub(crate) fn has_owner(&self, owner: BlockPosition) -> bool {
         self.0.iter().any(|(at, row)| {
             *at == owner
@@ -151,13 +162,12 @@ impl Inputs {
     pub(super) fn transfer(
         &mut self,
         owner: BlockPosition,
-        stock: &mut Stock,
         at: BlockPosition,
         source: Source,
         form: Inlet<'_>,
         inv: &mut Inventory,
         bins: &mut [crate::OutputBin],
-        staging: [Option<BlockPosition>; 2],
+        staging: &StorageLinks,
     ) -> Result<&'static str, &'static str> {
         let mut row = self.at(at).to_vec();
         let next = match source {
@@ -183,7 +193,9 @@ impl Inputs {
             Source::Drawer(_) | Source::Vessels(_) => {
                 let cell = match source {
                     Source::Drawer(i) => staged_cell(bins, staging, i),
-                    Source::Vessels(i) => stock.vessels.get_mut(i),
+                    Source::Vessels(i) => staging
+                        .dish_bin(bins)
+                        .and_then(|rack| rack.slots_mut().get_mut(i)),
                     _ => unreachable!(),
                 }
                 .ok_or("请选有效的材料格")?;
@@ -204,7 +216,7 @@ impl Inputs {
         slot: usize,
         inv: &mut Inventory,
         bins: &mut [crate::OutputBin],
-        staging: [Option<BlockPosition>; 2],
+        staging: &StorageLinks,
     ) -> Result<&'static str, &'static str> {
         let mut row = self.at(at).to_vec();
         let Some(item) = row.get_mut(slot) else {

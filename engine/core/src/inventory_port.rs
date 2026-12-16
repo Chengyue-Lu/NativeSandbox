@@ -75,8 +75,12 @@ pub struct OutputBin {
     grain_cabinet: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     kitchen_drawer: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) preparations: Vec<crate::kitchen::Preparation>,
+    /// One non-exportable portion per physical drawer slot. The ordinary
+    /// inventory contains None at the same index, never a surrogate item.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) preparations: BTreeMap<usize, crate::kitchen::Preparation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) kitchen_link: Option<(BlockPosition, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chef_storage: Option<crate::kitchen::Fixture>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -107,7 +111,8 @@ impl OutputBin {
             pickle: None,
             grain_cabinet: false,
             kitchen_drawer: false,
-            preparations: Vec::new(),
+            preparations: BTreeMap::new(),
+            kitchen_link: None,
             chef_storage: None,
             cellar_shelf: false,
             large_grain_jar: false,
@@ -282,7 +287,7 @@ impl OutputBin {
 
     pub(crate) fn rot_existing(&mut self, food: &crate::food_freshness::FoodBook) -> Vec<Stack> {
         let mut returned = Vec::new();
-        self.preparations.retain(|part| {
+        self.preparations.retain(|_, part| {
             let keep = part.contents().iter().all(|&s| food.fresh_enough(s));
             if !keep {
                 returned.extend(part.utensils());
@@ -290,13 +295,12 @@ impl OutputBin {
             keep
         });
         let station = self.station();
-        let slots = self.slots_mut();
-        crate::food_freshness::rot_slots(food, slots)
+        crate::food_freshness::rot_slots(food, self.slots_mut())
             .into_iter()
             .chain(returned)
             .filter_map(|stack| {
                 let remaining = if station.accepts_storage(stack.item) {
-                    crate::content::deposit_to(slots, stack)
+                    self.with_item_slots(|slots| crate::content::deposit_to(slots, stack))
                 } else {
                     stack.count
                 };
@@ -310,31 +314,54 @@ impl OutputBin {
     }
 
     pub fn slots(&self) -> &[Option<Stack>] {
-        &self.slots[..self
-            .station()
-            .storage_slots()
-            .saturating_sub(self.preparations.len())]
+        &self.slots[..self.station().storage_slots()]
     }
 
     pub(crate) fn slots_mut(&mut self) -> &mut [Option<Stack>] {
-        let count = self
-            .station()
-            .storage_slots()
-            .saturating_sub(self.preparations.len());
+        let count = self.station().storage_slots();
         &mut self.slots[..count]
     }
 
-    // Kitchen-only portions occupy a suffix. General storage and transport
-    // only see the remaining physical slots and can never export the work.
-    pub(crate) fn store_preparation(&mut self, part: crate::kitchen::Preparation) {
-        let slots = self.slots_mut();
-        let free = slots
+    pub(crate) fn reserved_slots(&self) -> u32 {
+        self.preparations
+            .keys()
+            .fold(0, |mask, &i| mask | (1u32 << i))
+    }
+
+    pub(crate) fn empty_slot(&self) -> Option<usize> {
+        self.slots()
             .iter()
-            .rposition(Option::is_none)
-            .expect("space checked by kitchen");
-        let last = slots.len() - 1;
-        slots.swap(free, last);
-        self.preparations.insert(0, part);
+            .enumerate()
+            .position(|(i, raw)| raw.is_none() && !self.preparations.contains_key(&i))
+    }
+
+    /// Bulk deposits (including hopper transfers) may fill holes but must
+    /// never move a portion or an existing stack to make room.
+    pub(crate) fn with_item_slots<T>(
+        &mut self,
+        apply: impl FnOnce(&mut [Option<Stack>]) -> T,
+    ) -> T {
+        if self.preparations.is_empty() {
+            return apply(self.slots_mut());
+        }
+        let reserved = self.reserved_slots();
+        let slots = self.slots_mut();
+        let mut available = slots
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| reserved & (1 << i) == 0)
+            .map(|(_, s)| *s)
+            .collect::<Vec<_>>();
+        let result = apply(&mut available);
+        for ((_, slot), value) in slots
+            .iter_mut()
+            .enumerate()
+            .filter(|(i, _)| reserved & (1 << i) == 0)
+            .zip(available)
+        {
+            *slot = value;
+        }
+        result
     }
 
     fn empty(slots: &[Option<Stack>; 27]) -> bool {
@@ -414,8 +441,11 @@ impl OutputBin {
             && self.preparations.len() <= self.station().storage_slots()
             && (self.preparations.is_empty()
                 || self.kitchen_drawer
-                || self.chef_storage == Some(crate::kitchen::Fixture::Cabinet))
-            && self.preparations.iter().all(|p| p.valid())
+                || self.chef_storage == Some(crate::kitchen::Fixture::Drawer))
+            && self
+                .preparations
+                .iter()
+                .all(|(&slot, p)| self.slots().get(slot) == Some(&None) && p.valid())
             && self.slots[self.slots().len()..].iter().all(Option::is_none)
             && self.slots().iter().flatten().all(|stack| {
                 stack.valid()
@@ -649,7 +679,8 @@ pub(crate) fn step_hoppers(
                 } else {
                     bin.is_some_and(|bin| {
                         bins[bin].station().accepts_storage(stack.item)
-                            && deposit_to(bins[bin].slots_mut(), stack.single()) == 0
+                            && bins[bin].with_item_slots(|slots| deposit_to(slots, stack.single()))
+                                == 0
                     })
                 };
                 if accepted {

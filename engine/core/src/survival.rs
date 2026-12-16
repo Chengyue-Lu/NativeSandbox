@@ -3597,8 +3597,19 @@ impl Survival {
             .as_ref()
             .map(|slots| slots.as_slice())
             .or_else(|| self.storage_slots(station));
-        self.crafting
-            .drag_preview(&self.inventory, container, station, action)
+        let reserved = station
+            .storage_position()
+            .and_then(|at| self.output_bin(at))
+            .map_or(0, OutputBin::reserved_slots);
+        CraftingInventory::with_container_rules(station, reserved, |rules| {
+            self.crafting.drag_preview_with_rules(
+                &self.inventory,
+                container,
+                station,
+                action,
+                rules,
+            )
+        })
     }
 
     pub fn crafting(&self) -> &CraftingInventory {
@@ -3898,7 +3909,7 @@ impl Survival {
                 .flat_map(|bin| {
                     bin.slots().iter().flatten().copied().chain(
                         bin.preparations
-                            .iter()
+                            .values()
                             .flat_map(|p| p.contents().iter().copied()),
                     )
                 })
@@ -4372,7 +4383,9 @@ impl Survival {
         world: &World<DenseSection>,
         at: BlockPosition,
     ) -> crate::kitchen::Connection {
-        self.chef.connection(world, at)
+        let mut connection = self.chef.connection(world, at);
+        connection.order_storage(&self.bins);
+        connection
     }
 
     pub fn kitchen_owner(
@@ -4380,7 +4393,14 @@ impl Survival {
         world: &World<DenseSection>,
         at: BlockPosition,
     ) -> Option<BlockPosition> {
-        crate::kitchen::Service::local_owner(world, at)
+        let owner = crate::kitchen::Service::local_owner(world, at)?;
+        Some(
+            if self.chef.room(at).is_some_and(|r| r.cursor().is_some()) {
+                at
+            } else {
+                owner
+            },
+        )
     }
     pub fn active_chef_room_for(&self, at: BlockPosition) -> Option<BlockPosition> {
         self.chef.active_room_for(at)
@@ -4427,20 +4447,31 @@ impl Survival {
         world: &World<DenseSection>,
         anchor: BlockPosition,
     ) -> Vec<Option<Stack>> {
-        self.chef
-            .connection(world, anchor)
+        self.chef_connection(world, anchor)
             .staging_positions(world)
             .into_iter()
-            .flatten()
             .filter_map(|at| self.output_bin(at))
-            .flat_map(|bin| {
-                bin.slots()
-                    .iter()
-                    .copied()
-                    .chain(std::iter::repeat_n(None, bin.preparations.len()))
-            })
+            .flat_map(|bin| bin.slots().iter().copied())
             .collect()
     }
+
+    pub fn drawer_portion(
+        &self,
+        at: BlockPosition,
+        slot: usize,
+    ) -> Option<crate::kitchen::PreparationView> {
+        let bin = self.output_bin(at)?;
+        let part = bin.preparations.get(&slot)?;
+        let mut v = part.view(bin.kitchen_link.map_or(at, |(owner, _)| owner), slot);
+        v.spoilage = part
+            .contents()
+            .iter()
+            .filter_map(|s| self.food_freshness(*s).map(|r| r.spoilage))
+            .max()
+            .unwrap_or(0);
+        Some(v)
+    }
+
     pub fn chef_preparations(
         &self,
         world: &World<DenseSection>,
@@ -4448,29 +4479,30 @@ impl Survival {
     ) -> Vec<crate::kitchen::PreparationView> {
         let mut parts = Vec::new();
         let mut offset = 0;
-        for at in self
-            .chef
-            .connection(world, anchor)
-            .staging_positions(world)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(bin) = self.output_bin(at) {
-                offset += bin.slots().len();
-                for part in &bin.preparations {
-                    let mut view = part.view(anchor, offset);
-                    view.spoilage = part
+        for pos in self.chef_connection(world, anchor).staging_positions(world) {
+            if let Some(bin) = self.output_bin(pos) {
+                for (&index, part) in &bin.preparations {
+                    let mut v = part.view(anchor, offset + index);
+                    v.spoilage = part
                         .contents()
                         .iter()
                         .filter_map(|s| self.food_freshness(*s).map(|r| r.spoilage))
                         .max()
                         .unwrap_or(0);
-                    parts.push(view);
-                    offset += 1;
+                    parts.push(v);
                 }
+                offset += bin.slots().len();
             }
         }
         parts
+    }
+
+    pub fn chef_vessel_rack(
+        &self,
+        world: &World<DenseSection>,
+        anchor: BlockPosition,
+    ) -> Option<&OutputBin> {
+        self.output_bin(self.chef_connection(world, anchor).vessel_position(world)?)
     }
 
     pub fn chef_spice_rack(
@@ -4478,16 +4510,16 @@ impl Survival {
         world: &World<DenseSection>,
         anchor: BlockPosition,
     ) -> Option<&OutputBin> {
-        self.output_bin(self.chef.connection(world, anchor).spice_position(world)?)
+        self.output_bin(self.chef_connection(world, anchor).spice_position(world)?)
     }
 
     pub fn chef_room(&self, at: BlockPosition) -> Option<&crate::kitchen::Room> {
         self.chef.room(at)
     }
 
-    pub(crate) fn restore_chef(&mut self) {
+    pub(crate) fn restore_chef(&mut self, world: &World<DenseSection>) {
         self.chef
-            .interrupt_saved_challenges(&mut self.inventory.food);
+            .interrupt_saved_challenges(world, &mut self.inventory.food, &mut self.bins);
     }
 
     pub fn output_bin(&self, target: BlockPosition) -> Option<&OutputBin> {
@@ -5182,7 +5214,7 @@ impl Survival {
                 bin.valid(tick)
                     && bin
                         .preparations
-                        .iter()
+                        .values()
                         .flat_map(|p| p.contents())
                         .all(|&s| self.inventory.food.valid(s))
                     && bin
@@ -5532,9 +5564,8 @@ impl Survival {
             {
                 return (Outcome::SurvivalMessage("请在空闲的工位练习"), None);
             }
-            let standalone = !has_counter
-                && access == at
-                && crate::kitchen::Service::local_owner(world, at) == Some(at);
+            let standalone =
+                !has_counter && access == at && self.kitchen_owner(world, at) == Some(at);
             if standalone
                 && matches!(
                     action,
@@ -5556,7 +5587,7 @@ impl Survival {
             if !writing && (!nearby || !(has_counter || standalone)) {
                 return (Outcome::SurvivalMessage("需要在可操作的厨台附近"), None);
             }
-            let mut connection = self.chef.connection(world, at);
+            let mut connection = self.chef_connection(world, at);
             for dev in &connection.devices {
                 if connection.owner() == Some(at) {
                     self.chef.follow_device(dev.at, at);
@@ -6146,63 +6177,68 @@ impl Survival {
                             || (bin.is_large_grain_jar()
                                 && self.stone_age_progress.first_grain_jar_storage.is_none()))
                         .then(|| bin.slots().to_vec());
-                        let result = self
-                            .crafting
-                            .apply_at(
-                                &mut self.inventory,
-                                Some(bin.slots_mut()),
-                                station,
-                                action,
-                                storage,
-                            )
-                            .map(|()| {
-                                if bin.spice_shelves() != old_spices {
-                                    changed.insert(at.split().0);
-                                }
-                                if bin.is_cellar_shelf()
-                                    && bin
-                                        .slots()
-                                        .iter()
-                                        .flatten()
-                                        .any(|item| item.food_batch().is_some())
-                                {
-                                    self.inventory.food.note_shelf();
-                                }
-                                if matches!(storage, FoodStorage::Cellar(_))
-                                    && bin
-                                        .slots()
-                                        .iter()
-                                        .flatten()
-                                        .any(|item| item.food_batch().is_some())
-                                {
-                                    self.stone_age_progress.first_cellar_food.get_or_insert(at);
-                                }
-                                if let Some(before) = before
-                                    && before.into_iter().zip(bin.slots()).any(|(old, new)| {
-                                        new.is_some_and(|item| {
-                                            (!bin.is_ceramic_jar()
-                                                || crate::grain_sack::accepts(item.item))
-                                                && old.is_none_or(|old| {
-                                                    !old.can_merge(item) || item.count > old.count
-                                                })
-                                        })
+                        let result = CraftingInventory::with_container_rules(
+                            station,
+                            bin.reserved_slots(),
+                            |rules| {
+                                self.crafting.apply_with_rules(
+                                    &mut self.inventory,
+                                    Some(bin.slots_mut()),
+                                    station,
+                                    action,
+                                    storage,
+                                    rules,
+                                )
+                            },
+                        )
+                        .map(|()| {
+                            if bin.spice_shelves() != old_spices {
+                                changed.insert(at.split().0);
+                            }
+                            if bin.is_cellar_shelf()
+                                && bin
+                                    .slots()
+                                    .iter()
+                                    .flatten()
+                                    .any(|item| item.food_batch().is_some())
+                            {
+                                self.inventory.food.note_shelf();
+                            }
+                            if matches!(storage, FoodStorage::Cellar(_))
+                                && bin
+                                    .slots()
+                                    .iter()
+                                    .flatten()
+                                    .any(|item| item.food_batch().is_some())
+                            {
+                                self.stone_age_progress.first_cellar_food.get_or_insert(at);
+                            }
+                            if let Some(before) = before
+                                && before.into_iter().zip(bin.slots()).any(|(old, new)| {
+                                    new.is_some_and(|item| {
+                                        (!bin.is_ceramic_jar()
+                                            || crate::grain_sack::accepts(item.item))
+                                            && old.is_none_or(|old| {
+                                                !old.can_merge(item) || item.count > old.count
+                                            })
                                     })
-                                {
-                                    if bin.is_ceramic_jar() {
-                                        self.stone_age_progress.record(StoneAgeTask::JarWater);
-                                        return "";
-                                    }
-                                    self.stone_age_progress
-                                        .first_grain_storage
-                                        .get_or_insert(at);
-                                    if bin.is_large_grain_jar() {
-                                        self.stone_age_progress
-                                            .first_grain_jar_storage
-                                            .get_or_insert(at);
-                                    }
+                                })
+                            {
+                                if bin.is_ceramic_jar() {
+                                    self.stone_age_progress.record(StoneAgeTask::JarWater);
+                                    return "";
                                 }
-                                ""
-                            });
+                                self.stone_age_progress
+                                    .first_grain_storage
+                                    .get_or_insert(at);
+                                if bin.is_large_grain_jar() {
+                                    self.stone_age_progress
+                                        .first_grain_jar_storage
+                                        .get_or_insert(at);
+                                }
+                            }
+                            ""
+                        });
                         if grain_store && result.is_ok() {
                             self.record_field_storage();
                         }
@@ -7079,7 +7115,7 @@ impl Survival {
                 || !self.bins[bin].preparations.is_empty()
                 || self.bins.iter().any(|b| {
                     b.preparations
-                        .iter()
+                        .values()
                         .any(|p| p.view(kitchen.anchor, 0).local)
                 })
             {
@@ -7560,7 +7596,7 @@ impl Survival {
                 produce.retain(|stack| stack.item != item.item);
                 produce.push(item);
             } else {
-                produce.extend(bin.preparations.iter().flat_map(|p| p.utensils()));
+                produce.extend(bin.preparations.values().flat_map(|p| p.utensils()));
                 produce.extend(bin.slots().iter().flatten().copied());
             }
         }
@@ -9095,15 +9131,42 @@ impl Survival {
     }
 
     fn record_chef_connection(&mut self, world: &World<DenseSection>, at: BlockPosition) {
-        if self.stone_age_progress.first_chef_connection.is_some() {
+        let mut attached = crate::kitchen::Connection::from_fixture(world, at);
+        let Some(owner) = attached.owner() else {
             return;
+        };
+        if !attached.devices.is_empty() {
+            self.stone_age_progress
+                .first_chef_connection
+                .get_or_insert(owner);
         }
-        let attached = crate::kitchen::Connection::from_fixture(world, at);
-        if let Some(owner) = attached.owner()
-            && !attached.devices.is_empty()
-        {
-            self.stone_age_progress.first_chef_connection = Some(owner);
+        // Allocate a stable row on first attachment. Rejoining the same
+        // kitchen keeps the row, even if another drawer was added meanwhile.
+        let mut sequence = self
+            .bins
+            .iter()
+            .filter_map(|b| b.kitchen_link)
+            .filter(|(k, _)| *k == owner)
+            .map(|(_, n)| n)
+            .max()
+            .unwrap_or(0);
+        for pos in attached.pantries.iter().chain(&attached.racks) {
+            if let Ok(i) = self.bins.binary_search_by_key(pos, |b| b.position) {
+                let bin = &mut self.bins[i];
+                if !bin.is_kitchen_drawer() && bin.kitchen_link.is_none_or(|(k, _)| k != owner) {
+                    sequence = sequence.saturating_add(1);
+                    bin.kitchen_link = Some((owner, sequence));
+                }
+            }
         }
+        attached.order_storage(&self.bins);
+        self.chef.attach_tools(
+            &attached,
+            world,
+            &mut self.bins,
+            &mut self.chef_prep.inputs,
+            &mut self.inventory.food,
+        );
     }
 
     fn place(
