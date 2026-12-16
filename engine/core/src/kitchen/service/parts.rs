@@ -16,6 +16,7 @@ pub(crate) struct Preparation {
 pub struct PreparationView {
     pub slot: usize,
     pub item: Item,
+    pub origin: Option<Item>,
     pub state: PreparationState,
     pub local: bool,
     pub spoilage: u8,
@@ -49,6 +50,7 @@ impl Preparation {
         PreparationView {
             slot,
             item: self.inputs[0].item,
+            origin: crate::kitchen::menu::origin_of(self.inputs[0]),
             state: self.state,
             local: owner == self.owner,
             spoilage: 0,
@@ -61,10 +63,9 @@ impl Preparation {
         food: &FoodBook,
     ) -> bool {
         self.owner == owner
-            && self
-                .inputs
-                .first()
-                .is_some_and(|s| input.accepts(self.state, s.item))
+            && self.inputs.first().is_some_and(|s| {
+                input.accepts_part(self.state, s.item, crate::kitchen::menu::origin_of(*s))
+            })
             && self.inputs.iter().all(|&s| food.fresh_enough(s))
     }
     pub(crate) fn utensils(&self) -> impl Iterator<Item = Stack> {

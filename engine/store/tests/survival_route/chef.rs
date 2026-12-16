@@ -6,6 +6,8 @@ mod gallery;
 mod inputs;
 #[path = "chef_storage.rs"]
 mod physical_storage;
+#[path = "chef_samples.rs"]
+mod samples;
 pub(crate) use inputs::start_prep;
 use inputs::*;
 #[path = "chef_work.rs"]
@@ -594,7 +596,26 @@ fn supply_order(game: &mut Game, at: BlockPosition, recipe: Recipe) {
                 | Item::BurgerSauce
                 | Item::Bread
         );
-        if produced && definition.perfect_ms.is_some() {
+        let sample = matches!(
+            recipe,
+            Recipe::EightTreasureCongee
+                | Recipe::PanFriedBuns
+                | Recipe::SweetSourRibs
+                | Recipe::LanzhouBeefNoodles
+                | Recipe::CenturyEggTofu
+        );
+        if sample
+            && matches!(
+                item,
+                Item::RoastedMeat
+                    | Item::DriedFruit
+                    | Item::HalfRisenDough
+                    | Item::BeefStock
+                    | Item::Tofu
+                    | Item::PorkRibs
+            )
+            || !sample && produced && definition.perfect_ms.is_some()
+        {
             assert!(count(game, item) >= amount, "missing prepared {item:?}");
         } else {
             give(game, item, amount);
@@ -604,7 +625,14 @@ fn supply_order(game: &mut Game, at: BlockPosition, recipe: Recipe) {
             continue;
         }
         for _ in 0..amount {
-            let bag_slot = slot(game, item);
+            let bag_slot = game
+                .survival()
+                .unwrap()
+                .inventory()
+                .slots()
+                .iter()
+                .position(|s| s.is_some_and(|s| s.item == item && ingredient.accepts(s)))
+                .unwrap();
             operation(game, at, Cook::Put { bag_slot, area }, "");
         }
     }
@@ -650,6 +678,16 @@ pub(super) fn cook_order(
     mode: Mode,
     start_after: [u64; 4],
 ) {
+    play_challenge(game, at, recipe, mode, start_after, false);
+}
+fn play_challenge(
+    game: &mut Game,
+    at: BlockPosition,
+    recipe: Recipe,
+    mode: Mode,
+    start_after: [u64; 4],
+    combine_vinegar: bool,
+) {
     if recipe == Recipe::Burger
         && mode == Mode::Challenge
         && let Some(path) = std::env::var_os("CHEF_BATCH5_BURGER_PLAN_WORLD")
@@ -663,7 +701,7 @@ pub(super) fn cook_order(
     begin(game, at, recipe, mode);
     let now = game.survival().unwrap().chef_room(at).unwrap();
     let lanes: Vec<_> = now.stations().map(|(i, pos, _)| (i, pos)).collect();
-    let mut ordinal = [0u8; 4];
+    let mut ordinal = vec![0u8; lanes.len()];
     for _ in 0..80 {
         let Some(room) = game.survival().unwrap().chef_room(at) else {
             panic!("cook room disappeared");
@@ -678,7 +716,7 @@ pub(super) fn cook_order(
                 if prompt.needs_other_lane {
                     return None;
                 }
-                let start = start_after[i];
+                let start = start_after.get(i).copied().unwrap_or(0);
                 let earliest = (opened_at + start).max(game.tick());
                 let due = room
                     .board(pos)
@@ -749,10 +787,11 @@ pub(super) fn cook_order(
             );
         }
         let gesture = match prompt.beat {
+            Beat::Mix if combine_vinegar => Gesture::MixAllVinegar,
             Beat::Cut => Gesture::Key,
             Beat::Press => Gesture::Press { held_ms: 1250 },
             Beat::Arrange => {
-                let zone = ordinal[i] % 3;
+                let zone = (ordinal[i] + u8::from(recipe == Recipe::CenturyEggTofu)) % 3;
                 ordinal[i] += 1;
                 Gesture::Drop {
                     point: [[200, 500, 800][usize::from(zone)], 500],

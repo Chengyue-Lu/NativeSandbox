@@ -2391,6 +2391,11 @@ items! {
     KitchenAgingRack => ("sandbox:kitchen_aging_rack", Workstation),
     KitchenTofuPress => ("sandbox:kitchen_tofu_press", Workstation),
     KitchenDiningTable => ("sandbox:kitchen_dining_table", Workstation),
+    EightTreasureCongee => ("sandbox:eight_treasure_congee", Food),
+    SweetSourRibs => ("sandbox:sweet_sour_ribs", Food),
+    PanFriedBuns => ("sandbox:pan_fried_buns", Food),
+    CenturyEggTofu => ("sandbox:century_egg_tofu", Food),
+    LanzhouBeefNoodles => ("sandbox:lanzhou_beef_noodles", Food),
 }
 
 impl Item {
@@ -2521,6 +2526,11 @@ impl Item {
             Self::HainanChickenRice => "Hainanese chicken rice",
             Self::SushiPlatter => "Sushi platter",
             Self::Burger => "Burger",
+            Self::EightTreasureCongee => "Eight treasure congee",
+            Self::SweetSourRibs => "Sweet sour ribs",
+            Self::PanFriedBuns => "Pan fried buns",
+            Self::CenturyEggTofu => "Century egg tofu",
+            Self::LanzhouBeefNoodles => "Lanzhou beef noodles",
             Self::WetDinnerPlate => "Wet dinner plate",
             Self::DryDinnerPlate => "Dry dinner plate",
             Self::WetBakingTray => "Wet baking tray",
@@ -3564,6 +3574,8 @@ pub struct ItemAttributes {
     meal_nutrients: Option<[u8; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     food_sources: Option<[Option<Item>; 2]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    proofed_in_range: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seasoning_units: Option<u8>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -3779,6 +3791,7 @@ impl Stack {
                 food_batch: None,
                 meal_nutrients: None,
                 food_sources: None,
+                proofed_in_range: false,
                 seasoning_units: None,
                 seasoning_bottle: false,
                 kitchen_quality: None,
@@ -3852,6 +3865,15 @@ impl Stack {
                         | Item::AgedRiceVinegar
                         | Item::SoySauce
                 ))
+    }
+
+    pub fn proofed_in_range(self) -> bool {
+        self.attributes.proofed_in_range
+    }
+    pub(crate) fn mark_proofed(mut self) -> Self {
+        debug_assert_eq!(self.item, Item::HalfRisenDough);
+        self.attributes.proofed_in_range = true;
+        self
     }
 
     pub fn food_sources(self) -> Option<[Option<Item>; 2]> {
@@ -4046,6 +4068,7 @@ impl Stack {
 
     pub fn can_merge(self, other: Self) -> bool {
         self.item == other.item
+            && self.attributes.proofed_in_range == other.attributes.proofed_in_range
             && self.attributes.food_sources == other.attributes.food_sources
             && self.attributes.kitchen_quality == other.attributes.kitchen_quality
             && self.attributes.plate_layout == other.attributes.plate_layout
@@ -4102,6 +4125,7 @@ impl Stack {
                 .attributes
                 .kitchen_quality
                 .is_none_or(|_| crate::kitchen::Recipe::for_product(self.item).is_some())
+            && (!self.attributes.proofed_in_range || self.item == Item::HalfRisenDough)
             && self.attributes.food_sources.is_none_or(|sources| {
                 crate::nutrition::records_sources(self.item)
                     && sources[0].map(Item::id) <= sources[1].map(Item::id)

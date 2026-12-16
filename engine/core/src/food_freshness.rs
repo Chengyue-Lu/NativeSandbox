@@ -55,7 +55,12 @@ pub(crate) fn limit(item: Item) -> Option<u64> {
         | Item::MushroomSoup
         | Item::HainanChickenRice
         | Item::SushiPlatter
-        | Item::Burger => 3,
+        | Item::Burger
+        | Item::EightTreasureCongee
+        | Item::SweetSourRibs
+        | Item::PanFriedBuns
+        | Item::CenturyEggTofu
+        | Item::LanzhouBeefNoodles => 3,
         Item::ChickenLeg
         | Item::MincedBeef
         | Item::MincedPork

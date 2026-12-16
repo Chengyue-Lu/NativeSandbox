@@ -121,7 +121,13 @@ pub(super) fn placements(
                     .position(|v| {
                         v.is_some_and(|v| {
                             n.options.contains(&v.item)
-                                && (!challenge || v.item != Item::AgedRiceVinegar)
+                                && (!challenge
+                                    || v.item != Item::AgedRiceVinegar
+                                    || !rack
+                                        .slots()
+                                        .iter()
+                                        .flatten()
+                                        .any(|s| s.item == Item::LightRiceVinegar))
                         })
                     })
                     .unwrap_or_else(|| panic!("unavailable seasoning {n:?}"));

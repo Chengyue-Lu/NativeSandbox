@@ -344,7 +344,17 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         parts.push(Part::one(Role::Product, definition.product, 1));
         let mut entry =
             Entry::from_rule(Method::Processing, "在厨房出餐", "kitchen/menu.rs", parts);
-        entry.note = if recipe == Recipe::HainanChickenRice {
+        entry.note = if recipe == Recipe::EightTreasureCongee {
+            "苹果干、草莓干各一份，一起下锅。"
+        } else if recipe == Recipe::LanzhouBeefNoodles {
+            "先做过手工面。熬牛高汤可得熟牛肉，挑战需两座装锅厨房灶。"
+        } else if recipe == Recipe::CenturyEggTofu {
+            "先做过豆腐。清香、醇厚米醋均可调汁。"
+        } else if recipe == Recipe::SweetSourRibs {
+            "肋排切段煨熟，用平煎盘翻煎收汁。"
+        } else if recipe == Recipe::PanFriedBuns {
+            "用半发面皮包汤冻肉馅，平煎盘煎底、加水盖焖。"
+        } else if recipe == Recipe::HainanChickenRice {
             "浸鸡和焖饭可共用一座灶。完美挑战需两座灶。"
         } else if recipe == Recipe::MeatWrap {
             "也可以将浸熟的鸡腿直接拆丝，配切片蔬菜卷饼。"

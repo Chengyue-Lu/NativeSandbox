@@ -33,6 +33,7 @@ pub(super) fn key(item: &Ingredient) -> Key {
         Ingredient::Part(p) => Key {
             units: 1,
             item: p.inputs[0].item,
+            origin: crate::kitchen::menu::origin_of(p.inputs[0]),
             state: Some(p.state),
         },
     }
@@ -181,6 +182,7 @@ impl Inputs {
                     Key {
                         units: 1,
                         item: part.inputs[0].item,
+                        origin: crate::kitchen::menu::origin_of(part.inputs[0]),
                         state: Some(part.state),
                     },
                 ) {

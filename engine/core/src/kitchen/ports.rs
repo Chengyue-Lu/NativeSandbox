@@ -104,6 +104,13 @@ impl Port {
         match self.filter {
             Accept::Specific(MincedBeef) => "肉末",
             Accept::Specific(DirectDough) => "面团",
+            Accept::Food(Input::BeefSlices) => "牛肉片",
+            Accept::Food(Input::Cut([PorkRibs], Dice)) => "肋排段",
+            Accept::Food(Input::Cut([Tofu], Slice)) => "豆腐片",
+            Accept::Food(Input::Cut([CenturyEgg], Slice)) => "皮蛋瓣",
+            Accept::Food(Input::Stock(n)) if n.origin_label().is_some() => {
+                n.origin_label().unwrap()
+            }
             Accept::Food(Input::WrapMeat) => "熟肉",
             Accept::Food(Input::Ready(state)) => state.label(),
             Accept::Food(Input::Cut([Pork], Dice)) => "肉丁",
@@ -138,8 +145,10 @@ impl Port {
         match (self.filter, key.state) {
             (Accept::Fuel, None) => key.item.is_raw_log() || key.item == Item::Charcoal,
             (Accept::Specific(item), None) => item == key.item,
-            (Accept::Food(Input::Stock(n)), None) => n.options.contains(&key.item),
-            (Accept::Food(input), Some(state)) => input.accepts(state, key.item),
+            (Accept::Food(Input::Stock(n)), None) => {
+                n.options.contains(&key.item) && (n.origin.is_none() || n.origin == key.origin)
+            }
+            (Accept::Food(input), Some(state)) => input.accepts_part(state, key.item, key.origin),
             _ => false,
         }
     }
@@ -149,6 +158,7 @@ impl Port {
 pub(crate) struct Key {
     pub item: Item,
     pub units: u16,
+    pub origin: Option<Item>,
     pub state: Option<State>,
 }
 impl Key {
@@ -159,6 +169,7 @@ impl Key {
     pub fn stack(stack: crate::content::Stack) -> Self {
         Self {
             item: stack.item,
+            origin: super::menu::origin_of(stack),
             units: stack.seasoning_units().unwrap_or(1).into(),
             state: None,
         }
@@ -166,6 +177,9 @@ impl Key {
     pub fn view(v: &SlotView) -> Self {
         Self {
             state: v.portion.map(|s| s.state),
+            origin: v
+                .portion
+                .map_or_else(|| super::menu::origin_of(v.stack), |p| p.origin),
             ..Self::stack(v.stack)
         }
     }
@@ -466,19 +480,57 @@ mod tests {
             Accept::Specific(item) => (item, None),
             Accept::Food(Input::Stock(n)) => (n.options[0], None),
             Accept::Food(Input::Cut(items, cut)) => (items[0], Some(State::Cut(cut))),
-            Accept::Food(Input::WrapMeat) => (Item::RoastedMeat, Some(State::Cut(CutStyle::Slice))),
+            Accept::Food(Input::BeefSlices | Input::WrapMeat) => {
+                (Item::RoastedMeat, Some(State::Cut(CutStyle::Slice)))
+            }
             Accept::Food(Input::Ready(state)) => (Item::DirectDough, Some(state)),
         };
         SlotView {
-            stack: Stack::new(item, 1),
+            stack: Stack::new(item, 1).with_food_sources([
+                match p.filter {
+                    Accept::Food(Input::BeefSlices) => Some(Item::Beef),
+                    Accept::Food(Input::Stock(n)) => n.origin,
+                    _ => None,
+                },
+                None,
+            ]),
             portion: state.map(|state| PreparationView {
                 slot: 0,
                 item,
                 state,
                 local: true,
+                origin: matches!(p.filter, Accept::Food(Input::BeefSlices)).then_some(Item::Beef),
                 spoilage: 0,
             }),
         }
+    }
+    #[test]
+    fn the_same_dried_fruit_twice_and_sliced_pork_do_not_match() {
+        let dry = |i| SlotView {
+            stack: Stack::new(Item::DriedFruit, 1).with_food_sources([Some(i), None]),
+            portion: None,
+        };
+        let apple = dry(Item::Apple);
+        let form = Inlet::Challenge(Recipe::EightTreasureCongee);
+        let ports = form.ports(&[apple]);
+        assert!(!ports.iter().any(|p| form.accepts(&[apple], p, &apple)));
+        assert!(
+            ports
+                .iter()
+                .any(|p| form.accepts(&[apple], p, &dry(Item::Strawberry)))
+        );
+        let mut portion = sample(&Port::new(None, Accept::Food(Input::BeefSlices), 1));
+        portion.stack = Stack::new(Item::RoastedMeat, 1);
+        let at = Inlet::Idle(None);
+        let slots = day(Process::BeefNoodles, None, true)
+            .iter()
+            .filter(|v| !matches!(v.filter, Accept::Food(Input::BeefSlices)))
+            .map(sample)
+            .collect::<Vec<_>>();
+        let ports = at.ports(&slots);
+        assert!(ports.iter().any(|p| at.accepts(&slots, p, &portion)));
+        portion.portion.as_mut().unwrap().origin = Some(Item::Pork);
+        assert!(!ports.iter().any(|p| at.accepts(&slots, p, &portion)));
     }
     #[test]
     fn every_daily_load_is_reachable_by_drag_and_rejects_the_wrong_target() {

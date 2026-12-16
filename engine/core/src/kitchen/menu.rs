@@ -172,6 +172,16 @@ pub enum PreparationState {
     ToastedBread,
     Dumplings,
     DippingSauce,
+    HalfRisenSheet,
+    AspicFilling,
+    SealedBun,
+    SimmeredRibs,
+    SweetSourSauce,
+    ScallionDressing,
+    GlazedRibs,
+    PulledNoodles,
+    BoiledNoodles,
+    HotBeefStock,
 }
 impl PreparationState {
     pub fn label(self) -> &'static str {
@@ -193,6 +203,16 @@ impl PreparationState {
             Self::ToastedBread => "烤面包片",
             Self::Dumplings => "包好的肉菜生坯",
             Self::DippingSauce => "蘸汁",
+            Self::HalfRisenSheet => "半发面皮",
+            Self::AspicFilling => "汤冻肉馅",
+            Self::SealedBun => "收褶生坯",
+            Self::SimmeredRibs => "煨熟肋排",
+            Self::SweetSourSauce => "糖醋汁",
+            Self::ScallionDressing => "葱油醋汁",
+            Self::GlazedRibs => "挂汁肋排",
+            Self::PulledNoodles => "拉面生条",
+            Self::BoiledNoodles => "捞出面条",
+            Self::HotBeefStock => "热牛汤",
         }
     }
 }
@@ -273,10 +293,40 @@ pub struct Need {
     pub count: u16,
     pub optional: bool,
     pub measure: Measure,
+    pub origin: Option<Item>,
 }
 
+impl Need {
+    pub fn accepts(self, stack: crate::content::Stack) -> bool {
+        self.options.contains(&stack.item)
+            && self
+                .origin
+                .is_none_or(|origin| origin_of(stack) == Some(origin))
+    }
+    pub fn origin_label(self) -> Option<&'static str> {
+        match self.origin {
+            Some(Item::Beef) => Some("熟牛肉"),
+            Some(Item::Apple) => Some("苹果干"),
+            Some(Item::Strawberry) => Some("草莓干"),
+            _ => None,
+        }
+    }
+}
+pub(super) fn origin_of(stack: crate::content::Stack) -> Option<Item> {
+    match stack.food_sources()?[1]? {
+        Item::RawBeefSteak => Some(Item::Beef),
+        source => Some(source),
+    }
+}
+pub(super) const fn sourced(options: &'static [Item], origin: Item) -> Need {
+    Need {
+        origin: Some(origin),
+        ..need(options, 1)
+    }
+}
 const fn need(options: &'static [Item], count: u16) -> Need {
     Need {
+        origin: None,
         options,
         count,
         optional: false,
@@ -284,8 +334,9 @@ const fn need(options: &'static [Item], count: u16) -> Need {
     }
 }
 
-const fn spice(options: &'static [Item], count: u16, optional: bool) -> Need {
+pub(super) const fn spice(options: &'static [Item], count: u16, optional: bool) -> Need {
     Need {
+        origin: None,
         options,
         count,
         optional,
@@ -311,6 +362,11 @@ pub enum Recipe {
     HainanChickenRice,
     SushiPlatter,
     Burger,
+    EightTreasureCongee,
+    SweetSourRibs,
+    PanFriedBuns,
+    CenturyEggTofu,
+    LanzhouBeefNoodles,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -319,6 +375,8 @@ pub enum Finish {
     ChickenAndRice,
     ThreePlateZones,
     ToastAndPatty,
+    TofuPlating,
+    StockAndNoodles,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -355,8 +413,20 @@ impl Recipe {
         Self::HainanChickenRice,
         Self::SushiPlatter,
         Self::Burger,
+        Self::EightTreasureCongee,
+        Self::SweetSourRibs,
+        Self::PanFriedBuns,
+        Self::CenturyEggTofu,
+        Self::LanzhouBeefNoodles,
     ];
 
+    pub const fn product_line(self) -> Option<Item> {
+        match self {
+            Self::CenturyEggTofu => Some(Item::Tofu),
+            Self::LanzhouBeefNoodles => Some(Item::HandmadeNoodles),
+            _ => None,
+        }
+    }
     pub fn for_product(product: Item) -> Option<Self> {
         Self::ALL
             .iter()
@@ -671,6 +741,236 @@ impl Recipe {
                     }
                 }
             }
+            Self::EightTreasureCongee => {
+                const {
+                    Definition {
+                        product: EightTreasureCongee,
+                        vessel: Some(Bowl),
+                        needs: needs![
+                            need(&[Rice], 1),
+                            need(&[Wheat], 1),
+                            need(&[Soybean], 1),
+                            need(&[Bean], 1),
+                            need(&[Peanut], 1),
+                            sourced(&[DriedFruit], Apple),
+                            sourced(&[DriedFruit], Strawberry),
+                            spice(&[RawSugar], 1, false),
+                            need(&[BoiledWaterCup], 4)
+                        ],
+                        techniques: &[Technique::Heat],
+                        perfect_ms: Some(40_000),
+                        lanes: lanes![lane(
+                            "谷豆小火煮，果干、糖先后下锅",
+                            Stew,
+                            steps![
+                                load(
+                                    heat(HeatLow, None),
+                                    needs![
+                                        need(&[Rice], 1),
+                                        need(&[Wheat], 1),
+                                        need(&[Soybean], 1),
+                                        need(&[Bean], 1),
+                                        need(&[Peanut], 1),
+                                        need(&[BoiledWaterCup], 4)
+                                    ]
+                                ),
+                                load(
+                                    timed(Add, 22_000),
+                                    needs![
+                                        sourced(&[DriedFruit], Apple),
+                                        sourced(&[DriedFruit], Strawberry)
+                                    ]
+                                ),
+                                load(timed(Mix, 28_000), needs![need(&[RawSugar], 1)]),
+                                timed(Serve, 30_000)
+                            ],
+                            0
+                        )],
+                        finish: Finish::Standard,
+                    }
+                }
+            }
+            Self::SweetSourRibs => {
+                const {
+                    Definition {
+                        product: SweetSourRibs,
+                        vessel: Some(DinnerPlate),
+                        needs: needs![
+                            need(&[PorkRibs], 1),
+                            need(&[BoiledWaterCup], 2),
+                            spice(SALT, 1, false),
+                            spice(&[Ginger], 1, true),
+                            spice(&[RawSugar], 2, false),
+                            spice(VINEGAR, 2, false),
+                            spice(&[SoySauce], 1, false),
+                            spice(OIL, 1, false)
+                        ],
+                        techniques: &[Technique::Heat],
+                        perfect_ms: Some(58_000),
+                        lanes: lanes![
+                            lane(
+                                "肋排分段",
+                                Board,
+                                steps![cut(&[PorkRibs], CutStyle::Dice)],
+                                0
+                            ),
+                            lane(
+                                "加盐、姜煨肋排",
+                                Stew,
+                                steps![
+                                    load(
+                                        heat(HeatMedium, None),
+                                        needs![need(&[PorkRibs], 1), need(&[BoiledWaterCup], 2)]
+                                    ),
+                                    timed(Take, 16_000)
+                                ],
+                                1
+                            ),
+                            lane("调糖醋汁", Table, steps![act(Mix)], 0),
+                            lane(
+                                "翻煎、合汁转小火",
+                                Pan,
+                                steps![
+                                    load(heat(HeatHigh, None), needs![need(OIL, 1)]),
+                                    timed(Turn, 5_000),
+                                    heat(HeatLow, Some(10_000)),
+                                    timed(Take, 8_000)
+                                ],
+                                6
+                            ),
+                            lane("拌入余醋、装盘", Table, steps![act(Add), act(Serve)], 8),
+                        ],
+                        finish: Finish::Standard,
+                    }
+                }
+            }
+            Self::PanFriedBuns => {
+                const {
+                    Definition {
+                        product: PanFriedBuns,
+                        vessel: Some(DinnerPlate),
+                        needs: needs![
+                            need(&[HalfRisenDough], 1),
+                            need(&[Pork], 1),
+                            need(&[StockJelly], 1),
+                            spice(&[SpringOnion], 1, true),
+                            spice(OIL, 1, false),
+                            need(&[BoiledWaterCup], 1),
+                            spice(SALT, 1, false)
+                        ],
+                        techniques: &[Technique::Assembly, Technique::Heat],
+                        perfect_ms: Some(55_000),
+                        lanes: lanes![
+                            lane("擀半发面皮", Rolling, steps![act(Press)], 0),
+                            lane("猪肉剁馅", Board, steps![cut(&[Pork], CutStyle::Dice)], 0),
+                            lane("拌汤冻肉馅、收褶", Table, steps![act(Mix), act(Press)], 3),
+                            lane(
+                                "油煎、加水盖焖、开盖收底",
+                                Pan,
+                                steps![
+                                    load(
+                                        heat(HeatHigh, None),
+                                        needs![
+                                            need(&[HalfRisenDough], 1),
+                                            need(&[Pork], 1),
+                                            need(&[StockJelly], 1)
+                                        ]
+                                    ),
+                                    load(timed(Add, 6_000), needs![need(&[BoiledWaterCup], 1)]),
+                                    heat(HeatMedium, Some(18_000)),
+                                    timed(Serve, 5_000)
+                                ],
+                                4
+                            )
+                        ],
+                        finish: Finish::Standard,
+                    }
+                }
+            }
+            Self::CenturyEggTofu => {
+                const {
+                    Definition {
+                        product: CenturyEggTofu,
+                        vessel: Some(DinnerPlate),
+                        needs: needs![
+                            need(&[Tofu], 1),
+                            need(&[CenturyEgg], 1),
+                            spice(&[SpringOnion], 1, true),
+                            spice(VINEGAR, 1, false),
+                            spice(&[SoySauce], 1, false),
+                            spice(&[ScallionOil], 1, false)
+                        ],
+                        techniques: &[Technique::Cutting],
+                        perfect_ms: Some(32_000),
+                        lanes: lanes![
+                            lane(
+                                "豆腐切片、皮蛋切瓣",
+                                Board,
+                                steps![cut(&[Tofu], Slice), cut(&[CenturyEgg], Slice)],
+                                0
+                            ),
+                            lane(
+                                "合汁，豆腐居中、蛋瓣在外，浇汁",
+                                Table,
+                                steps![act(Mix), act(Arrange), act(Arrange), act(Add), act(Serve)],
+                                1
+                            )
+                        ],
+                        finish: Finish::TofuPlating,
+                    }
+                }
+            }
+            Self::LanzhouBeefNoodles => {
+                const {
+                    Definition {
+                        product: LanzhouBeefNoodles,
+                        vessel: Some(Bowl),
+                        needs: needs![
+                            need(&[DirectDough], 1),
+                            sourced(&[RoastedMeat], Beef),
+                            need(&[BeefStock], 2),
+                            need(&[BoiledWaterCup], 2),
+                            spice(&[SpringOnion], 1, true),
+                            spice(SALT, 1, false),
+                            spice(&[ChiliOil], 1, false)
+                        ],
+                        techniques: &[Technique::Assembly],
+                        perfect_ms: Some(49_000),
+                        lanes: lanes![
+                            lane("拉面", Rolling, steps![act(Press)], 0),
+                            lane("熟牛肉切片", Board, steps![cut(&[RoastedMeat], Slice)], 0),
+                            lane(
+                                "甲锅复热牛汤",
+                                Stew,
+                                steps![
+                                    load(heat(HeatMedium, None), needs![need(&[BeefStock], 2)]),
+                                    timed(Take, 18_000)
+                                ],
+                                0
+                            ),
+                            lane(
+                                "乙锅煮面、捞出",
+                                Stew,
+                                steps![
+                                    load(
+                                        heat(HeatHigh, None),
+                                        needs![need(&[DirectDough], 1), need(&[BoiledWaterCup], 2)]
+                                    ),
+                                    timed(Take, 10_000)
+                                ],
+                                1
+                            ),
+                            lane(
+                                "合汤摆肉、淋辣椒油",
+                                Table,
+                                steps![act(Arrange), act(Serve)],
+                                15
+                            )
+                        ],
+                        finish: Finish::StockAndNoodles,
+                    }
+                }
+            }
             Self::Burger => {
                 const {
                     Definition {
@@ -782,6 +1082,9 @@ pub fn can_cut_raw(item: Item) -> bool {
         Item::Apple
             | Item::Strawberry
             | Item::Watermelon
+            | Item::PorkRibs
+            | Item::Tofu
+            | Item::CenturyEgg
             | Item::Pork
             | Item::Beef
             | Item::Potato

@@ -70,6 +70,9 @@ pub(super) fn group<'a>(game: &'a Game, panel: Panel) -> Option<(Inlet<'a>, Vec<
     Some((form, player.chef_inputs(at)))
 }
 
+fn challenge_pitch(n: usize) -> f32 {
+    (310. / n.max(1) as f32).min(42.)
+}
 fn position(l: &Layout, form: Inlet<'_>, slots: &[SlotView]) -> Vec<Cell> {
     let ports = form.ports(slots);
     let n = ports.len();
@@ -78,10 +81,9 @@ fn position(l: &Layout, form: Inlet<'_>, slots: &[SlotView]) -> Vec<Cell> {
             .into_iter()
             .enumerate()
             .map(|(i, p)| {
-                cell(
-                    l.rect(472. - n as f32 * 21. + i as f32 * 42., 382., 39., 33.),
-                    p,
-                )
+                let pitch = challenge_pitch(n);
+                let x = 472. + (i as f32 - n as f32 * 0.5) * pitch;
+                cell(l.rect(x, 382., pitch - 2., 33.), p)
             })
             .collect(),
         Inlet::Running(_) => {
@@ -124,6 +126,19 @@ fn position(l: &Layout, form: Inlet<'_>, slots: &[SlotView]) -> Vec<Cell> {
                         }
                     }
                     _ => {
+                        if main > 4 {
+                            let i = col;
+                            col += 1;
+                            return cell(
+                                l.rect(
+                                    361. + (i % 3) as f32 * 35.,
+                                    201. + (i / 3) as f32 * 35.,
+                                    32.,
+                                    32.,
+                                ),
+                                p,
+                            );
+                        }
                         let x = 413. - main as f32 * 19. + col as f32 * 38.;
                         col += 1;
                         let y = if matches!(form, Inlet::Idle(Some(Fixture::Oven))) {
@@ -358,8 +373,8 @@ pub(super) fn draw(l: &Layout, c: &mut Canvas, game: &Game, panel: Panel, hovere
     };
     let cells = position(l, form, &slots);
     if matches!(form, Inlet::Challenge(_)) && !cells.is_empty() {
-        let w = cells.len() as f32 * 42. - 3.;
-        case::challenge_shelf(l, c, 472. - cells.len() as f32 * 21., w);
+        let w = cells.len() as f32 * challenge_pitch(cells.len());
+        case::challenge_shelf(l, c, 472. - w * 0.5, w - 2.);
     }
     draw_cells(l, c, &slots, &cells, hovered);
 }

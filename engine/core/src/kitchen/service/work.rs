@@ -317,14 +317,8 @@ impl Room {
             if !can_use(pantry.connection, owner, at, rule.site) {
                 return Err("当前工位或附件不匹配");
             }
-            if let Output::Dish(recipe) = rule.result
-                && recipe
-                    .definition()
-                    .techniques
-                    .iter()
-                    .any(|&t| !progress.mastered(t))
-            {
-                return Err("请先完成菜谱所需技法练习");
+            if let Output::Dish(recipe) = rule.result {
+                progress.check_recipe(recipe)?;
             }
             let load=rule.load_for(|state|trays.at(at).iter().any(|slot|matches!(slot,tray::Ingredient::Part(p) if p.accepted_by(owner,crate::kitchen::Input::Ready(state),&inv.food))));
             // The bowl travels with a whisked egg. Only a raw egg needs a new one.
@@ -392,14 +386,8 @@ impl Room {
                     return Err("食材已变质，请清理当前工位");
                 }
                 let next = process.rule();
-                if let Output::Dish(recipe) = next.result
-                    && recipe
-                        .definition()
-                        .techniques
-                        .iter()
-                        .any(|&t| !progress.mastered(t))
-                {
-                    return Err("请先完成菜谱所需技法练习");
+                if let Output::Dish(recipe) = next.result {
+                    progress.check_recipe(recipe)?;
                 }
                 let Output::Intermediate(state) = rule.result else {
                     unreachable!()

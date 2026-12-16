@@ -24,6 +24,7 @@ pub(super) struct Transfer {
     pub distinct_fruit: bool,
     pub first_fruit: Option<Item>,
     pub reuse_plate: bool,
+    pub light_only: bool,
 }
 fn pull_from(
     storage: &mut [crate::OutputBin],
@@ -62,6 +63,7 @@ impl Pantry<'_> {
             distinct_fruit,
             first_fruit: other_fruit,
             reuse_plate,
+            light_only,
         } = transfer;
         // A missing manual source is reserved for a personally unlocked
         // replica order. Never fall back to shared stocks for a missing slot.
@@ -144,7 +146,7 @@ impl Pantry<'_> {
                 Measure::Piece => {
                     for _ in 0..need.count {
                         let matches = |stack: Stack| {
-                            need.options.contains(&stack.item)
+                            need.accepts(stack)
                                 && (!distinct_fruit || first_fruit != Some(stack.item))
                                 && food.fresh_enough(stack)
                         };
@@ -167,6 +169,9 @@ impl Pantry<'_> {
                             });
                         };
                         first_fruit = Some(stack.item);
+                        if stack.item == Item::HalfRisenDough && !stack.proofed_in_range() {
+                            imperfect = true;
+                        }
                         if let Some(profile) = stack.meal() {
                             for (total, value) in ingredients.iter_mut().zip(profile.nutrients) {
                                 *total = total.saturating_add(value).min(20);
@@ -245,7 +250,7 @@ impl Pantry<'_> {
                         {
                             return Err("完美挑战只接受新鲜调料");
                         }
-                        if challenge
+                        if light_only
                             && supply.item == Item::AgedRiceVinegar
                             && need.options.contains(&Item::LightRiceVinegar)
                         {
@@ -368,6 +373,7 @@ impl Order {
             Transfer {
                 fuel,
                 reserve: def.vessel,
+                light_only: challenge && self.run.recipe() == Recipe::SushiPlatter,
                 distinct_fruit: self.run.recipe() == Recipe::SeasonalFruitPlate,
                 ..Default::default()
             },
@@ -445,6 +451,7 @@ mod tests {
             spice: None,
         };
         let due = [Input::Stock(crate::kitchen::Need {
+            origin: None,
             options: &[Item::Beef],
             count: 1,
             measure: Measure::Piece,

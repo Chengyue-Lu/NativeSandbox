@@ -108,6 +108,7 @@ pub(super) fn action(
     tick: u64,
     length: Option<u32>,
     key_rect: Option<Rect>,
+    verb: Option<&str>,
 ) {
     let key = match prompt.beat {
         Beat::Turn => Some(Control::ChefTurn),
@@ -115,7 +116,7 @@ pub(super) fn action(
         _ => None,
     };
     let label = key.map_or_else(
-        || prompt.beat.label().to_string(),
+        || verb.unwrap_or(prompt.beat.label()).to_string(),
         |k| format!("{}   {}", controls.caption(k), prompt.beat.label()),
     );
     if prompt.needs_other_lane {
@@ -128,7 +129,7 @@ pub(super) fn action(
         return;
     }
     match prompt.beat {
-        Beat::Press => pressure(l, c, press, "压制"),
+        Beat::Press => pressure(l, c, press, verb.unwrap_or("压制")),
         Beat::Arrange => {
             case::platter(l, c);
         }

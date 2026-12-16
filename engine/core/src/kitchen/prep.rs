@@ -336,6 +336,8 @@ pub(crate) struct Batch {
     slot: usize,
     recipe: Recipe,
     progress: u32,
+    #[serde(default)]
+    suitable_progress: u32,
     required: u32,
     temperature: i16,
     inputs: Vec<Stack>,
@@ -404,6 +406,7 @@ impl Batch {
             slot,
             recipe,
             progress: 0,
+            suitable_progress: 0,
             required: definition.ticks * 4,
             temperature: 20,
             inputs,
@@ -439,7 +442,12 @@ impl Batch {
         if self.progress >= self.required {
             return;
         }
-        self.progress = (self.progress + self.recipe.natural_rate(weather)).min(self.required);
+        let rate = self.recipe.natural_rate(weather);
+        let gain = rate.min(self.required - self.progress);
+        if self.recipe == Recipe::HalfRisen && rate == 4 {
+            self.suitable_progress += gain;
+        }
+        self.progress += gain;
         if self.progress == self.required {
             self.finish_measures(food);
             let original = self.inputs.first().copied();
@@ -452,6 +460,15 @@ impl Batch {
                     ingredient.item,
                     continuation.map_or(ingredient.count, |stack| stack.count),
                 );
+                if ingredient.item == Item::RoastedMeat {
+                    // Stock recipes yield cooked meat from their first ingredient.
+                    stack = stack.with_food_sources([original.map(|s| s.item), None]);
+                }
+                if ingredient.item == Item::HalfRisenDough
+                    && self.suitable_progress * 2 >= self.required
+                {
+                    stack = stack.mark_proofed();
+                }
                 if matches!(
                     ingredient.item,
                     Item::RiceWine
@@ -869,6 +886,39 @@ pub(crate) fn guide(entries: &mut Vec<Entry>) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn half_rise_records_progress_in_range_not_the_temperature_at_pickup() {
+        let make = |warm_steps: u32| {
+            let mut inv = Inventory::default();
+            let mut trays = tray::Inputs::default();
+            let at = BlockPosition([1, 1, 1]);
+            for item in [Item::DirectDough, Item::DirectDough, Item::YeastStarter] {
+                assert_eq!(inv.deposit(Stack::new(item, 1)), 0);
+                trays
+                    .place_bag(
+                        at,
+                        0,
+                        &mut inv,
+                        false,
+                        super::super::Inlet::Idle(Some(Fixture::Fermenter)),
+                    )
+                    .unwrap();
+            }
+            let mut batch = Batch::new(at, Recipe::HalfRisen, &mut inv, &mut trays).unwrap();
+            for _ in 0..warm_steps {
+                batch.advance(17, &mut inv.food);
+            }
+            while !batch.done() {
+                batch.advance(28, &mut inv.food);
+            }
+            batch.outputs[0]
+        };
+        let warm = make(450);
+        let cold = make(449);
+        assert!(warm.proofed_in_range());
+        assert!(!cold.proofed_in_range());
+        assert!(!warm.can_merge(cold));
+    }
     #[test]
     fn cheese_is_protected_only_during_aging_and_vinegar_can_continue_after_a_split() {
         let mut inventory = Inventory::default();

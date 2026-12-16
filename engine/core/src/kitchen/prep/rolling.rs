@@ -183,6 +183,7 @@ impl Preparations {
                 slot: 0,
                 recipe,
                 progress: 0,
+                suitable_progress: 0,
                 required: recipe.ticks().saturating_sub(u32::from(ROLL_TICKS)).max(1) * 4,
                 temperature: 20,
                 inputs: vec![inventory.food.relocate(input, Storage::Working)],

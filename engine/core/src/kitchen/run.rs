@@ -36,6 +36,7 @@ pub enum Mode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Gesture {
     Key,
+    MixAllVinegar,
 
     Press { held_ms: u32 },
     Drop { point: [u16; 2], zone: u8 },
@@ -51,6 +52,7 @@ pub(super) enum Accuracy {
 impl Gesture {
     pub(super) fn accuracy(self, beat: Beat) -> Accuracy {
         match (beat, self) {
+            (Beat::Mix, Self::MixAllVinegar) => Accuracy::Gold,
             (Beat::Cut, Self::Key) => Accuracy::Gold,
             (Beat::Press, Self::Press { held_ms }) => match held_ms {
                 1100..=1500 => Accuracy::Gold,
@@ -529,7 +531,23 @@ impl Run {
             return Err("这一段还在加工");
         }
         self.lost_gold |= when != Accuracy::Gold || gesture_result != Accuracy::Gold;
+        if gesture == Gesture::MixAllVinegar {
+            if self.recipe != Recipe::SweetSourRibs || beat != Beat::Mix {
+                return Err("当前工序不能分配米醋");
+            }
+            // Both portions are already reserved. Omit the finishing splash.
+            let finish = definition
+                .lanes
+                .iter()
+                .position(|lane| lane.steps.first().is_some_and(|s| s.beat == Beat::Add))
+                .ok_or("缺少收尾调味步骤")?;
+            self.lane[finish].next = 1;
+            self.lost_gold = true;
+        }
         if let Gesture::Drop { zone, .. } = gesture {
+            if self.recipe == Recipe::CenturyEggTofu {
+                self.lost_gold |= (self.zones == 0) != (zone == 1);
+            }
             self.zones |= 1 << zone;
             if self.recipe == Recipe::SushiPlatter
                 && let Some(space) = self.sushi_layout.iter_mut().find(|zone| zone.is_none())
@@ -563,6 +581,8 @@ impl Run {
         };
         let recipe_gold = match definition.finish {
             Finish::Standard => true,
+            Finish::TofuPlating => self.fresh_vinegar && self.zones.count_ones() == 2,
+            Finish::StockAndNoodles => combined(2, 3) <= 4000,
             Finish::ChickenAndRice => combined(0, 1) <= 6000,
             Finish::ThreePlateZones => self.fresh_vinegar && self.zones == 0b111,
             Finish::ToastAndPatty => combined(1, 2) < 2000,

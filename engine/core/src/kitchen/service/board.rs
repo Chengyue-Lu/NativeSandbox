@@ -162,6 +162,7 @@ impl Room {
             BoardSource::Ginger(slot) => {
                 let rack = pantry.spice.ok_or("请点选调料架上的姜")?;
                 let need = crate::kitchen::Input::Stock(crate::kitchen::Need {
+                    origin: None,
                     options: &[Item::Ginger],
                     count: 1,
                     optional: false,

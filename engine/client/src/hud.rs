@@ -241,6 +241,16 @@ fn item_tooltip(
     if contribution.points() > 0.0 {
         facts.push(format!("负重  {} 点", contribution.points()));
     }
+    if stack.item == Item::HalfRisenDough {
+        facts.push(
+            if stack.proofed_in_range() {
+                "发酵料温适宜"
+            } else {
+                "发酵料温偏离"
+            }
+            .into(),
+        );
+    }
     if let Some(sources) = stack.food_sources() {
         let ingredients = sources
             .into_iter()

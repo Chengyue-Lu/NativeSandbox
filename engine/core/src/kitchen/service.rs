@@ -277,6 +277,26 @@ impl Progress {
         self.displayed = self.displayed.saturating_add(1);
     }
 
+    pub fn check_recipe(&self, recipe: Recipe) -> Result<(), &'static str> {
+        if let Some(item) = recipe.product_line()
+            && !self.made_product_line(item)
+        {
+            return Err(if item == Item::Tofu {
+                "先亲手制作豆腐"
+            } else {
+                "先亲手制作手工面"
+            });
+        }
+        if recipe
+            .definition()
+            .techniques
+            .iter()
+            .any(|&t| !self.mastered(t))
+        {
+            return Err("请先完成菜谱所需技法练习");
+        }
+        Ok(())
+    }
     pub fn mastered(&self, technique: Technique) -> bool {
         self.techniques & (1 << technique as u8) != 0
     }
@@ -414,7 +434,7 @@ fn stage_missing(
                 && p.contents().iter().all(|&s| inv.food.fresh_enough(s))
                 && end.is_some_and(|p| p.rule().uses_part(view.state, view.item))
         })
-        .flat_map(|p| p.contents().iter().map(move |s| (p.state, s.item)))
+        .flat_map(|p| p.contents().iter().map(move |s| (p.state, *s)))
         .collect();
     let mut missing = false;
     let mut moved = false;
@@ -426,18 +446,17 @@ fn stage_missing(
             .filter(|need| need.measure == Measure::Piece)
         {
             for _ in 0..need.count {
-                let accepts = |stack: Stack| {
-                    need.options.contains(&stack.item) && first_fruit != Some(stack.item)
-                };
-                if let Some(i) = ready.iter().position(|&(state, item)| {
-                    (need.options.contains(&item) && first_fruit != Some(item))
+                let accepts = |stack: Stack| need.accepts(stack) && first_fruit != Some(stack.item);
+                if let Some(i) = ready.iter().position(|&(state, stack)| {
+                    let item = stack.item;
+                    (need.accepts(stack) && first_fruit != Some(item))
                         || (state == PreparationState::ChickenShreds
                             && item == Item::ChickenLeg
                             && need.options.contains(&Item::WhiteCutChicken))
                 }) {
                     let part = ready.remove(i);
                     if recipe == Recipe::SeasonalFruitPlate {
-                        first_fruit = Some(part.1);
+                        first_fruit = Some(part.1.item);
                     }
                     continue;
                 }
@@ -571,7 +590,7 @@ impl Order {
         for need in spec.loads {
             for _ in 0..need.count {
                 let piece = self.tray.iter().enumerate().position(|(index, stack)| {
-                    need.options.contains(&stack.item)
+                    need.accepts(*stack)
                         && !pieces.contains(&index)
                         && !self.heat.iter().any(|load| load.pieces.contains(&index))
                 });
@@ -959,18 +978,10 @@ impl Room {
         {
             return Err("先完成或领取当前的一单");
         }
-        let definition = if use_prepared {
-            recipe.routine_variant().ok_or("这道菜没有现成菜替代")?
-        } else {
-            recipe.definition()
-        };
-        let techniques = definition.techniques;
-        if techniques
-            .iter()
-            .any(|&technique| !progress.mastered(technique))
-        {
-            return Err("请先完成菜谱所需技法练习");
+        if use_prepared && recipe.routine_variant().is_none() {
+            return Err("这道菜没有现成菜替代");
         }
+        progress.check_recipe(recipe)?;
         let duration = if mode == Mode::Replica {
             if use_prepared {
                 return Err("自动制作需按现做食谱备料");

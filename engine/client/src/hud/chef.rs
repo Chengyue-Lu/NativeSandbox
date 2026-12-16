@@ -403,6 +403,11 @@ fn matching(chapter: book::Chapter, filter: &str) -> impl Iterator<Item = Recipe
             || recipe
                 .needs
                 .iter()
+                .filter_map(|n| n.origin_label())
+                .any(includes)
+            || recipe
+                .needs
+                .iter()
                 .flat_map(|need| need.options)
                 .any(|&item| includes(name(item)))
             || recipe
@@ -986,6 +991,7 @@ pub(crate) fn draw(
             game.tick(),
             None,
             None,
+            None,
         );
     } else if let Some(board) = room
         .filter(|room| room.replication().is_none())
@@ -1025,6 +1031,20 @@ pub(crate) fn draw(
         let prompt = room.and_then(|r| r.prompt(heat.lane));
         let lane = &definition.lanes[heat.lane];
         draw_heat_station(&l, &mut canvas, &heat, prompt, lane, game.tick());
+        if heat.waiting_for_load
+            && let (Some(r), Some(p)) = (room, prompt)
+        {
+            station::clock(&l, &mut canvas, p, game.tick() * 50, None);
+            station::upcoming(
+                &l,
+                &mut canvas,
+                r,
+                definition,
+                heat.lane,
+                game.tick() * 50,
+                controls,
+            );
+        }
         if !heat.waiting_for_load
             && let (Some(r), Some(prompt)) = (room, prompt)
         {
@@ -1040,6 +1060,14 @@ pub(crate) fn draw(
                 game.tick(),
                 length,
                 Some(heat_button(&l)),
+                match (definition.product, prompt.beat) {
+                    (Item::EightTreasureCongee, Beat::Add) => Some("下两种果干"),
+                    (Item::EightTreasureCongee, Beat::Mix) => Some("搅糖"),
+                    (Item::SweetSourRibs, Beat::HeatLow) => Some("合汁转小火"),
+                    (Item::PanFriedBuns, Beat::Add) => Some("加水盖焖"),
+                    (Item::PanFriedBuns, Beat::HeatMedium) => Some("开盖转中火"),
+                    _ => None,
+                },
             );
             station::upcoming(
                 &l,
@@ -1069,15 +1097,21 @@ pub(crate) fn draw(
         if let Some(r) = room {
             case::mise(&l, &mut canvas, r);
         }
-        l.list(
+        book::caption(
             &mut canvas,
-            313.,
-            199.,
+            l.rect(311., 191., 190., 27.),
             &format!(
-                "{}    {}/{}",
+                "{}  {}/{}",
                 definition.lanes[lane].title, status.0, status.1
             ),
+            INK,
+            1.,
+            false,
         );
+        let vinegar = definition.product == Item::SweetSourRibs && prompt.beat == Beat::Mix;
+        if vinegar && !prompt.needs_other_lane {
+            l.button(&mut canvas, vinegar_button(&l, true), "两份同调", false);
+        }
         station::action(
             &l,
             &mut canvas,
@@ -1086,7 +1120,20 @@ pub(crate) fn draw(
             panel.held(),
             game.tick(),
             None,
-            None,
+            vinegar.then(|| vinegar_button(&l, false)),
+            match (definition.product, prompt.beat) {
+                (Item::SweetSourRibs, Beat::Mix) => Some("调汁留一份醋"),
+                (Item::SweetSourRibs, Beat::Add) => Some("拌入余醋"),
+                (Item::LanzhouBeefNoodles, Beat::Press) => Some("拉面"),
+                (Item::PanFriedBuns, Beat::Press)
+                    if definition.lanes[lane].site == kitchen::Worksite::Rolling =>
+                {
+                    Some("擀皮")
+                }
+                (Item::PanFriedBuns, Beat::Press) => Some("收褶封口"),
+                (Item::CenturyEggTofu, Beat::Add) => Some("浇汁"),
+                _ => None,
+            },
         );
         if let Some(halves) = room.and_then(kitchen::Room::sauce_halves) {
             l.list(
@@ -1480,6 +1527,9 @@ fn draw_cut_board(l: &Layout, c: &mut Canvas, board: BoardView, fluent: bool) {
 
 fn heat_button(l: &Layout) -> Rect {
     l.choice(253., 32.)
+}
+fn vinegar_button(l: &Layout, all: bool) -> Rect {
+    l.rect(if all { 483. } else { 329. }, 259., 136., 31.)
 }
 fn draw_heat_station(
     l: &Layout,
@@ -2169,6 +2219,24 @@ pub(crate) fn click(
         .and_then(kitchen::Room::lesson)
         .map(|(_, p)| p.beat)
         .or_else(|| current(panel, game).map(|(_, _, p)| p.beat))?;
+    if beat == Beat::Mix && room.and_then(|r| r.recipe()) == Some(Recipe::SweetSourRibs) {
+        let (lane, at, prompt) = current(panel, game)?;
+        let all = hit(vinegar_button(&l, true));
+        if prompt.needs_other_lane || (!all && !hit(vinegar_button(&l, false))) {
+            return None;
+        }
+        return Some(Click::Action(Action::Operate {
+            lane,
+            at,
+            beat,
+            gesture: if all {
+                Gesture::MixAllVinegar
+            } else {
+                Gesture::Key
+            },
+            sub_tick_ms: 0,
+        }));
+    }
     let action = match beat {
         Beat::Cut => return None,
         Beat::Press | Beat::Arrange => l.gesture(),

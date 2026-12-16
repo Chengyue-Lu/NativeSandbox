@@ -175,12 +175,12 @@ pub(super) fn choices(
                 Input::Stock(n) if n.measure == kitchen::Measure::Piece => staging
                     .iter()
                     .flatten()
-                    .find(|s| n.options.contains(&s.item))
+                    .find(|s| n.accepts(**s))
                     .map(|s| s.item),
                 Input::Stock(_) => None,
                 _ => preps
                     .iter()
-                    .find(|s| s.local && input.accepts(s.state, s.item))
+                    .find(|s| s.local && input.accepts_part(s.state, s.item, s.origin))
                     .map(|s| s.item),
             });
             let available = visible.or_else(|| {
@@ -200,19 +200,25 @@ pub(super) fn choices(
                         staging
                             .iter()
                             .flatten()
-                            .filter(|s| n.options.contains(&s.item))
+                            .filter(|s| n.accepts(**s))
                             .map(|s| u32::from(s.count))
                             .sum::<u32>()
                             < u32::from(n.count)
                     }
-                    _ => !preps
-                        .iter()
-                        .any(|s| s.local && s.spoilage < 100 && input.accepts(s.state, s.item)),
+                    _ => !preps.iter().any(|s| {
+                        s.local && s.spoilage < 100 && input.accepts_part(s.state, s.item, s.origin)
+                    }),
                 });
                 if missing.is_some() {
                     continue;
                 }
                 let verb = match process {
+                    Process::RollBun => "擀皮",
+                    Process::PullNoodles => "拉面",
+                    Process::SealBun => "收褶",
+                    Process::SweetSour => "调糖醋汁",
+                    Process::Dressing => "调葱油醋汁",
+                    Process::Glaze => "翻煎",
                     Process::Mash => "捣泥",
                     Process::WhiskEgg => "打散",
                     Process::BeatEgg => "调蛋液",
@@ -353,7 +359,7 @@ pub(super) fn hit(rows: Vec<Choice>, hit: impl Fn(Rect) -> bool) -> Option<Click
 fn matches_portions(slots: &[kitchen::SlotView], inputs: &[Input]) -> bool {
     slots.iter().all(|slot|{
         let item=slot.stack.item;
-        if let Some(p)=slot.portion{return inputs.iter().any(|v|v.accepts(p.state,p.item));}
+        if let Some(p)=slot.portion{return inputs.iter().any(|v|v.accepts_part(p.state,p.item,p.origin));}
         if item.is_raw_log()||item==Item::Charcoal||kitchen::vessel(item){return true;}
         let amount=slots.iter().filter(|v|v.portion.is_none()&&v.stack.item==item).count();
         inputs.iter().any(|v|matches!(v,Input::Stock(need) if need.measure==kitchen::Measure::Piece&&need.options.contains(&item)&&amount<=usize::from(need.count)))
@@ -362,9 +368,14 @@ fn matches_portions(slots: &[kitchen::SlotView], inputs: &[Input]) -> bool {
 
 fn ingredient(input: Input) -> String {
     match input {
-        Input::Stock(n) => format!("{} ×{}", name(n.options[0]), n.count),
+        Input::Stock(n) => format!(
+            "{} ×{}",
+            n.origin_label().unwrap_or(name(n.options[0])),
+            n.count
+        ),
         Input::Ready(state) => state.label().into(),
         Input::Cut(items, style) => format!("{}{}", name(items[0]), style.label()),
+        Input::BeefSlices => "熟牛肉片".into(),
         Input::WrapMeat => "熟肉片或鸡丝".into(),
     }
 }
@@ -473,7 +484,17 @@ pub(super) fn station(
     };
     match p.beat {
         Beat::Arrange => case::platter(l, c),
-        Beat::Press if !job.assisted() => station::pressure(l, c, press, "压制定形"),
+        Beat::Press if !job.assisted() => station::pressure(
+            l,
+            c,
+            press,
+            match job.process() {
+                Process::PullNoodles => "拉面",
+                Process::RollBun => "擀皮",
+                Process::SealBun => "收褶封口",
+                _ => "压制定形",
+            },
+        ),
         _ if job.assisted() => l.button(
             c,
             key,
@@ -493,10 +514,15 @@ pub(super) fn station(
         b => l.button(
             c,
             key,
-            if b == Beat::Take {
-                "完成加工"
-            } else {
-                b.label()
+            match (job.process(), b) {
+                (Process::Congee, Beat::Add) => "下两种果干",
+                (Process::Congee, Beat::Mix) => "搅糖",
+                (Process::FryBun, Beat::Add) => "加水盖焖",
+                (Process::FryBun, Beat::HeatMedium) if job.index() > 0 => "开盖收底",
+                (Process::Glaze, Beat::Add) => "合汁收浓",
+                (Process::TofuPlate, Beat::Add) => "浇汁",
+                (_, Beat::Take) => "完成加工",
+                _ => b.label(),
             },
             wait == 0,
         ),

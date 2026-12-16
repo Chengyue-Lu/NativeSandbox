@@ -257,6 +257,34 @@ pub(crate) fn daily(g: &mut Game, table: BlockPosition, r: Recipe) -> BlockPosit
             cut(g, table, Item::Cucumber, Shred);
             P::Sushi
         }
+        Recipe::EightTreasureCongee => P::Congee,
+        Recipe::CenturyEggTofu => {
+            cut(g, table, Item::Tofu, Slice);
+            cut(g, table, Item::CenturyEgg, Slice);
+            run_task(g, table, P::Dressing);
+            P::TofuPlate
+        }
+        Recipe::SweetSourRibs => {
+            cut(g, table, Item::PorkRibs, Dice);
+            run_task(g, table, P::SimmerRibs);
+            run_task(g, table, P::SweetSour);
+            run_task(g, table, P::Glaze);
+            P::PlateRibs
+        }
+        Recipe::PanFriedBuns => {
+            run_task(g, table, P::RollBun);
+            cut(g, table, Item::Pork, Dice);
+            run_task(g, table, P::Aspic);
+            run_task(g, table, P::SealBun);
+            P::FryBun
+        }
+        Recipe::LanzhouBeefNoodles => {
+            run_task(g, table, P::PullNoodles);
+            cut(g, table, Item::RoastedMeat, Slice);
+            run_task(g, table, P::HeatStock);
+            run_task(g, table, P::BoilNoodles);
+            P::BeefNoodles
+        }
         Recipe::Burger => {
             cut(g, table, Item::Bread, Slice);
             run_task(g, table, P::Toast);

@@ -486,8 +486,19 @@ pub(super) fn hearth(l: &Layout, c: &mut Canvas, site: Worksite, heat: &HeatView
     }
 }
 pub(super) fn tray(l: &Layout, c: &mut Canvas, items: &[Stack]) {
-    let n = items.len().min(8);
-    for (i, v) in items.iter().take(n).enumerate() {
+    let mut shown: Vec<Stack> = Vec::new();
+    for &v in items {
+        if let Some(existing) = shown
+            .iter_mut()
+            .find(|s| s.item == v.item && s.food_sources() == v.food_sources())
+        {
+            existing.count += v.count;
+        } else {
+            shown.push(v);
+        }
+    }
+    let n = shown.len().min(8);
+    for (i, v) in shown.iter().take(n).enumerate() {
         let w = if n > 4 { 24. } else { 29. };
         let x = 574. - (n.min(4) as f32 * (w + 2.)) * 0.5 + (i % 4) as f32 * (w + 2.);
         let y = 193. + (i / 4) as f32 * (w + 1.);

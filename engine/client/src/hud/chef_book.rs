@@ -69,7 +69,9 @@ fn ingredients(l: &Layout, c: &mut Canvas, panel: Panel, def: Definition, book: 
         if book && i % 2 == 0 {
             fill(c, r, [0.70, 0.58, 0.39, 0.16]);
         }
-        let label = if book {
+        let label = if let Some(origin) = need.origin_label() {
+            origin.to_owned()
+        } else if book {
             need.options
                 .iter()
                 .map(|&item| name(item))
@@ -877,7 +879,11 @@ pub(super) fn draw_book(
         caption(
             c,
             l.rect(434., 466., 425., 24.),
-            &format!("技法　{skills}"),
+            &match panel.recipe.product_line() {
+                Some(Item::Tofu) => format!("技法　{skills}　·　豆腐制作"),
+                Some(Item::HandmadeNoodles) => format!("技法　{skills}　·　手工面"),
+                _ => format!("技法　{skills}"),
+            },
             GREEN,
             1.,
             false,
