@@ -25,52 +25,7 @@ fn mesh(item: Item) -> Option<&'static [Vertex]> {
         .find_map(|(id, vertices)| (*id == item).then_some(vertices.as_slice()))
 }
 
-// The serving palette is independent of the stove and table atlas.
-// A second mesh removes the actual food portion and retains the vessel.
-const PORTIONS: &[(Item, &[u8])] = &[
-    (
-        Item::SoupDumplings,
-        include_bytes!(concat!(
-            env!("MC_PIXEL_ASSETS"),
-            "/models/chef/serving_studies/soup_dumplings/c_study_half.json"
-        )),
-    ),
-    (
-        Item::SteamedFish,
-        include_bytes!(concat!(
-            env!("MC_PIXEL_ASSETS"),
-            "/models/chef/serving_studies/steamed_fish/half.json"
-        )),
-    ),
-    (
-        Item::LanzhouBeefNoodles,
-        include_bytes!(concat!(
-            env!("MC_PIXEL_ASSETS"),
-            "/models/chef/serving_studies/lanzhou_beef_noodles/half.json"
-        )),
-    ),
-    (
-        Item::SweetSourRibs,
-        include_bytes!(concat!(
-            env!("MC_PIXEL_ASSETS"),
-            "/models/chef/serving_studies/sweet_sour_ribs/half.json"
-        )),
-    ),
-    (
-        Item::HainanChickenRice,
-        include_bytes!(concat!(
-            env!("MC_PIXEL_ASSETS"),
-            "/models/chef/serving_studies/hainan_chicken_rice/half.json"
-        )),
-    ),
-    (
-        Item::FruitCake,
-        include_bytes!(concat!(
-            env!("MC_PIXEL_ASSETS"),
-            "/models/chef/serving_studies/fruit_cake/half.json"
-        )),
-    ),
-];
+use crate::visual_assets::KITCHEN_HALVES;
 fn portion(item: Item, half: bool) -> Option<&'static [Vertex]> {
     static HALVES: OnceLock<Baked> = OnceLock::new();
     if !half {
@@ -78,7 +33,7 @@ fn portion(item: Item, half: bool) -> Option<&'static [Vertex]> {
     }
     HALVES
         .get_or_init(|| {
-            PORTIONS
+            KITCHEN_HALVES
                 .iter()
                 .map(|&(item, bytes)| (item, bake(bytes)))
                 .collect()
@@ -88,7 +43,7 @@ fn portion(item: Item, half: bool) -> Option<&'static [Vertex]> {
         .or_else(|| mesh(item))
 }
 fn serving_layer(item: Item, normal: u32) -> u32 {
-    if PORTIONS.iter().any(|(id, _)| *id == item) {
+    if KITCHEN_HALVES.iter().any(|(id, _)| *id == item) {
         crate::materials::SERVING_PALETTE
     } else {
         normal
@@ -136,10 +91,10 @@ pub(crate) fn portable(
     }
     let palette = Fixture::Grill.state(HorizontalFacing::North);
     let layer = crate::materials::face_layer(palette, 0);
-    if item == Item::FruitCake {
-        return Some((cake(half, layout), crate::materials::SERVING_PALETTE));
-    }
-    Some((portion(item, half)?, serving_layer(item, layer)))
+    Some((
+        serving_model(item, half, layout)?,
+        serving_layer(item, layer),
+    ))
 }
 
 macro_rules! asset {
@@ -161,32 +116,74 @@ fn seat(out: &mut Vec<Vertex>, model: &[Vertex], layer: u32, dx: f32, dy: f32) {
     }));
 }
 
-// The whole-dish mesh is used when no player placement is recorded. For a
-// hand-plated serving, move each pair as a unit, including its rice and topping.
-fn sushi(out: &mut Vec<Vertex>, layer: u32, top: f32, zones: [u8; 3]) {
-    static PARTS: OnceLock<[Vec<Vertex>; 4]> = OnceLock::new();
-    let parts = PARTS.get_or_init(|| {
-        [
-            asset!("dinner_plate"),
-            asset!("parts/sushi_fish_pair"),
-            asset!("parts/sushi_egg_pair"),
-            asset!("parts/sushi_cucumber_pair"),
-        ]
-    });
-    seat(out, &parts[0], layer, 0., top);
-    let mut levels = [0_u8; 3];
-    for (pair, zone) in parts[1..].iter().zip(zones) {
-        let zone = usize::from(zone.min(2));
-        let height = 1.0 + f32::from(levels[zone]) * 3.;
-        seat(
-            out,
-            pair,
-            layer,
-            (zone as f32 - 1.) * 4. / 16.,
-            top + height / 16.,
-        );
-        levels[zone] += 1;
+// Every consumer resolves portions in the same order. A preserved layout
+// changes the actual food geometry, including when picked up after a meal.
+fn serving_model(item: Item, half: bool, layout: Option<[u8; 3]>) -> Option<&'static [Vertex]> {
+    match (item, layout) {
+        (Item::SushiPlatter, Some(zones)) => Some(sushi(half, zones)),
+        (Item::FruitCake, layout) => Some(cake(half, layout)),
+        _ => portion(item, half),
     }
+}
+
+fn layout_index(half: bool, zones: [u8; 3]) -> usize {
+    zones
+        .into_iter()
+        .fold(usize::from(half), |key, z| key * 3 + usize::from(z.min(2)))
+}
+
+fn sushi(half: bool, zones: [u8; 3]) -> &'static [Vertex] {
+    macro_rules! sushi_part {
+        ($name:literal) => {
+            bake(include_bytes!(concat!(
+                env!("MC_PIXEL_ASSETS"),
+                "/models/chef/serving_studies/sushi_platter/",
+                $name,
+                ".json"
+            )))
+        };
+    }
+    static TRAY: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static PAIRS: OnceLock<[[Vec<Vertex>; 3]; 2]> = OnceLock::new();
+    static VARIANTS: [OnceLock<Vec<Vertex>>; 54] = [const { OnceLock::new() }; 54];
+    VARIANTS[layout_index(half, zones)].get_or_init(|| {
+        let layer = crate::materials::SERVING_PALETTE;
+        let mut out = Vec::new();
+        seat(
+            &mut out,
+            TRAY.get_or_init(|| sushi_part!("vessel")),
+            layer,
+            0.,
+            0.,
+        );
+        let pairs = PAIRS.get_or_init(|| {
+            [
+                [
+                    sushi_part!("fish_pair_full"),
+                    sushi_part!("egg_pair_full"),
+                    sushi_part!("cucumber_pair_full"),
+                ],
+                [
+                    sushi_part!("fish_pair_half"),
+                    sushi_part!("egg_pair_half"),
+                    sushi_part!("cucumber_pair_half"),
+                ],
+            ]
+        });
+        let mut levels = [1.; 3];
+        for (pair, zone) in pairs[usize::from(half)].iter().zip(zones) {
+            let i = usize::from(zone.min(2));
+            seat(
+                &mut out,
+                pair,
+                layer,
+                [-5., 0., 5.][i] / 16.,
+                levels[i] / 16.,
+            );
+            levels[i] += 3.;
+        }
+        out
+    })
 }
 
 // The middle zone is baked inside the filling. Only fruit above the
@@ -195,9 +192,7 @@ fn cake(half: bool, layout: Option<[u8; 3]>) -> &'static [Vertex] {
     static PARTS: OnceLock<[Vec<Vertex>; 2]> = OnceLock::new();
     static VARIANTS: [OnceLock<Vec<Vertex>>; 54] = [const { OnceLock::new() }; 54];
     let zones = layout.unwrap_or([0, 2, 1]).map(|x| x.min(2));
-    let key = zones
-        .iter()
-        .fold(usize::from(half), |k, &z| k * 3 + z as usize);
+    let key = layout_index(half, zones);
     VARIANTS[key].get_or_init(|| {
         let fruit_layer = crate::materials::face_layer(
             engine_core::kitchen::Fixture::Grill.state(engine_core::HorizontalFacing::North),
@@ -243,11 +238,8 @@ pub(super) fn exhibit(
         let Some(item) = slot.map(|r| r.definition().product) else {
             continue;
         };
-        let Some(model) = mesh(item) else { continue };
-        let model = if item == Item::FruitCake {
-            cake(false, None)
-        } else {
-            model
+        let Some(model) = serving_model(item, false, None) else {
+            continue;
         };
         let x = 0.25 + 0.5 * (i % 2) as f32;
         let z = 0.25 + 0.5 * (i / 2) as f32;
@@ -327,49 +319,26 @@ pub(super) fn append(
     top: f32,
     icons: &super::MountedItemMeshes,
 ) {
-    if stack.item == Item::FruitCake {
-        out.extend(
-            cake(stack.half_serving(), stack.plate_layout())
-                .iter()
-                .map(|v| Vertex {
-                    position: [v.position[0], top + v.position[1], v.position[2]],
-                    ..*v
-                }),
-        );
+    let item = stack.item;
+    let Some(model) = serving_model(item, stack.half_serving(), stack.plate_layout()) else {
+        simple_meal(out, item, layer, top, icons);
         return;
-    }
-    if serving_layer(stack.item, layer) == crate::materials::SERVING_PALETTE
-        && let Some(model) = portion(stack.item, stack.half_serving())
-    {
-        seat(out, model, crate::materials::SERVING_PALETTE, 0., top);
-        return;
-    }
-    let start = out.len();
-    match (stack.item, stack.plate_layout()) {
-        (Item::SushiPlatter, Some(zones)) => sushi(out, layer, top, zones),
-        (item, _) => {
-            if let Some(model) = mesh(item) {
-                let y = match item {
-                    Item::KitchenFryingPan => 14. / 16.,
-                    Item::KitchenSkewers => 13. / 16.,
-                    _ => top,
-                };
-                seat(out, model, layer, 0., y);
-            } else {
-                simple_meal(out, item, layer, top, icons);
-            }
-        }
-    }
-    if stack.half_serving() {
-        for v in &mut out[start..] {
-            let [x, y, z] = v.position;
-            v.position = [
-                0.5 + (x - 0.5) * 0.78,
-                top + (y - top) * 0.78,
-                0.5 + (z - 0.5) * 0.78,
-            ];
-        }
-    }
+    };
+    let y = match item {
+        Item::KitchenFryingPan => 14. / 16.,
+        Item::KitchenSkewers => 13. / 16.,
+        _ => top,
+    };
+    let palette = serving_layer(item, layer);
+    out.extend(model.iter().map(|v| Vertex {
+        position: [v.position[0], y + v.position[1], v.position[2]],
+        layer: if item == Item::FruitCake {
+            v.layer
+        } else {
+            palette
+        },
+        ..*v
+    }));
 }
 
 #[cfg(test)]
@@ -466,10 +435,22 @@ mod tests {
     }
     #[test]
     fn portion_models_keep_the_footprint_and_vessel_bottom() {
-        for &(item, _) in PORTIONS {
+        assert_eq!(KITCHEN_HALVES.len(), 31);
+        assert_eq!(
+            KITCHEN_HALVES.len(),
+            engine_core::kitchen::advanced().count()
+        );
+        for &(item, _) in KITCHEN_HALVES {
             let full = portion(item, false).unwrap();
             let half = portion(item, true).unwrap();
-            assert_ne!(full.len(), half.len(), "{item:?}");
+            assert!(
+                full.len() != half.len()
+                    || full
+                        .iter()
+                        .zip(half)
+                        .any(|(a, b)| a.position != b.position || a.uv != b.uv),
+                "{item:?}"
+            );
             let [lo, hi] = super::super::mesh_bounds(full);
             let [a, b] = super::super::mesh_bounds(half);
             assert_eq!(lo, a, "{item:?}");
@@ -479,20 +460,35 @@ mod tests {
     }
     #[test]
     fn sushi_preserves_pair_order_and_stacks_shared_zones() {
-        let mut a = vec![];
-        let mut b = vec![];
-        let mut c = vec![];
-        sushi(&mut a, 12, 1., [0, 1, 2]);
-        sushi(&mut b, 12, 1., [2, 1, 0]);
-        sushi(&mut c, 12, 1., [1, 1, 1]);
-        assert_eq!(a.len(), b.len());
-        assert_eq!(a.len(), c.len());
-        assert!(
-            a.iter()
-                .zip(&b)
-                .any(|(x, y)| x.position[0] - y.position[0] == 0.5)
-        );
-        assert!(super::super::mesh_bounds(&c)[1][1] > super::super::mesh_bounds(&a)[1][1]);
+        for half in [false, true] {
+            let a = sushi(half, [0, 1, 2]);
+            let b = sushi(half, [2, 1, 0]);
+            let c = sushi(half, [1, 1, 1]);
+            assert_eq!(a.len(), b.len());
+            assert_eq!(a.len(), c.len());
+            assert!(
+                a.iter()
+                    .zip(b)
+                    .any(|(x, y)| (x.position[0] - y.position[0]).abs() == 10. / 16.)
+            );
+            assert_eq!(super::super::mesh_bounds(a)[1][1], 4. / 16.);
+            assert_eq!(super::super::mesh_bounds(c)[1][1], 10. / 16.);
+            assert!(
+                a.iter()
+                    .all(|v| v.layer == crate::materials::SERVING_PALETTE)
+            );
+            if half {
+                assert!(
+                    a.iter()
+                        .filter(|v| v.position[1] > 2. / 16.)
+                        .all(|v| v.position[2] >= 9. / 16.)
+                );
+            }
+            let (hand, layer) = portable(Item::SushiPlatter, half, Some([2, 1, 0])).unwrap();
+            assert_eq!(layer, crate::materials::SERVING_PALETTE);
+            assert!(std::ptr::eq(hand, b));
+        }
+        assert!(sushi(true, [0, 1, 2]).len() < sushi(false, [0, 1, 2]).len());
     }
 }
 

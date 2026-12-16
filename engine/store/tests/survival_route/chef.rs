@@ -1467,11 +1467,67 @@ fn first_service_and_subsequent_dishes_use_the_same_regular_workflow() {
         let outlet = daily(&mut game, table, recipe);
         let serving = job(&game, table, outlet).serving().unwrap();
         assert_eq!(serving.kitchen_quality(), Some(Quality::Good));
+        assert_eq!(serving.plate_layout(), Some([2, 0, 1]));
         collect(&mut game, table, outlet);
         let record = game.survival().unwrap().chef_progress().dish(recipe);
         assert_eq!(record.cooked, serving_no);
         assert!(!record.first_perfect);
         if serving_no == 1 {
+            let at = BlockPosition([7, 1, 11]);
+            place(&mut game, at, Item::KitchenDiningTable);
+            aim_down(&mut game, at);
+            let from = slot(&game, Item::SushiPlatter);
+            action(&mut game, SurvivalAction::Load(from), "料理已摆上餐桌");
+            let mut scene = game.snapshot();
+            let mut mode = serde_json::to_value(scene.survival.take().unwrap()).unwrap();
+            mode["food"] = serde_json::json!(1);
+            mode["saturation"] = serde_json::json!(0);
+            scene.survival = Some(serde_json::from_value(mode).unwrap());
+            game = Game::restore(scene).unwrap();
+            banquet::save_demo(&game, "Plated-full", [7.5, 2.5, 13.2], -0.74);
+            aim_down(&mut game, at);
+            action(
+                &mut game,
+                SurvivalAction::Dining {
+                    at,
+                    command: kitchen::DiningAction::Eat,
+                },
+                "已享用一份，桌上还剩一份",
+            );
+            let file = Scratch::new();
+            let mut store = WorldStore::open(&file.0).unwrap();
+            store.save(&game).unwrap();
+            game = store.load().unwrap().unwrap();
+            assert_eq!(
+                game.survival()
+                    .unwrap()
+                    .table_food_at(at)
+                    .unwrap()
+                    .plate_layout(),
+                Some([2, 0, 1])
+            );
+            assert!(
+                game.survival()
+                    .unwrap()
+                    .table_food_at(at)
+                    .unwrap()
+                    .half_serving()
+            );
+            banquet::save_demo(&game, "Plated-half", [7.5, 2.5, 13.2], -0.74);
+            aim_down(&mut game, at);
+            action(
+                &mut game,
+                SurvivalAction::Dining {
+                    at,
+                    command: kitchen::DiningAction::Take,
+                },
+                "已从餐桌取回料理",
+            );
+            let taken = game.survival().unwrap().inventory().slots()
+                [slot(&game, Item::SushiPlatter)]
+            .unwrap();
+            assert!(taken.half_serving());
+            assert_eq!(taken.plate_layout(), Some([2, 0, 1]));
             restock(&mut game);
         }
     }

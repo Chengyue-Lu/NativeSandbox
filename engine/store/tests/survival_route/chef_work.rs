@@ -48,6 +48,12 @@ pub(super) fn finish_task(g: &mut Game, table: BlockPosition, at: BlockPosition)
             .filter(|s| s.beat == Beat::Arrange)
             .count()
             % 3;
+        // A non-standard arrangement catches accidental fallback to the stock platter.
+        let zone = if current.process() == P::Sushi {
+            [2, 0, 1][zone]
+        } else {
+            zone
+        };
         let outcome = if !is_last {
             "完成一步"
         } else if matches!(current.process().rule().result, kitchen::Output::Dish(_)) {

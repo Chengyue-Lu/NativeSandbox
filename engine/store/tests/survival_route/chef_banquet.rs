@@ -14,7 +14,7 @@ fn serve(g: &mut Game, t: BlockPosition, i: Item) {
     let from = slot(g, i);
     action(g, SurvivalAction::Load(from), "料理已摆上餐桌");
 }
-fn save_demo(g: &Game, name: &str, feet: [f32; 3], pitch: f32) {
+pub(super) fn save_demo(g: &Game, name: &str, feet: [f32; 3], pitch: f32) {
     if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
         let mut s = g.snapshot();
         s.player.feet = feet;
@@ -39,8 +39,7 @@ fn save_demo(g: &Game, name: &str, feet: [f32; 3], pitch: f32) {
     }
 }
 #[test]
-fn glass_era_six_servings_keep_real_portions_and_visible_glassware() {
-    let mut g = camp();
+fn all_specialties_keep_real_portions_and_visible_glassware() {
     let foods = [
         Item::SteamedFish,
         Item::SoupDumplings,
@@ -49,41 +48,31 @@ fn glass_era_six_servings_keep_real_portions_and_visible_glassware() {
         Item::FruitCake,
         Item::HainanChickenRice,
     ];
-    for (i, item) in foods.into_iter().enumerate() {
-        let t = table(5 + i as i32, 8);
-        place(&mut g, t, Item::KitchenDiningTable);
-        serve(&mut g, t, item);
-        let stack = g.survival().unwrap().table_food_at(t).unwrap();
-        assert_eq!(stack.item, item);
-        assert!(!stack.half_serving());
-    }
-    let camera = [8., 1.57, 12.35];
-    save_demo(&g, "Six-full", camera, -0.46);
-    for (i, item) in foods.into_iter().enumerate() {
-        let mut scene = g.snapshot();
-        let mut v = serde_json::to_value(scene.survival.take().unwrap()).unwrap();
-        v["food"] = serde_json::json!(1);
-        v["saturation"] = serde_json::json!(0);
-        scene.survival = Some(serde_json::from_value(v).unwrap());
-        g = Game::restore(scene).unwrap();
-        let t = table(5 + i as i32, 8);
-        dine(&mut g, t, D::Eat, "已享用一份，桌上还剩一份");
-        let stack = g.survival().unwrap().table_food_at(t).unwrap();
-        assert_eq!(stack.item, item);
-        assert!(stack.half_serving());
-    }
-    save_demo(&g, "Six-half", camera, -0.46);
-    let file = Scratch::new();
-    let mut store = WorldStore::open(&file.0).unwrap();
-    store.save(&g).unwrap();
-    let mut g = store.load().unwrap().unwrap();
-    for (i, item) in foods.into_iter().enumerate() {
-        let food = g
-            .survival()
-            .unwrap()
-            .table_food_at(table(5 + i as i32, 8))
-            .unwrap();
-        assert!(food.half_serving() && food.item == item);
+    let mut g = sample_table(&foods, "Six");
+    let others = kitchen::advanced()
+        .map(|r| r.definition().product)
+        .filter(|i| !foods.contains(i))
+        .collect::<Vec<_>>();
+    assert_eq!(others.len(), 25);
+    for (n, dishes) in others.chunks(5).enumerate() {
+        let mut sample = sample_table(dishes, &format!("Servings-{}", n + 1));
+        for (i, &item) in dishes.iter().enumerate() {
+            let at = table(5 + i as i32, 8);
+            dine(&mut sample, at, D::Take, "已从餐桌取回料理");
+            let hand = slot(&sample, item);
+            let held = sample.survival().unwrap().inventory().slots()[hand].unwrap();
+            assert!(held.half_serving());
+            aim_down(&mut sample, at);
+            action(&mut sample, SurvivalAction::Load(hand), "料理已摆上餐桌");
+            assert!(
+                sample
+                    .survival()
+                    .unwrap()
+                    .table_food_at(at)
+                    .unwrap()
+                    .half_serving()
+            );
+        }
     }
     for (i, item) in engine_core::glass::VESSELS.into_iter().enumerate() {
         let at = table(5 + i as i32, 11);
@@ -102,6 +91,47 @@ fn glass_era_six_servings_keep_real_portions_and_visible_glassware() {
         assert_eq!(count(&g, item), 1);
         g = Game::restore(g.snapshot()).unwrap();
     }
+}
+
+fn sample_table(foods: &[Item], name: &str) -> Game {
+    let mut g = camp();
+    for (i, item) in foods.iter().copied().enumerate() {
+        let t = table(5 + i as i32, 8);
+        place(&mut g, t, Item::KitchenDiningTable);
+        serve(&mut g, t, item);
+        let stack = g.survival().unwrap().table_food_at(t).unwrap();
+        assert_eq!(stack.item, item);
+        assert!(!stack.half_serving());
+    }
+    let camera = [5. + foods.len() as f32 * 0.5, 3.5, 11.4];
+    save_demo(&g, &format!("{name}-full"), camera, -0.835);
+    for (i, item) in foods.iter().copied().enumerate() {
+        let mut scene = g.snapshot();
+        let mut v = serde_json::to_value(scene.survival.take().unwrap()).unwrap();
+        v["food"] = serde_json::json!(1);
+        v["saturation"] = serde_json::json!(0);
+        scene.survival = Some(serde_json::from_value(v).unwrap());
+        g = Game::restore(scene).unwrap();
+        let t = table(5 + i as i32, 8);
+        dine(&mut g, t, D::Eat, "已享用一份，桌上还剩一份");
+        let stack = g.survival().unwrap().table_food_at(t).unwrap();
+        assert_eq!(stack.item, item);
+        assert!(stack.half_serving());
+    }
+    save_demo(&g, &format!("{name}-half"), camera, -0.835);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&g).unwrap();
+    let g = store.load().unwrap().unwrap();
+    for (i, item) in foods.iter().copied().enumerate() {
+        let food = g
+            .survival()
+            .unwrap()
+            .table_food_at(table(5 + i as i32, 8))
+            .unwrap();
+        assert!(food.half_serving() && food.item == item);
+    }
+    g
 }
 
 #[test]

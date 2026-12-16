@@ -259,6 +259,7 @@ struct Binding {
     seed_icon: Option<Asset>,
     meal_surface: Option<Asset>,
     kitchen_model: Option<Asset>,
+    kitchen_half_model: Option<Asset>,
     world_model: Option<Asset>,
     world_texture: Option<Asset>,
     world_end_texture: Option<Asset>,
@@ -465,6 +466,7 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
     let mut icons = Vec::new();
     let mut seed_icons = Vec::new();
     let mut kitchen_models = Vec::new();
+    let mut half_models = Vec::new();
     let mut meal_surfaces = Vec::new();
     let mut models = Vec::new();
     let mut textures = Vec::new();
@@ -497,22 +499,29 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
                 });
             record(id, "icon", checked, &mut icons, &mut valid, &mut errors);
         }
-        if let Some(model) = &binding.kitchen_model {
-            let checked = item
-                .filter(|&item| {
-                    matches!(item, Item::KitchenSkewers | Item::KitchenFryingPan)
-                        || engine_core::kitchen::Recipe::for_product(item).is_some()
-                })
-                .ok_or_else(|| "expected a dish or grill attachment".to_owned())
-                .and_then(|item| Ok((item, model_bytes(asset_bytes(root, model)?)?)));
-            record(
-                id,
-                "kitchen_model",
-                checked,
-                &mut kitchen_models,
-                &mut valid,
-                &mut errors,
-            );
+        for (role, asset, destination) in [
+            ("kitchen_model", &binding.kitchen_model, &mut kitchen_models),
+            (
+                "kitchen_half_model",
+                &binding.kitchen_half_model,
+                &mut half_models,
+            ),
+        ] {
+            let Some(model) = asset else { continue };
+            let checked = item.ok_or_else(|| "expected a registered kitchen item".to_owned()).and_then(|item|{
+                if engine_core::kitchen::specialty(item){
+                    let directory=format!("models/chef/serving_studies/{}/",id.trim_start_matches("sandbox:"));
+                    let expected=if role=="kitchen_model"{"full.json"}else{"half.json"};
+                    if !model.path.starts_with(&directory) || !model.path.ends_with(expected) {
+                        return Err(format!("expected a serving palette model under {directory} ending in {expected}"));
+                    }
+                } else if role=="kitchen_half_model" || !(matches!(item,Item::KitchenSkewers|Item::KitchenFryingPan)
+                ||engine_core::kitchen::Recipe::for_product(item).is_some()){
+                    return Err("expected a dish or grill attachment with an applicable model role".to_owned());
+                }
+                Ok((item,model_bytes(asset_bytes(root,model)?)?))
+            });
+            record(id, role, checked, destination, &mut valid, &mut errors);
         }
         if let Some(icon) = &binding.seed_icon {
             let checked = item
@@ -742,23 +751,36 @@ fn build_bindings(root: &Path, out: &Path, strict: bool) -> Result<(), String> {
             missing.push(message);
         }
     }
+    for dish in engine_core::kitchen::advanced() {
+        let id = dish.definition().product.id();
+        for role in ["kitchen_model", "kitchen_half_model"] {
+            if !valid.contains(&(id, role)) {
+                missing.push(format!("Missing serving model {id}/{role}"));
+            }
+        }
+    }
     if strict && !missing.is_empty() {
         errors.extend(missing);
         return Err(errors.join("\n"));
     }
 
     let mut table = String::new();
-    table.push_str("pub(crate) const KITCHEN_MODELS: &[(Item, &[u8])] = &[\n");
-    for (i, (item, bytes)) in kitchen_models.into_iter().enumerate() {
-        let file = format!("kitchen-model-{i}.json");
-        fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
-        writeln!(
-            &mut table,
-            "    (Item::{item:?}, include_bytes!({file:?})),"
-        )
-        .unwrap();
+    for (name, stem, models) in [
+        ("KITCHEN_MODELS", "kitchen-model", kitchen_models),
+        ("KITCHEN_HALVES", "kitchen-half", half_models),
+    ] {
+        writeln!(&mut table, "pub(crate) const {name}: &[(Item, &[u8])] = &[").unwrap();
+        for (i, (item, bytes)) in models.into_iter().enumerate() {
+            let file = format!("{stem}-{i}.json");
+            fs::write(out.join(&file), bytes).map_err(|e| e.to_string())?;
+            writeln!(
+                &mut table,
+                "    (Item::{item:?}, include_bytes!({file:?})),"
+            )
+            .unwrap();
+        }
+        table.push_str("];\n");
     }
-    table.push_str("];\n");
     for (constant, size) in [("ICONS", 1024), ("LARGE_ICONS", 4096)] {
         writeln!(
             &mut table,

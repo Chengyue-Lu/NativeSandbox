@@ -32,18 +32,18 @@ cargo build --release --locked -p engine-client
 
 四联模按副存储，四腔占用原窑内四个坯位。空模快烧、玻璃熔制共用窑的温度、鼓风、燃料和冷却。窑格 0、1、2 保留木炭、引火物、装料与成品，大陶窑另有格 3 放装料坩埚。只在最后一件成品取走时返空坩埚。瓶装调料按实物格选择和扣量，烹饪时用原味型匹配。配比和试值见[工序清单](../mc_native_plan_v0.2/gameplay/t1_changes.md#四联陶模与玻璃灌注)。
 
-六道菜的满份从工作室清单读取，半份与专用色板来自工作室 [serving_studies](../MC_Pixel_Studio/assets/T1_SERVING_STUDIES.md)。小笼包采用 c_study，水果蛋糕的顶饰层仍用厨房色板。引擎需与共享资产一起构建。
+31 道 T1 名菜的满份和半份在工作室清单中分别绑定为 `kitchen_model` 和 `kitchen_half_model`。换入同一专用色板，见工作室 [serving_studies](../MC_Pixel_Studio/assets/T1_SERVING_STUDIES.md)。小笼包采用 c_study，水果蛋糕的顶饰层仍用厨房色板。引擎需与共享资产一起构建。
 
 ~~~powershell
 $env:MC_PIXEL_CHECK_PROFILE = 'playtest'
 $env:CHEF_BATCH5_ACCEPTANCE_DIR = Join-Path (Get-Location).Path 'target/glass-review'
-cargo test --workspace --release --locked -- glass_ bottled_vinegar brick_molds_air_dry portion_models cake_shows
+cargo test --workspace --release --locked -- glass_ bottled_vinegar brick_molds_air_dry kitchen_surface all_specialties_keep first_service_and_subsequent full_exhibition
 cargo build -p engine-client --release --locked
 & ./target/release/engine-client.exe --check-item-visuals
 & ./target/release/engine-client.exe --stone-age --world ./target/glass-review/Six-half.sqlite3 --capture-frame ./target/glass-review/six-half.png
 ~~~
 
-回放提供五个独立场景。Glass-kiln 为装料待点火的大窑，Glassware 为玻璃杯瓶，Glass-spices 为调料架，Six-full 和 Six-half 为上桌与首次食用后。测试用固定场地和指定材料，分别验证制模、取灰、烧制、停风、存读、分次取件、装瓶、调味返器和分餐。回放未覆盖从出生开始的连续生存过程。
+Glass-kiln 为装料待点火的大窑，Glassware 为玻璃杯瓶，Glass-spices 为调料架。Six 和 Servings-1 至 Servings-5 各有 full、half 两个实物档，覆盖全部 31 道名菜。Plated-full 和 Plated-half 验证玩家摆位下的寿司满盘、半盘与存读，Exhibition 验证满份陈列。测试用固定场地和指定材料，分别验证制模、取灰、烧制、停风、存读、分次取件、装瓶、调味返器和分餐。回放未覆盖从出生开始的连续生存过程。
 
 ### T1 石框储物箱复核
 
