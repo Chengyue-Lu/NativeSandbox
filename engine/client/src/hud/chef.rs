@@ -16,6 +16,8 @@ use crate::bindings::{Bindings, Control};
 mod book;
 #[path = "chef_case.rs"]
 mod case;
+#[path = "chef_dining.rs"]
+mod dining;
 #[path = "chef_local.rs"]
 mod local;
 #[path = "chef_ports.rs"]
@@ -41,6 +43,7 @@ pub(crate) struct Press {
 pub(crate) struct Panel {
     pub anchor: BlockPosition,
     pub solo: bool,
+    pub dining: bool,
     pub chapter: book::Chapter,
     pub entry: usize,
     pub part: Option<BlockPosition>,
@@ -132,6 +135,7 @@ impl Panel {
         Self {
             anchor,
             solo: false,
+            dining: false,
             chapter: book::Chapter::Intro,
             entry: 0,
             part,
@@ -159,6 +163,8 @@ impl Panel {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Click {
+    Dining(kitchen::DiningAction),
+    DiningTab(usize),
     Recipe(Recipe),
     Site(BlockPosition),
     TabScroll(usize),
@@ -762,6 +768,10 @@ pub(crate) fn draw(
         scale: l.s * 1.1,
         vertices: Vec::new(),
     };
+    if panel.dining {
+        dining::draw(&l, &mut canvas, panel, game, notice);
+        return canvas.vertices;
+    }
     if panel.book {
         draw_book(&l, &mut canvas, panel, filter, search_active, game);
         return canvas.vertices;
@@ -1636,7 +1646,7 @@ fn draw_heat_station(
 }
 
 pub(crate) fn keyboard(panel: Panel, game: &Game, beat: Beat) -> Option<Action> {
-    if panel.book || panel.planning_challenge {
+    if panel.dining || panel.book || panel.planning_challenge {
         return None;
     }
     if game
@@ -1714,6 +1724,11 @@ pub(crate) fn click(
     let touch = |slot| Some(Click::Action(Action::Touch { slot, right }));
     let l = Layout::for_panel(size, panel.solo, panel.book);
     let hit = |rect| inside(rect, point) && inside(rect, origin);
+    if panel.dining {
+        return (!right)
+            .then(|| dining::click(&l, panel, game, hit))
+            .flatten();
+    }
     if panel.book {
         for (i, ch) in book::Chapter::ALL.into_iter().enumerate() {
             if hit(book::tab(&l, i)) {
@@ -1746,7 +1761,7 @@ pub(crate) fn click(
         }
     }
     if panel.book {
-        if hit(l.rect(847.0, 55.0, 26.0, 24.0)) {
+        if !right && hit(l.rect(847.0, 55.0, 26.0, 24.0)) {
             return Some(Click::Close);
         }
         if hit(l.rect(171.0, 519.0, 221.0, 26.0)) {
@@ -1782,7 +1797,7 @@ pub(crate) fn click(
         return hit(l.rect(733.0, 549.0, 129.0, 29.0)).then_some(Click::Send);
     }
 
-    if hit(l.close(panel.solo)) {
+    if !right && hit(l.close(panel.solo)) {
         return Some(Click::Close);
     }
     let room = game
@@ -1795,7 +1810,8 @@ pub(crate) fn click(
     let busy = room.is_some_and(|r| {
         r.in_use() || r.recipe().is_some() || r.waiting_servings() > 0 || r.lesson().is_some()
     });
-    if !panel.solo
+    if !right
+        && !panel.solo
         && !panel.practice_menu
         && (!busy || challenge)
         && hit(l.rect(792.0, 30.0, 48.0, 24.0))
@@ -2476,6 +2492,11 @@ mod pointer_tests {
                 click(size, *panel, &game, to, Instant::now(), "", false, press)
             };
             assert!(gesture(&mut panel, MouseButton::Left, bag, close).is_none());
+            assert!(!matches!(
+                gesture(&mut panel, MouseButton::Right, close, close),
+                Some(Click::Close)
+            ));
+            assert!(panel.pointer_up(MouseButton::Right).is_none());
             assert!(matches!(
                 gesture(&mut panel, MouseButton::Left, close, close),
                 Some(Click::Close)

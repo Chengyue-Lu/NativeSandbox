@@ -173,6 +173,7 @@ struct Job {
     formed_parts: BTreeMap<[u32; 3], engine_core::FormedPart>,
     drying_contents: BTreeMap<BlockPosition, content::Item>,
     kitchen_surface_items: BTreeMap<BlockPosition, content::Stack>,
+    kitchen_miniatures: BTreeMap<BlockPosition, engine_core::kitchen::ExhibitSlots>,
     spice_shelves: BTreeMap<BlockPosition, [Option<content::Item>; 10]>,
     trough_contents: BTreeMap<BlockPosition, TroughContents>,
     mounted_items: Arc<MountedItemMeshes>,
@@ -1150,6 +1151,11 @@ impl MeshWorker {
                     .flat_map(|s| s.output_bins())
                     .filter(|bin| bin.position.split().0 == section)
                     .filter_map(|bin| Some((bin.position, bin.spice_shelves()?)))
+                    .collect(),
+                kitchen_miniatures: survival
+                    .into_iter()
+                    .flat_map(|p| p.table_settings())
+                    .filter(|(p, _)| p.split().0 == section)
                     .collect(),
                 kitchen_surface_items: survival
                     .into_iter()
@@ -2391,6 +2397,10 @@ fn add_special_geometry(
                                 && let Some(shelves) = job.spice_shelves.get(&position)
                             {
                                 kitchen_surface::append_spices(&mut model, layer, shelves);
+                            }
+                            if let Some(&slots) = job.kitchen_miniatures.get(&position) {
+                                let top = mesh_bounds(&model)[1][1];
+                                kitchen_surface::exhibit(&mut model, slots, layer, top);
                             }
                             if let Some(&stack) = job.kitchen_surface_items.get(&position) {
                                 let top = mesh_bounds(&model)[1][1];
@@ -6626,6 +6636,7 @@ mod tests {
                 formed_parts: BTreeMap::new(),
                 drying_contents: BTreeMap::new(),
                 kitchen_surface_items: BTreeMap::new(),
+                kitchen_miniatures: BTreeMap::new(),
                 spice_shelves: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
@@ -6670,6 +6681,7 @@ mod tests {
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             kitchen_surface_items: BTreeMap::new(),
+            kitchen_miniatures: BTreeMap::new(),
             spice_shelves: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -6729,6 +6741,7 @@ mod tests {
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             kitchen_surface_items: BTreeMap::new(),
+            kitchen_miniatures: BTreeMap::new(),
             spice_shelves: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -6776,6 +6789,7 @@ mod tests {
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             kitchen_surface_items: BTreeMap::new(),
+            kitchen_miniatures: BTreeMap::new(),
             spice_shelves: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -6823,6 +6837,7 @@ mod tests {
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             kitchen_surface_items: BTreeMap::new(),
+            kitchen_miniatures: BTreeMap::new(),
             spice_shelves: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -6863,6 +6878,7 @@ mod tests {
                 formed_parts: BTreeMap::new(),
                 drying_contents: BTreeMap::new(),
                 kitchen_surface_items: BTreeMap::new(),
+                kitchen_miniatures: BTreeMap::new(),
                 spice_shelves: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
@@ -6924,6 +6940,7 @@ mod tests {
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             kitchen_surface_items: BTreeMap::new(),
+            kitchen_miniatures: BTreeMap::new(),
             spice_shelves: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -7017,6 +7034,7 @@ mod tests {
                 formed_parts: BTreeMap::new(),
                 drying_contents: BTreeMap::new(),
                 kitchen_surface_items: BTreeMap::new(),
+                kitchen_miniatures: BTreeMap::new(),
                 spice_shelves: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),
@@ -7088,6 +7106,7 @@ mod tests {
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             kitchen_surface_items: BTreeMap::new(),
+            kitchen_miniatures: BTreeMap::new(),
             spice_shelves: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -7167,6 +7186,7 @@ mod tests {
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             kitchen_surface_items: BTreeMap::new(),
+            kitchen_miniatures: BTreeMap::new(),
             spice_shelves: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -7218,6 +7238,7 @@ mod tests {
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             kitchen_surface_items: BTreeMap::new(),
+            kitchen_miniatures: BTreeMap::new(),
             spice_shelves: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -7274,6 +7295,7 @@ mod tests {
             formed_parts: BTreeMap::new(),
             drying_contents: BTreeMap::new(),
             kitchen_surface_items: BTreeMap::new(),
+            kitchen_miniatures: BTreeMap::new(),
             spice_shelves: BTreeMap::new(),
             trough_contents: BTreeMap::new(),
             mounted_items: Arc::default(),
@@ -7343,6 +7365,7 @@ mod tests {
                 formed_parts: BTreeMap::new(),
                 drying_contents: BTreeMap::new(),
                 kitchen_surface_items: BTreeMap::new(),
+                kitchen_miniatures: BTreeMap::new(),
                 spice_shelves: BTreeMap::new(),
                 trough_contents: BTreeMap::new(),
                 mounted_items: Arc::default(),

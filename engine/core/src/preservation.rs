@@ -47,14 +47,15 @@ pub(crate) fn tick_pickle(
     book: &mut crate::food_freshness::FoodBook,
     storage: crate::food_freshness::Storage,
     now: u64,
-) {
+) -> Option<Item> {
     if let Some(batch) = bin.pickle {
         if now >= batch.ready_at
             && book.deposit_whole(bin.slots_mut(), Stack::new(batch.output, 1), storage)
         {
             bin.pickle = None;
+            return Some(batch.output);
         }
-        return;
+        return None;
     }
     for (raw, seasoning, output) in PICKLING {
         let slots = bin.slots_mut();
@@ -71,9 +72,10 @@ pub(crate) fn tick_pickle(
                 output,
                 ready_at: now.saturating_add(PICKLE_TICKS),
             });
-            return;
+            return None;
         }
     }
+    None
 }
 
 pub(crate) fn pickling_guide(entries: &mut Vec<crate::guide::Entry>) {

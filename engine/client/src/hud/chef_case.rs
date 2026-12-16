@@ -120,6 +120,20 @@ impl Surface<'_> {
     }
 }
 
+pub(super) fn dining_frame(l: &Layout, c: &mut Canvas, rect: Rect, header: &str) {
+    let [x, y, w, _] = rect;
+    let mut frame = Surface(l, c);
+    frame.frame(rect, FOAM, false);
+    frame.block(x + 8., y + 9., w - 16., 34., JADE);
+    caption(
+        c,
+        l.rect(x + 19., y + 12., w - 44., 27.),
+        header,
+        CREAM,
+        1.15,
+        false,
+    );
+}
 pub(super) fn casework(
     l: &Layout,
     c: &mut Canvas,

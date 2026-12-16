@@ -125,7 +125,7 @@ impl Nutrition {
             .streak
             .filter(|s| s.group == meal.group)
             .map_or(0, |s| s.count);
-        let full = FoodPoints::whole(meal.saturation);
+        let full = FoodPoints::whole(meal.saturation).ratio(meal.reserve_scale, 200);
         MealPreview {
             group: meal.group,
             prior,
@@ -152,7 +152,11 @@ impl Nutrition {
         preview.reserve
     }
 
+    #[cfg(test)]
     pub(crate) fn tick(&mut self, tick: u64, metabolism_divisor: u32) {
+        self.tick_food(tick, metabolism_divisor, false);
+    }
+    pub(crate) fn tick_food(&mut self, tick: u64, metabolism_divisor: u32, spare: bool) {
         if tick == 0 {
             return;
         }
@@ -160,7 +164,7 @@ impl Nutrition {
         if tick.is_multiple_of(day / 12) {
             self.water = self.water.saturating_sub(1);
         }
-        if tick.is_multiple_of(day / 4) {
+        if !spare && tick.is_multiple_of(day / 4) {
             for reserve in &mut self.nutrients {
                 *reserve = reserve.saturating_sub(1);
             }
@@ -177,10 +181,24 @@ pub(crate) struct Meal {
     group: FoodGroup,
     pub food: u8,
     pub saturation: u8,
+    pub(crate) reserve_scale: u32,
     // Protein, fat, vitamins, trace elements.
     pub nutrients: [u8; 4],
     pub water: u8,
     pub message: &'static str,
+}
+
+impl Meal {
+    // The last diner gets the remainder of each integral nutrient. Both halves
+    // together carry the same energy and nutrition as the original serving.
+    pub(crate) fn portion(mut self, first: bool) -> Self {
+        let share = |v: u8| if first { v / 2 } else { v.div_ceil(2) };
+        self.food = share(self.food);
+        self.nutrients = self.nutrients.map(share);
+        self.water = share(self.water);
+        self.reserve_scale /= 2;
+        self
+    }
 }
 
 const fn meal(
@@ -195,6 +213,7 @@ const fn meal(
         group,
         food,
         saturation,
+        reserve_scale: 200,
         nutrients,
         water,
         message,

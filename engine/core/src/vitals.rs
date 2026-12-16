@@ -75,6 +75,12 @@ impl FoodPoints {
         Self(value as u32 * FOOD_POINT)
     }
 
+    pub(crate) fn ratio(self, numerator: u32, denominator: u32) -> Self {
+        Self((u64::from(self.0) * u64::from(numerator) / u64::from(denominator)) as u32)
+    }
+    pub(crate) fn discounted_cost(self, units: u32) -> u32 {
+        units - units.min(self.0) / 4
+    }
     pub(crate) fn half(self) -> Self {
         Self(self.0 / 2)
     }
@@ -232,6 +238,17 @@ impl Vitals {
         asleep: bool,
         malnourished: bool,
     ) -> Option<DamageKind> {
+        self.tick_meal(food, saturation, asleep, malnourished, false)
+    }
+
+    pub(crate) fn tick_meal(
+        &mut self,
+        food: &mut FoodPoints,
+        saturation: &mut FoodPoints,
+        asleep: bool,
+        malnourished: bool,
+        nourishing: bool,
+    ) -> Option<DamageKind> {
         let starving = *food == FoodPoints::default();
         let healing = *food >= FoodPoints::whole(18) && self.health < Points::FULL;
         if (!starving && !healing) || (starving && asleep) {
@@ -265,7 +282,12 @@ impl Vitals {
             } else {
                 healing
             };
-            self.health.gain(Points(healing));
+            let gain = if nourishing {
+                healing + healing / 4
+            } else {
+                healing
+            };
+            self.health.gain(Points(gain));
             spend_food(food, saturation, cost);
         }
         None

@@ -241,6 +241,21 @@ fn item_tooltip(
     if contribution.points() > 0.0 {
         facts.push(format!("负重  {} 点", contribution.points()));
     }
+    if stack.half_serving() {
+        facts.push("剩余一份 · 半盘".into());
+    }
+    if let Some(effect) = engine_core::kitchen::Benefit::of(stack.item) {
+        let quality = stack
+            .kitchen_quality()
+            .unwrap_or(engine_core::kitchen::Quality::Ordinary);
+        facts.push(format!(
+            "{}  {}  {} 秒",
+            quality.label(),
+            effect.label(),
+            engine_core::kitchen::Benefit::duration(stack) / 20
+        ));
+        facts.push(effect.description().into());
+    }
     if stack.thick_sauce() {
         facts.push("咖喱汁偏厚".into());
     }
@@ -5372,6 +5387,28 @@ pub fn compose(
         world_status_band([width, height], scale),
         None,
     );
+    if survival.is_alive() {
+        let mut row = 0.;
+        for effect in engine_core::kitchen::Benefit::ALL {
+            let seconds = survival.meal_seconds(effect);
+            if seconds == 0 {
+                continue;
+            }
+            let text = format!("{}  {}:{:02}", effect.label(), seconds / 60, seconds % 60);
+            let w = canvas.text_width(&text) + 16. * scale;
+            let top = y - (58. + row * 19.) * scale;
+            let x = width - w - 10. * scale;
+            canvas.rect(x, top, w, 17. * scale, [0.025, 0.067, 0.060, 0.87]);
+            canvas.rect(x, top, 2. * scale, 17. * scale, [0.86, 0.62, 0.21, 1.]);
+            canvas.text(
+                x + 7. * scale,
+                top + 3. * scale,
+                &text,
+                [1., 0.90, 0.64, 1.],
+            );
+            row += 1.;
+        }
+    }
     let load = survival.carry_load();
     let overload = (load.over_limit() && survival.is_alive()).then(|| {
         format!(

@@ -3,7 +3,7 @@
 use super::*;
 use kitchen::PrepRecipe as Prep;
 
-fn stocked(r: Recipe) -> (Game, BlockPosition) {
+pub(super) fn stocked(r: Recipe) -> (Game, BlockPosition) {
     let mut g = camp();
     let (t, board) = kitchen(&mut g);
     let d = kitchen::Kitchen::from_part(t, g.world().block(t).unwrap())

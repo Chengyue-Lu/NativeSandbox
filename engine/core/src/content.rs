@@ -3632,6 +3632,8 @@ pub struct ItemAttributes {
     proofed_in_range: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     thick_sauce: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    half_serving: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seasoning_units: Option<u8>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -3849,6 +3851,7 @@ impl Stack {
                 food_sources: None,
                 proofed_in_range: false,
                 thick_sauce: false,
+                half_serving: false,
                 seasoning_units: None,
                 seasoning_bottle: false,
                 kitchen_quality: None,
@@ -3924,6 +3927,13 @@ impl Stack {
                 ))
     }
 
+    pub fn half_serving(self) -> bool {
+        self.attributes.half_serving
+    }
+    pub(crate) fn remainder(mut self) -> Self {
+        self.attributes.half_serving = true;
+        self
+    }
     pub fn thick_sauce(self) -> bool {
         self.attributes.thick_sauce
     }
@@ -3957,6 +3967,19 @@ impl Stack {
             crate::nutrition::prepared_profile(self.consumed_item(), self.food_sources())?;
         if let Some(nutrients) = self.attributes.meal_nutrients {
             serving.nutrients = nutrients;
+        }
+        if crate::kitchen::specialty(self.item) {
+            serving.reserve_scale = match self
+                .kitchen_quality()
+                .unwrap_or(crate::kitchen::Quality::Ordinary)
+            {
+                crate::kitchen::Quality::Ordinary => 200,
+                crate::kitchen::Quality::Good => 230,
+                crate::kitchen::Quality::Perfect => 260,
+            };
+            if self.half_serving() {
+                serving = serving.portion(false);
+            }
         }
         Some(serving)
     }
@@ -4132,6 +4155,7 @@ impl Stack {
 
     pub fn can_merge(self, other: Self) -> bool {
         self.item == other.item
+            && self.attributes.half_serving == other.attributes.half_serving
             && self.attributes.thick_sauce == other.attributes.thick_sauce
             && self.attributes.proofed_in_range == other.attributes.proofed_in_range
             && self.attributes.food_sources == other.attributes.food_sources
@@ -4190,6 +4214,7 @@ impl Stack {
                 .attributes
                 .kitchen_quality
                 .is_none_or(|_| crate::kitchen::Recipe::for_product(self.item).is_some())
+            && (!self.half_serving() || (self.count == 1 && crate::kitchen::specialty(self.item)))
             && (!self.attributes.thick_sauce || self.item == Item::BeefCurryRice)
             && (!self.attributes.proofed_in_range
                 || matches!(self.item, Item::HalfRisenDough | Item::RisenDough))

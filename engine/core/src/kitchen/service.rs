@@ -204,6 +204,8 @@ pub struct DishRecord {
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Progress {
+    #[serde(default)]
+    pub(crate) journal: super::records::Journal,
     records: Vec<(Recipe, DishRecord)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     notes: Vec<(Recipe, bool, usize)>,
@@ -264,6 +266,7 @@ impl Progress {
     }
 
     pub(crate) fn record_product_line(&mut self, item: Item) {
+        self.record_product(item);
         if let Some(bit) = Self::product_line_bit(item) {
             self.product_lines |= bit;
         }
@@ -326,9 +329,16 @@ impl Progress {
                 entry.best_ms = Some(entry.best_ms.map_or(time_ms, |prior| prior.min(time_ms)));
             }
         });
+        if mode != Mode::Replica {
+            self.record_product(recipe.definition().product);
+        }
+        if mode == Mode::Challenge && quality == Quality::Perfect {
+            self.check_perfect();
+        }
     }
 
     pub(crate) fn record_eaten(&mut self, item: Item) {
+        self.record_tasting(item);
         if let Some(recipe) = Recipe::for_product(item) {
             self.update(recipe, |entry| entry.eaten = entry.eaten.saturating_add(1));
         }
@@ -1079,6 +1089,10 @@ impl Room {
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Service {
+    #[serde(default)]
+    pub(crate) effects: super::benefits::Effects,
+    #[serde(default)]
+    pub(crate) exhibition: super::Exhibition,
     rooms: Vec<Room>,
     #[serde(default)]
     mounts: Vec<(BlockPosition, super::GrillMount)>,
@@ -1094,6 +1108,8 @@ impl Service {
         self.rooms.is_empty()
             && self.mounts.is_empty()
             && self.displays.is_empty()
+            && self.effects == Default::default()
+            && self.exhibition == Default::default()
             && self.pending_recipe.is_none()
             && self.progress == Progress::default()
     }
@@ -2123,6 +2139,7 @@ impl Service {
                         let gold = clock.gold();
                         room.lesson = None;
                         self.progress.techniques |= 1 << Technique::Cutting as u8;
+                        self.progress.check_learning();
                         if gold {
                             self.progress.record_perfect_group(Technique::Cutting);
                         }
@@ -2150,6 +2167,7 @@ impl Service {
                     }
                     if pass {
                         self.progress.techniques |= 1 << technique as u8;
+                        self.progress.check_learning();
                     }
                     return Ok(if pass {
                         "已掌握这项技法"

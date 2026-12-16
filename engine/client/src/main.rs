@@ -3465,6 +3465,7 @@ impl App {
         }
         if let Some(panel) = self.chef
             && !panel.book
+            && !panel.dining
         {
             self.send_chef_action(panel.anchor, engine_core::kitchen::Action::Settle);
         }
@@ -3673,6 +3674,7 @@ impl App {
         }
         match target {
             Click::Chapter(chapter) => self.handbook.select_chapter(chapter, progress),
+            Click::Chef(pick) => hud::handbook::chef::pick(&mut self.handbook, pick, mode),
             Click::Crops(pick) => self.handbook_crop_pick(pick),
             Click::Farming(hud::handbook::farming::Pick::Guide(tab)) => {
                 if !self.open_farming_lookup(tab) {
@@ -4291,12 +4293,17 @@ impl App {
                 .is_some_and(|(kind, _)| kind == engine_core::kitchen::Fixture::DiningTable)
         }) && !sneaking
         {
-            let hand = if main.is_none() && off.is_some() {
-                Hand::Off
+            let at = target.unwrap().0;
+            if main.is_some_and(engine_core::kitchen::table_food) {
+                self.queue_held(Hand::Main, HeldUse::Interact);
+            } else if main.is_none() && off.is_some_and(engine_core::kitchen::table_food) {
+                self.queue_held(Hand::Off, HeldUse::Interact);
             } else {
-                Hand::Main
-            };
-            self.queue_held(hand, HeldUse::Interact);
+                self.open_chef(at, Some(at));
+                if let Some(panel) = self.chef.as_mut() {
+                    panel.dining = true;
+                }
+            }
             return;
         }
         if target.is_some_and(|(_, state)| {
@@ -5453,6 +5460,16 @@ impl ApplicationHandler for App {
                     Some(Click::Prepared) => {
                         panel.prepared = !panel.prepared;
                         panel.planning_challenge = false;
+                    }
+                    Some(Click::DiningTab(tab)) => {
+                        panel.drawer_page = tab;
+                        panel.page = 0;
+                    }
+                    Some(Click::Dining(command)) => {
+                        self.input.push(Action::Survival(SurvivalAction::Dining {
+                            at: panel.anchor,
+                            command,
+                        }));
                     }
                     Some(Click::Close) => self.close_chef(),
                     Some(Click::Send) if panel.book_return.is_some() => {

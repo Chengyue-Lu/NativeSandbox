@@ -143,6 +143,28 @@ fn cake(out: &mut Vec<Vertex>, layer: u32, top: f32, zones: [u8; 3]) {
     }
 }
 
+pub(super) fn exhibit(
+    out: &mut Vec<Vertex>,
+    slots: engine_core::kitchen::ExhibitSlots,
+    layer: u32,
+    top: f32,
+) {
+    for (i, slot) in slots.into_iter().enumerate() {
+        let Some(model) = slot.and_then(|r| mesh(r.definition().product)) else {
+            continue;
+        };
+        let x = 0.25 + 0.5 * (i % 2) as f32;
+        let z = 0.25 + 0.5 * (i / 2) as f32;
+        out.extend(model.iter().map(|v| {
+            let [u, y, w] = v.position;
+            Vertex {
+                position: [x + (u - 0.5) * 0.46, top + y * 0.46, z + (w - 0.5) * 0.46],
+                layer,
+                ..*v
+            }
+        }));
+    }
+}
 pub(super) fn append(out: &mut Vec<Vertex>, stack: Stack, layer: u32, top: f32) -> bool {
     let Some(model) = mesh(stack.item) else {
         return false;
@@ -157,6 +179,21 @@ pub(super) fn append(out: &mut Vec<Vertex>, stack: Stack, layer: u32, top: f32) 
         && let Some(layout) = stack.plate_layout()
     {
         sushi(out, layer, top, layout);
+        return true;
+    }
+    if stack.half_serving() {
+        out.extend(model.iter().map(|v| {
+            let [x, y, z] = v.position;
+            Vertex {
+                position: [
+                    0.5 + (x - 0.5) * 0.78,
+                    top + y * 0.78,
+                    0.5 + (z - 0.5) * 0.78,
+                ],
+                layer,
+                ..*v
+            }
+        }));
         return true;
     }
     let y = match stack.item {

@@ -12,6 +12,8 @@ use winit::dpi::PhysicalPosition;
 
 use super::{ACTIVE, Canvas, MUTED, TEXT, guide_theme as theme, inside, status_info};
 
+#[path = "handbook/chef.rs"]
+pub(crate) mod chef;
 #[path = "handbook/crop_guide.rs"]
 pub(crate) mod crop_guide;
 #[path = "handbook/farming.rs"]
@@ -254,6 +256,7 @@ pub(crate) struct View {
     pub detail: bool,
     pub chapter: Chapter,
     pub farming: farming::View,
+    kitchen: chef::Page,
     crops: crop_guide::View,
     pub return_to_capture: bool,
     favorites_only: bool,
@@ -277,6 +280,7 @@ impl Default for View {
             detail: false,
             chapter: Chapter::default(),
             farming: farming::View::default(),
+            kitchen: chef::Page::default(),
             crops: crop_guide::View::default(),
             return_to_capture: false,
             favorites_only: false,
@@ -324,6 +328,7 @@ impl View {
             self.sync_stone(progress);
         }
         self.farming.sync(survival);
+        self.kitchen.sync(survival.chef_progress());
         self.frame_home(size);
     }
 
@@ -581,7 +586,11 @@ impl View {
 
     pub fn drag_to(&mut self, size: (u32, u32), cursor: PhysicalPosition<f64>) {
         if let Some(previous) = self.drag.replace(cursor) {
-            let scale = Layout::new(size).chart_scale(self.chapter) * self.zoom;
+            let scale = if self.chapter == Chapter::Kitchen {
+                chef::drag_scale(&Layout::new(size), self)
+            } else {
+                Layout::new(size).chart_scale(self.chapter) * self.zoom
+            };
             self.shift_center([
                 (cursor.x - previous.x) as f32 / scale,
                 (cursor.y - previous.y) as f32 / scale,
@@ -600,18 +609,29 @@ impl View {
         {
             return;
         }
-        let mid = center(layout.board);
+        let mid = if self.chapter == Chapter::Kitchen {
+            chef::graph_center(&layout)
+        } else {
+            center(layout.board)
+        };
         let offset = [cursor.x as f32 - mid[0], cursor.y as f32 - mid[1]];
         let old = self.zoom;
         self.zoom = (old * 1.18_f32.powf(lines.clamp(-3.0, 3.0))).clamp(0.12, 2.15);
-        let adjustment = (self.zoom.recip() - old.recip()) / layout.chart_scale(self.chapter);
+        let adjustment = (self.zoom.recip() - old.recip())
+            / if self.chapter == Chapter::Kitchen {
+                chef::drag_scale(&layout, self) / self.zoom
+            } else {
+                layout.chart_scale(self.chapter)
+            };
         for (center, offset) in self.center.iter_mut().zip(offset) {
             *center += offset * adjustment;
         }
     }
 
     fn shift_center(&mut self, delta: [f32; 2]) {
-        let [low, high] = if self.chapter == Chapter::Farming {
+        let [low, high] = if self.chapter == Chapter::Kitchen {
+            [[-730., -520.], [730., 520.]]
+        } else if self.chapter == Chapter::Farming {
             self.farming
                 .bounds(self.favorites_only)
                 .unwrap_or_else(farming::home_bounds)
@@ -633,6 +653,7 @@ impl View {
 pub(crate) enum Click {
     Chapter(Chapter),
     Farming(farming::Pick),
+    Chef(chef::Pick),
     Crops(crop_guide::Pick),
     Home,
     LocateField,
@@ -992,7 +1013,10 @@ pub(crate) fn click_at(
         )
         .map_or(Click::None, Click::Crops);
     }
-    if matches!(view.chapter, Chapter::Artisan | Chapter::Kitchen) {
+    if view.chapter == Chapter::Kitchen {
+        return chef::click(&layout, view, cursor);
+    }
+    if view.chapter == Chapter::Artisan {
         return Click::None;
     }
     if inside(layout.filter(), cursor) {
@@ -1793,9 +1817,8 @@ pub(crate) fn screen(
         button(&mut canvas, layout.fit(), "全图", false);
     }
     let help = match view.chapter {
-        Chapter::Start | Chapter::Artisan | Chapter::Kitchen | Crops => {
-            "[ ] 章节   Esc 返回".into()
-        }
+        Chapter::Kitchen => "悬停查看  ·  点击选中  ·  拖动和滚轮调整视图".into(),
+        Chapter::Start | Chapter::Artisan | Crops => "[ ] 章节   Esc 返回".into(),
         Chapter::Farming if view.farming.modal_open() => "Esc 返回".into(),
         Chapter::Farming => {
             let action = if farming_field(game, progress).is_some() {
@@ -1832,35 +1855,7 @@ pub(crate) fn screen(
             farming_field(game, progress).is_some(),
         );
     } else if view.chapter == Chapter::Kitchen {
-        let [x, y, _, _] = layout.board;
-        canvas.text(x + 20.0 * s, y + 26.0 * s, "最佳厨师", ACTIVE);
-        canvas.text(
-            x + 20.0 * s,
-            y + 53.0 * s,
-            "查看已掌握技法与实际出餐记录。",
-            TEXT,
-        );
-        if let Some(mode) = game.survival() {
-            let chef = mode.chef_progress();
-            let learned = engine_core::kitchen::Technique::ALL
-                .into_iter()
-                .filter(|&technique| chef.mastered(technique))
-                .count();
-            let served = engine_core::kitchen::Recipe::ALL
-                .iter()
-                .filter(|&&recipe| chef.dish(recipe).cooked != 0)
-                .count();
-            let perfect = engine_core::kitchen::Recipe::ALL
-                .iter()
-                .filter(|&&recipe| chef.dish(recipe).first_perfect)
-                .count();
-            canvas.text(
-                x + 20.0 * s,
-                y + 88.0 * s,
-                &format!("已掌握技法 {learned}/4　已做菜品 {served}　完美挑战 {perfect}"),
-                TEXT,
-            );
-        }
+        chef::draw(&mut canvas, &layout, view, game, chart_cursor);
     } else if view.chapter == Chapter::Artisan {
         let [bx, by, bw, _] = layout.board;
         let left = bx + 20.0 * s;

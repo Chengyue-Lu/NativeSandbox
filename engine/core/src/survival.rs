@@ -1,3 +1,5 @@
+mod dining;
+use crate::kitchen::Benefit;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
@@ -101,6 +103,10 @@ struct WorldRules {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SurvivalAction {
+    Dining {
+        at: BlockPosition,
+        command: crate::kitchen::DiningAction,
+    },
     Respawn,
     ToggleTaskFavorite(StoneAgeTask),
     PassHandbookTask(HandbookTask),
@@ -2233,6 +2239,7 @@ impl Survival {
                 if self.crafting.is_stone_age()
                     && stacks.iter().any(|stack| stack.item == Item::FreshCheese)
                 {
+                    self.chef.progress.record_product(Item::FreshCheese);
                     self.stone_age_progress
                         .first_fresh_cheese
                         .get_or_insert(trial.position);
@@ -2424,6 +2431,11 @@ impl Survival {
             let previous_display = (camp.rack_display(), camp.pot_display());
             if let Some(completed) = camp.tick_with_food(rain, &mut self.inventory.food) {
                 camp.mark_steaming(tick);
+                if completed == CampCompletion::Food
+                    && let Some(i) = camp.grilled_food().or_else(|| camp.pot_meal())
+                {
+                    self.chef.progress.record_product(i);
+                }
                 if self.crafting.is_stone_age() {
                     if camp.is_stove() {
                         self.stone_age_progress
@@ -2703,6 +2715,7 @@ impl Survival {
                     return Err("背包已满");
                 }
                 oven.clear_output();
+                self.chef.progress.record_product(output.item);
                 if let Some(milestone) = match output.item {
                     Item::Bread => Some(&mut self.stone_age_progress.first_baked_bread),
                     Item::StrawberryPastry => Some(&mut self.stone_age_progress.first_baked_pastry),
@@ -2958,6 +2971,7 @@ impl Survival {
                     self.stone_age_progress.first_dried_food.get_or_insert(at);
                 }
                 if batch.ready() {
+                    self.chef.progress.record_product(stack.item);
                     "Dried goods collected"
                 } else {
                     "Unfinished material recovered"
@@ -3107,6 +3121,7 @@ impl Survival {
                     matches!(action, SlotAction::Quick(_)),
                 )?;
                 if let Some(stack) = taken {
+                    self.chef.progress.record_product(stack.item);
                     self.stone_age_progress.acquire(stack.item);
                     let progress = &mut self.stone_age_progress;
                     progress.record_farming_product(stack.item);
@@ -3992,6 +4007,20 @@ impl Survival {
                 spills.push((at, stack.with_count(left)));
             }
         }
+        for (table, stack) in self.chef.displays().collect::<Vec<_>>() {
+            if food.rotten_count(stack) == 0 {
+                continue;
+            }
+            self.chef.take_display(table);
+            let mut slot = Some(stack);
+            spills.extend(
+                food.rot_slot(&mut slot)
+                    .into_iter()
+                    .flatten()
+                    .map(|s| (table, s)),
+            );
+            changed.insert(table.split().0);
+        }
         for bin in &mut self.bins {
             let old = bin.spice_shelves();
             for stack in bin.rot_existing(food) {
@@ -4002,7 +4031,9 @@ impl Survival {
             }
             if bin.is_ceramic_jar() {
                 let storage = bin.stored_food();
-                crate::preservation::tick_pickle(bin, food, storage, tick);
+                if let Some(item) = crate::preservation::tick_pickle(bin, food, storage, tick) {
+                    self.chef.progress.record_product(item);
+                }
             }
         }
         for bin in self.portable_stores.boxed.values_mut() {
@@ -4010,7 +4041,11 @@ impl Survival {
                 spills.push((at, stack));
             }
             if bin.is_ceramic_jar() {
-                crate::preservation::tick_pickle(bin, food, FoodStorage::Preserved, tick);
+                if let Some(item) =
+                    crate::preservation::tick_pickle(bin, food, FoodStorage::Preserved, tick)
+                {
+                    self.chef.progress.record_product(item);
+                }
             }
         }
         self.portable_stores.meals.retain(|_, slots| {
@@ -4257,6 +4292,7 @@ impl Survival {
         self.exposure = Exposure::default();
         self.food = FoodPoints::FULL;
         self.saturation = FoodPoints::whole(5);
+        self.chef.effects = Default::default();
         self.legacy_walked = None;
     }
     pub fn seed(&self) -> u64 {
@@ -5309,6 +5345,13 @@ impl Survival {
     ) -> (Outcome, Option<BlockEdit>) {
         if !self.is_alive() && !matches!(action, SurvivalAction::CloseChest(_)) {
             return (Outcome::SurvivalMessage("Respawn before acting"), None);
+        }
+        if let SurvivalAction::Dining { at, command } = action {
+            let result = self.dine(world, at, player, command);
+            if result.is_ok() {
+                changed.insert(at.split().0);
+            }
+            return (Outcome::SurvivalMessage(result.unwrap_or_else(|e| e)), None);
         }
         if let SurvivalAction::OpenCottonBackpack(slot) = action {
             let outcome = match self.open_portable(slot, Item::CottonBackpack) {
@@ -6779,7 +6822,13 @@ impl Survival {
             self.spawn_drop(block, Stack::tree_cutting(species, 1), 10);
         }
         if state != FIRE {
-            spend_food(&mut self.food, &mut self.saturation, EXHAUSTION_POINT / 200);
+            let labor = EXHAUSTION_POINT / 200;
+            let cost = if self.chef.effects.active(Benefit::Labor) {
+                labor * 3 / 4
+            } else {
+                labor
+            };
+            spend_food(&mut self.food, &mut self.saturation, cost);
             if held.is_some_and(Item::is_mining_tool) {
                 for _ in 0..blocks {
                     self.inventory.wear(slot);
@@ -6966,7 +7015,13 @@ impl Survival {
                 .get_or_insert(first);
         }
         self.stone_age_progress.first_harvest.get_or_insert(first);
-        spend_food(&mut self.food, &mut self.saturation, EXHAUSTION_POINT / 200);
+        let labor = EXHAUSTION_POINT / 200;
+        let cost = if self.chef.effects.active(Benefit::Labor) {
+            labor * 3 / 4
+        } else {
+            labor
+        };
+        spend_food(&mut self.food, &mut self.saturation, cost);
         Ok(if matches!(cut, ScytheCut::Sheaves) {
             "麦捆已收入背包"
         } else {
@@ -7362,6 +7417,7 @@ impl Survival {
         };
         produce.extend(self.chef_prep.release(block));
         produce.extend(self.chef.take_display(block));
+        self.chef.exhibition.remove(block);
         produce.extend(
             self.chef
                 .replace_mount(block, None)
@@ -8620,9 +8676,15 @@ impl Survival {
                 changed.insert(at.split().0);
                 return Ok("已从餐桌取回料理");
             }
+            if self.table_models(at).iter().any(Option::is_some) {
+                return Err("请先收起这个桌位的展品");
+            }
             let dish = self
                 .held(slot)
-                .filter(|stack| crate::kitchen::Recipe::for_product(stack.item).is_some())
+                .filter(|stack| {
+                    crate::kitchen::table_food(stack.item)
+                        && self.inventory.food.fresh_enough(*stack)
+                })
                 .ok_or("拿着一道厨房成品来摆桌")?;
             let displayed = self
                 .inventory
@@ -8631,6 +8693,7 @@ impl Survival {
             Stack::take_from(self.held_mut(slot), 1);
             self.chef.set_display(at, displayed);
             self.chef.progress.record_display();
+            self.inspect_table(world, at);
             changed.insert(at.split().0);
             return Ok("料理已摆上餐桌");
         }
@@ -8691,6 +8754,7 @@ impl Survival {
                 self.chef
                     .replace_mount(at, (new != GrillMount::Pot).then_some(new));
                 self.rules.apply(world, changed, &[edit]);
+                self.record_chef_connection(world, at);
                 changed.insert(at.split().0);
                 return Ok(match new {
                     GrillMount::Pot => "已装上厨房煮锅",
@@ -9136,6 +9200,11 @@ impl Survival {
         let Some(owner) = attached.owner() else {
             return;
         };
+        if let Some(f) = crate::kitchen::Fixture::at(world, at) {
+            self.chef.progress.observe_counter(f);
+        }
+        let live = self.chef_connection(world, owner);
+        self.chef.progress.observe_connection(&live, world);
         if !attached.devices.is_empty() {
             self.stone_age_progress
                 .first_chef_connection
@@ -9370,7 +9439,11 @@ impl Survival {
                     .insert(index, OutputBin::new_chef_storage(at, fixture, facing));
             }
             Stack::take_from(self.held_mut(slot), 1);
+            self.chef.progress.observe_fixture(fixture);
             self.record_chef_connection(world, at);
+            if fixture == crate::kitchen::Fixture::DiningTable {
+                self.inspect_table(world, at);
+            }
             return Ok(edit);
         }
         if held.item == Item::KitchenTable {
@@ -10406,6 +10479,7 @@ impl Survival {
         if self.crafting.is_stone_age() && serving == Item::WaterCup {
             self.raw_drink(tick);
         }
+        self.chef.effects.consume(held, false, false);
         self.chef.progress.record_eaten(held.item);
         Ok(meal.message)
     }
@@ -10653,8 +10727,17 @@ impl Survival {
             } else {
                 0
             };
-        self.exposure
-            .adjust_temperature(temperature, camp_heat, kiln_heat, clothing);
+        self.exposure.adjust_temperature(
+            temperature,
+            camp_heat,
+            kiln_heat,
+            clothing
+                + if self.chef.effects.active(Benefit::Warmth) {
+                    4
+                } else {
+                    0
+                },
+        );
         self.stone_age_progress.wore_wool_coat |= clothing != 0;
         self.exposure.humidity = Some(humidity);
         let ill = self.statuses.contains_key(&StatusKind::ColdIllness);
@@ -10837,7 +10920,12 @@ impl Survival {
         } else {
             0
         };
-        spend_food(&mut self.food, &mut self.saturation, travel + jump);
+        let cost = if self.chef.effects.active(Benefit::Fullness) {
+            self.saturation.discounted_cost(travel + jump)
+        } else {
+            travel + jump
+        };
+        spend_food(&mut self.food, &mut self.saturation, cost);
     }
 
     fn throw_stone(
@@ -11246,7 +11334,13 @@ impl Survival {
         } else {
             1
         };
-        if self.crafting.is_stone_age() && self.is_alive() && self.rest.advance(next_tick) {
+        if self.crafting.is_stone_age()
+            && self.is_alive()
+            && (asleep
+                || !self.chef.effects.active(Benefit::Alertness)
+                || !next_tick.is_multiple_of(4))
+            && self.rest.advance(next_tick)
+        {
             self.statuses.insert(
                 StatusKind::WellRested,
                 Some(next_tick.saturating_add(crate::rest::WELL_RESTED_TICKS)),
@@ -11776,7 +11870,19 @@ impl Survival {
             }
             let burn = self.vitals.tick_fire(wet, touching_fire, asleep);
             let drown = self.vitals.breathe(player.submerged(world), asleep);
-            self.nutrition.tick(tick, metabolism_divisor);
+            let effects = &mut self.chef.effects;
+            if effects.active(Benefit::Balance)
+                && tick.is_multiple_of(u64::from(metabolism_divisor))
+            {
+                effects.saved_metabolism += 1;
+            }
+            let spare = effects.saved_metabolism >= WORLD_DAY_TICKS
+                && tick > 0
+                && tick.is_multiple_of(WORLD_DAY_TICKS * u64::from(metabolism_divisor) / 4);
+            if spare {
+                effects.saved_metabolism -= WORLD_DAY_TICKS;
+            }
+            self.nutrition.tick_food(tick, metabolism_divisor, spare);
             if tick > 0
                 && tick.is_multiple_of((WORLD_DAY_TICKS / 12) * u64::from(metabolism_divisor))
                 && self.statuses.contains_key(&StatusKind::WaterborneIllness)
@@ -11785,8 +11891,22 @@ impl Survival {
             }
             let food = if tick.is_multiple_of(u64::from(metabolism_divisor)) {
                 let malnourished = self.malnourished();
-                self.vitals
-                    .tick_food(&mut self.food, &mut self.saturation, asleep, malnourished)
+                if self.chef.effects.active(Benefit::Recovery) {
+                    self.vitals.tick_meal(
+                        &mut self.food,
+                        &mut self.saturation,
+                        asleep,
+                        malnourished,
+                        true,
+                    )
+                } else {
+                    self.vitals.tick_food(
+                        &mut self.food,
+                        &mut self.saturation,
+                        asleep,
+                        malnourished,
+                    )
+                }
             } else {
                 None
             };
@@ -11796,6 +11916,7 @@ impl Survival {
                 self.drop_death_inventory(player);
             }
         }
+        self.chef.effects.tick();
         activity
     }
 

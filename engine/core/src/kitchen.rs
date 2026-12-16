@@ -1,3 +1,13 @@
+mod exhibition;
+pub(crate) use exhibition::Exhibition;
+pub use exhibition::{Course, DiningAction, ExhibitSlots, MenuEntry, TableSummary};
+mod records;
+pub use records::{
+    Award, BAKERY, CAMP_FOOD, MEAT_MENU, PANTRY, RAW_FOOD, REQUIRED_EQUIPMENT, advanced,
+    daily_food, menu as chef_menu, table_food,
+};
+mod benefits;
+pub use benefits::{Benefit, specialty};
 mod ports;
 pub use ports::{Inlet, Port, PortKind};
 mod prep;
