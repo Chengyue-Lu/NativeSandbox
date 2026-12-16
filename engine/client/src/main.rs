@@ -1695,17 +1695,6 @@ impl App {
         ));
         let mut drops = self.game.survival().map_or_else(Vec::new, |mode| {
             let mut instances = mesh::entities(mode.drops(), mode.projectiles(), blend);
-            instances.extend(mode.chef_displays().filter_map(|(at, dish)| {
-                let [x, y, z] = at.0.map(|coordinate| coordinate as f32);
-                mesh::dining_display(
-                    at,
-                    dish,
-                    loaded
-                        .renderer
-                        .point_light([x + 0.5, y + 1.0, z + 0.5])
-                        .packed(),
-                )
-            }));
             instances.extend(mesh::moving_sand(
                 mode.falling_sand(self.game.world()),
                 self.game.player(),

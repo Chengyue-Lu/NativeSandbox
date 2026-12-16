@@ -165,44 +165,95 @@ pub(super) fn exhibit(
         }));
     }
 }
-pub(super) fn append(out: &mut Vec<Vertex>, stack: Stack, layer: u32, top: f32) -> bool {
-    let Some(model) = mesh(stack.item) else {
-        return false;
-    };
-    if stack.item == Item::FruitCake
-        && let Some(zones) = stack.plate_layout()
-    {
-        cake(out, layer, top, zones);
-        return true;
+// Camp foods share the same bowl and soup surface as in the hand. A snack
+// without dedicated geometry rests on the studio plate, with its actual
+// opaque silhouette. Both belong to the chunk, just like a plated main dish.
+fn simple_meal(
+    out: &mut Vec<Vertex>,
+    item: Item,
+    layer: u32,
+    top: f32,
+    icons: &super::MountedItemMeshes,
+) {
+    if let Some(surface) = crate::materials::meal_surface_layer(item) {
+        seat(
+            out,
+            super::wooden_bowl_model(),
+            crate::materials::BOWL_WOOD,
+            0.,
+            top,
+        );
+        super::cuboid_with_uv(
+            out,
+            [3.8 / 16., top, 3.8 / 16.],
+            [12.2 / 16., top + 3.25 / 16., 12.2 / 16.],
+            |n| n[1] > 0,
+            |_| surface,
+            |_, _, uv| uv,
+        );
+        return;
     }
-    if stack.item == Item::SushiPlatter
-        && let Some(layout) = stack.plate_layout()
-    {
-        sushi(out, layer, top, layout);
-        return true;
+    static PLATE: OnceLock<Vec<Vertex>> = OnceLock::new();
+    seat(
+        out,
+        PLATE.get_or_init(|| asset!("dinner_plate")),
+        layer,
+        0.,
+        top,
+    );
+    let food = icons.get(item);
+    if food.is_empty() {
+        return;
+    }
+    let [lo, hi] = super::mesh_bounds(food);
+    let [cx, cz] = [(lo[0] + hi[0]) / 2., (lo[2] + hi[2]) / 2.];
+    out.extend(food.iter().map(|v| {
+        let [x, y, z] = v.position;
+        Vertex {
+            position: [
+                0.5 + x - cx,
+                top + 1. / 16. + (y - lo[1]) * 1.5,
+                0.5 + z - cz,
+            ],
+            ..*v
+        }
+    }));
+}
+
+pub(super) fn append(
+    out: &mut Vec<Vertex>,
+    stack: Stack,
+    layer: u32,
+    top: f32,
+    icons: &super::MountedItemMeshes,
+) {
+    let start = out.len();
+    match (stack.item, stack.plate_layout()) {
+        (Item::FruitCake, Some(zones)) => cake(out, layer, top, zones),
+        (Item::SushiPlatter, Some(zones)) => sushi(out, layer, top, zones),
+        (item, _) => {
+            if let Some(model) = mesh(item) {
+                let y = match item {
+                    Item::KitchenFryingPan => 14. / 16.,
+                    Item::KitchenSkewers => 13. / 16.,
+                    _ => top,
+                };
+                seat(out, model, layer, 0., y);
+            } else {
+                simple_meal(out, item, layer, top, icons);
+            }
+        }
     }
     if stack.half_serving() {
-        out.extend(model.iter().map(|v| {
+        for v in &mut out[start..] {
             let [x, y, z] = v.position;
-            Vertex {
-                position: [
-                    0.5 + (x - 0.5) * 0.78,
-                    top + y * 0.78,
-                    0.5 + (z - 0.5) * 0.78,
-                ],
-                layer,
-                ..*v
-            }
-        }));
-        return true;
+            v.position = [
+                0.5 + (x - 0.5) * 0.78,
+                top + (y - top) * 0.78,
+                0.5 + (z - 0.5) * 0.78,
+            ];
+        }
     }
-    let y = match stack.item {
-        Item::KitchenFryingPan => 14. / 16.,
-        Item::KitchenSkewers => 13. / 16.,
-        _ => top,
-    };
-    seat(out, model, layer, 0., y);
-    true
 }
 
 #[cfg(test)]
@@ -210,7 +261,35 @@ mod tests {
     use super::*;
     use engine_core::kitchen::Recipe;
     #[test]
-    fn actual_servings_and_mounts_are_not_double_drawn() {
+    fn all_table_food_has_visible_geometry_attached_to_its_serving_surface() {
+        use crate::materials::{
+            default_large_icons, default_pixels, item_sprite, meal_surface_layer,
+        };
+        let icons =
+            super::super::MountedItemMeshes::from_pixels(&default_pixels(), &default_large_icons());
+        let mut count = 0;
+        for item in engine_core::kitchen::chef_menu() {
+            let mut v = vec![];
+            append(&mut v, Stack::new(item, 1), 123, 0.875, &icons);
+            let [lo, hi] = super::super::mesh_bounds(&v);
+            assert_eq!(lo[1], 0.875, "{item:?}");
+            assert!(hi[1] > lo[1] && v.len() > 36, "{item:?}");
+            if !has_model(item) {
+                let food = meal_surface_layer(item)
+                    .or_else(|| item_sprite(item))
+                    .unwrap();
+                assert!(
+                    v.iter().any(|p| p.layer == food && p.position[1] > 0.875),
+                    "{item:?} missing food"
+                );
+                assert!(v.iter().any(|p| p.layer != food), "{item:?} missing dish");
+            }
+            count += 1;
+        }
+        assert_eq!(count, 69);
+    }
+    #[test]
+    fn recipes_and_mounts_use_their_own_geometry() {
         for item in Recipe::ALL
             .iter()
             .map(|r| r.definition().product)
@@ -218,13 +297,15 @@ mod tests {
         {
             let mut vertices = Vec::new();
             let dish = Stack::new(item, 1);
-            assert!(append(&mut vertices, dish, 123, 1.), "{item:?}");
+            append(
+                &mut vertices,
+                dish,
+                123,
+                1.,
+                &super::super::MountedItemMeshes::default(),
+            );
             assert!(vertices.len() > 36 && vertices.len() % 3 == 0);
             assert!(vertices.iter().all(|v| v.layer == 123));
-            assert!(
-                super::super::dining_display(engine_core::BlockPosition([1, 2, 3]), dish, 0)
-                    .is_none()
-            );
             let [min, max] = super::super::mesh_bounds(&vertices);
             assert!(min[1] >= 13. / 16. && max[1] <= 2. && min[1] < max[1]);
             match item {

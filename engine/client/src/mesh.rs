@@ -2404,17 +2404,13 @@ fn add_special_geometry(
                             }
                             if let Some(&stack) = job.kitchen_surface_items.get(&position) {
                                 let top = mesh_bounds(&model)[1][1];
-                                if !kitchen_surface::append(&mut model, stack, layer, top) {
-                                    model.extend(job.mounted_items.get(stack.item).iter().map(
-                                        |vertex| {
-                                            let [x, y, z] = vertex.position;
-                                            Vertex {
-                                                position: [x + 0.075, y - 1.5 / 16.0 + top, z],
-                                                ..*vertex
-                                            }
-                                        },
-                                    ));
-                                }
+                                kitchen_surface::append(
+                                    &mut model,
+                                    stack,
+                                    layer,
+                                    top,
+                                    &job.mounted_items,
+                                );
                             }
                             vertices.extend(model.into_iter().map(|mut vertex| {
                                 let [x, y, z] = vertex.position;
@@ -3251,29 +3247,6 @@ fn drop_instance(drop: &GroundDrop, fraction: f32) -> Option<EntityInstance> {
 #[path = "kitchen_surface.rs"]
 mod kitchen_surface;
 pub(crate) use kitchen_surface::portable as portable_kitchen_model;
-
-pub(crate) fn dining_display(
-    at: BlockPosition,
-    dish: content::Stack,
-    point_light: u32,
-) -> Option<EntityInstance> {
-    // The chunk already holds a real serving. Legacy sprite fallback is exclusive.
-    if kitchen_surface::has_model(dish.item) {
-        return None;
-    }
-    let tile = crate::materials::stack_sprite(dish)?;
-    let [x, y, z] = at.0.map(|coordinate| coordinate as f32);
-    Some(EntityInstance {
-        center: [x + 0.5, y + 1.08, z + 0.5],
-        extent: [0.46, 0.15, 0.46],
-        layers: [tile; 4],
-        phase: -1.0,
-        sprite: 0,
-        turn: [1.0, 0.0],
-        tilt: [1.0, 0.0],
-        illumination: point_light,
-    })
-}
 
 pub fn entities(
     drops: &[GroundDrop],
@@ -5360,15 +5333,10 @@ impl MountedItemMeshes {
             .into_iter()
             .chain(engine_core::grill_display_items())
             .chain(engine_core::preservation::display_items())
-            .chain([
-                content::Item::KitchenFryingPan,
-                content::Item::KitchenSkewers,
-            ])
-            .chain(
-                engine_core::kitchen::Recipe::ALL
-                    .into_iter()
-                    .map(|recipe| recipe.definition().product),
-            )
+            .chain(engine_core::kitchen::daily_food().filter(|&item| {
+                !kitchen_surface::has_model(item)
+                    && crate::materials::meal_surface_layer(item).is_none()
+            }))
         {
             if models.iter().any(|(entry, _)| *entry == item) {
                 continue;
