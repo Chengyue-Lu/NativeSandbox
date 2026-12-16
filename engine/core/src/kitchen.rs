@@ -3,15 +3,18 @@ pub use ports::{Inlet, Port, PortKind};
 mod prep;
 pub(crate) use prep::Preparations;
 pub use prep::RollingView;
-pub use prep::{Action as PrepAction, Recipe as PrepRecipe, View as PrepView};
+pub use prep::{
+    Action as PrepAction, Operation as PrepOperation, Recipe as PrepRecipe, View as PrepView,
+};
 
 pub use menu::{PreparationState, can_cut_raw};
 pub use service::PreparationView;
-pub(crate) use service::{Preparation, Service};
+pub(crate) use service::{Preparation, Service, tray::Ingredient as TrayIngredient};
 mod service;
 pub use service::{
-    Action, Area, BoardSource, BoardView, CookbookRequest, DishRecord, HeatView, Progress, Room,
-    SlotView, Source, StationJob, WorkAction, seasoning_capacity, serving_vessel, vessel,
+    Action, Area, BoardSource, BoardView, CookbookRequest, DishRecord, HandSlot, HeatView,
+    Progress, Room, SlotView, Source, StationJob, WorkAction, seasoning_capacity, serving_vessel,
+    vessel,
 };
 
 mod rhythm;

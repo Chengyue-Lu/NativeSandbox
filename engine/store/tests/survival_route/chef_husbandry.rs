@@ -332,6 +332,10 @@ fn tame_in_pen(game: &mut Game, id: u64, gate: BlockPosition, feed: Item) {
 }
 
 fn butcher(game: &mut Game, id: u64, gate: BlockPosition, rack: BlockPosition) {
+    // Wait for the animal to finish crossing into the pen before starting the held action.
+    if animal(game, id).kind == AnimalKind::Chicken {
+        advance(game, 50);
+    }
     let kind = animal(game, id).kind;
     let (raw, meat) = match kind {
         AnimalKind::Cow => (Item::CowCarcass, Item::Beef),

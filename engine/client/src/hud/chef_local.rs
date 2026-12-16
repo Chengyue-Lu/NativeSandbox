@@ -2,14 +2,39 @@
 //! can remain open on another page without changing any of these choices.
 use super::book::{caption, icon};
 use super::*;
-use kitchen::{Fixture, Input, Output, Process, WorkAction as W};
+use kitchen::{Fixture, Input, Output, Process, WorkAction as W, Worksite};
 
 const PER_PAGE: usize = 4;
 pub(super) struct Choice {
-    r: Rect,
+    pub(super) r: Rect,
     click: Click,
-    title: String,
+    pub(super) title: String,
     item: Option<Item>,
+}
+pub(super) fn product(l: &Layout) -> Rect {
+    l.rect(381., 230., 45., 45.)
+}
+pub(super) fn knife_actions(l: &Layout, b: BoardView, at: BlockPosition) -> Vec<Choice> {
+    let Some(stack) = b
+        .piece
+        .filter(|_| !b.ready && b.rhythm.is_none() && b.style.is_none())
+    else {
+        return Vec::new();
+    };
+    let slots = [kitchen::SlotView {
+        stack,
+        portion: None,
+    }];
+    kitchen::PrepRecipe::for_station(Fixture::Board)
+        .filter(|r| r.matches(&slots))
+        .enumerate()
+        .map(|(i, r)| Choice {
+            r: l.rect(314. + i as f32 * 90., 340., 84., 28.),
+            title: r.operation().label().to_owned(),
+            item: None,
+            click: Click::Prep(at, kitchen::PrepAction::Operate(r.operation())),
+        })
+        .collect()
 }
 pub(super) fn choices(
     l: &Layout,
@@ -21,34 +46,76 @@ pub(super) fn choices(
     let Some(player) = game.survival() else {
         return vec![];
     };
+    use kitchen::{PrepAction as A, PrepRecipe as R};
     let mut rows = Vec::new();
-    if let Some(fixture) = Fixture::at(game.world(), at)
-        && kitchen::PrepRecipe::for_station(fixture).next().is_some()
-    {
-        let title = if let Some(v) = player.chef_preparation(at) {
-            format!("{}  {:.0}%", name(v.recipe.product()), v.progress * 100.)
-        } else if fixture == Fixture::Rolling {
-            "擀皮、切面与揉制".to_string()
-        } else {
-            match fixture {
-                Fixture::Board => "分切与备料".into(),
-                Fixture::Stew => "熬汤与备料".into(),
-                Fixture::Grill => "煎烤备料".into(),
-                Fixture::Oven => "烘焙".into(),
-                _ => format!("使用{}", fixture.label()),
+    let fixture = Fixture::at(game.world(), at);
+    let prep = |a| Click::Prep(at, a);
+    let slots = player.chef_inputs(at);
+    if let Some(batch) = player.chef_preparation(at) {
+        if batch.ready {
+            if matches!(batch.recipe, R::HalfRisen | R::LightVinegar)
+                && batch
+                    .output
+                    .is_some_and(|s| s.item == batch.recipe.product())
+            {
+                rows.push((
+                    if batch.recipe == R::HalfRisen {
+                        "继续发酵"
+                    } else {
+                        "继续酿造"
+                    }
+                    .into(),
+                    site,
+                    prep(A::Continue),
+                ));
             }
-        };
-        rows.push((
-            title,
-            site,
-            Click::Device(PrepPanel {
-                at,
-                fixture,
-                owner: Some(panel.anchor),
-                selected: 0,
-                press: None,
-            }),
-        ));
+        } else {
+            rows.push(("停止加工".into(), site, prep(A::Cancel)));
+        }
+    } else if let Some(f) = fixture {
+        if f == Fixture::Rolling {
+            let q = player.rolling_board(at);
+            if q.is_none_or(|w| w.waiting == 0)
+                && slots
+                    .iter()
+                    .any(|v| v.portion.is_none() && v.stack.item == Item::DirectDough)
+            {
+                rows.push(("擀皮".into(), site, prep(A::Roll { all: false })));
+                if slots.len() > 1 {
+                    rows.push(("全部擀皮".into(), site, prep(A::Roll { all: true })));
+                }
+            }
+            if slots.iter().any(|v| {
+                v.portion
+                    .is_some_and(|part| part.state == kitchen::PreparationState::Sheet)
+            }) && q.is_none_or(|w| w.sheets == 0 && w.waiting == 0)
+            {
+                rows.push(("切面".into(), site, prep(A::CutNoodles)));
+            }
+            if q.is_some_and(|w| w.sheets > 0 && w.waiting == 0) {
+                rows.push(("拿起面皮".into(), site, prep(A::TakeSheet)));
+                if !panel.solo {
+                    rows.push(("收入抽屉".into(), site, prep(A::StoreSheets)));
+                }
+                rows.push(("切面".into(), site, prep(A::CutNoodles)));
+            }
+        }
+        if player.rolling_board(at).is_none_or(|w| w.waiting == 0) {
+            for r in R::for_station(f).filter(|r| r.matches(&slots)) {
+                if f == Fixture::Grill
+                    && player
+                        .chef_connection(game.world(), panel.anchor)
+                        .devices
+                        .iter()
+                        .all(|d| d.at != at || d.grill != Some(kitchen::GrillMount::Pan))
+                {
+                    continue;
+                }
+                let op = r.operation();
+                let title = op.label().to_owned();
+                rows.push((title, site, prep(A::Operate(op))));
+            }
+        }
     }
     if player.chef_preparation(at).is_none()
         && player.rolling_board(at).is_none_or(|q| q.waiting == 0)
@@ -140,11 +207,28 @@ pub(super) fn choices(
                         .iter()
                         .any(|s| s.local && s.spoilage < 100 && input.accepts(s.state, s.item)),
                 });
-                let label = if let Some(need) = missing {
-                    format!("{} · 缺{}", rule.name, ingredient(*need))
-                } else {
-                    rule.name.to_owned()
+                if missing.is_some() {
+                    continue;
+                }
+                let verb = match process {
+                    Process::Mash => "捣泥",
+                    Process::WhiskEgg => "打散",
+                    Process::BeatEgg => "调蛋液",
+                    _ => match rule.site {
+                        Worksite::Steam => "上屉",
+                        Worksite::Stew => "入锅",
+                        Worksite::Pan => "放上煎盘",
+                        Worksite::Oven => "入炉",
+                        Worksite::Rolling => "包制",
+                        _ => match rule.steps[0].beat {
+                            Beat::Mix => "混合",
+                            Beat::Serve => "合盘",
+                            Beat::Press => "整形",
+                            _ => "摆放",
+                        },
+                    },
                 };
+                let label = verb.to_owned();
                 rows.push((
                     label,
                     icon,
@@ -197,26 +281,45 @@ pub(super) fn draw(
     at: BlockPosition,
     site: Item,
 ) {
-    case::surface(l, c, Fixture::at(game.world(), at), game.tick());
+    let mount = game
+        .survival()
+        .and_then(|p| {
+            p.chef_connection(game.world(), panel.anchor)
+                .devices
+                .into_iter()
+                .find(|d| d.at == at)
+        })
+        .and_then(|d| d.grill);
+    case::surface(l, c, Fixture::at(game.world(), at), mount);
     let rows = choices(l, game, panel, at, site);
-    if rows.is_empty() {
-        caption(
-            c,
-            l.rect(495., 229., 145., 23.),
-            "选择食材",
-            INK,
-            1.1,
-            false,
-        );
-        caption(
-            c,
-            l.rect(495., 256., 145., 25.),
-            "放入左侧格子",
-            INK,
-            0.98,
-            false,
-        );
-        return;
+    if let Some(p) = game.survival() {
+        if let Some(b) = p.chef_preparation(at) {
+            let r = product(l);
+            l.bevel(c, r, SLOT_FILL, true);
+            if let Some(stack) = b.output {
+                c.stack_with_size(r, stack, super::super::ItemIconSize::GuiSlot, None);
+            }
+            let status = if b.ready {
+                b.output
+                    .map_or_else(String::new, |s| name(s.item).to_string())
+            } else {
+                format!(
+                    "{}  {:.0}%",
+                    b.recipe.operation().label(),
+                    b.progress * 100.
+                )
+            };
+            caption(c, l.rect(327., 333., 154., 28.), &status, INK, 1.1, true);
+        } else if let Some(w) = p.rolling_board(at).filter(|w| w.waiting + w.sheets > 0) {
+            caption(
+                c,
+                l.rect(305., 339., 184., 26.),
+                &format!("待擀 {}    面皮 {}", w.waiting, w.sheets),
+                INK,
+                1.,
+                true,
+            );
+        }
     }
     for row in rows {
         if let Some(item) = row.item {
@@ -224,37 +327,14 @@ pub(super) fn draw(
             let active = l.over(row.r);
             l.bevel(c, row.r, if active { SELECTED } else { PAPER }, false);
             icon(c, [x + 4. * l.s, y + 2. * l.s, 30. * l.s, 30. * l.s], item);
-            let (title, missing) = row
-                .title
-                .split_once(" · ")
-                .map_or((row.title.as_str(), None), |(a, b)| (a, Some(b)));
             caption(
                 c,
-                [
-                    x + 36. * l.s,
-                    y,
-                    w - 39. * l.s,
-                    if missing.is_some() { h * 0.52 } else { h },
-                ],
-                title,
+                [x + 36. * l.s, y, w - 39. * l.s, h],
+                &row.title,
                 if active { WHITE } else { INK },
-                0.98,
+                1.,
                 false,
             );
-            if let Some(m) = missing {
-                caption(
-                    c,
-                    [x + 36. * l.s, y + h * 0.5, w - 39. * l.s, h * 0.47],
-                    m,
-                    if active {
-                        WHITE
-                    } else {
-                        [0.41, 0.16, 0.06, 1.]
-                    },
-                    0.87,
-                    false,
-                );
-            }
         } else {
             l.button(c, row.r, &row.title, false);
         }
@@ -333,7 +413,7 @@ pub(super) fn station(
                 false,
             );
         }
-        l.button(c, outlet(l), "收进暂存", true);
+        l.button(c, outlet(l), "拿起半成品", true);
         l.button(
             c,
             remove(l),
@@ -423,8 +503,6 @@ pub(super) fn station(
                 .map_or(String::new(), |v| format!("盛器 · {}", name(v))),
             _ => String::new(),
         }
-    } else if p.beat == Beat::Arrange {
-        "选择摆放位置".into()
     } else {
         String::new()
     };

@@ -27,7 +27,7 @@ pub struct SlotView {
     pub portion: Option<PreparationView>,
 }
 
-fn key(item: &Ingredient) -> Key {
+pub(super) fn key(item: &Ingredient) -> Key {
     match item {
         Ingredient::Raw(s) => Key::raw(s.item),
         Ingredient::Part(p) => Key {
@@ -36,7 +36,7 @@ fn key(item: &Ingredient) -> Key {
         },
     }
 }
-fn accepts(form: Inlet<'_>, row: &[Ingredient], extra: Key) -> bool {
+pub(super) fn accepts(form: Inlet<'_>, row: &[Ingredient], extra: Key) -> bool {
     let mut keys: Vec<_> = row.iter().map(key).collect();
     keys.push(extra);
     form.allows(&keys)

@@ -37,13 +37,22 @@ fn burns(i: Item) -> bool {
     i == Item::Charcoal || i.is_raw_log()
 }
 pub(crate) fn start_prep(g: &mut Game, at: BlockPosition, r: kitchen::PrepRecipe) {
+    if let Some(t) = r.skill()
+        && !g.survival().unwrap().chef_progress().mastered(t)
+    {
+        let owner = g
+            .survival()
+            .unwrap()
+            .kitchen_owner(g.world(), at)
+            .unwrap_or(at);
+        train(g, owner, t);
+    }
     let prep = |action| SurvivalAction::ChefPrep { at, action };
     let mut bag = g.survival().unwrap().inventory().slots().to_vec();
     let mut actions = vec![];
     for (item, n) in r.ingredients().chain(r.tools().iter().map(|&v| (v, 1))) {
         for _ in 0..n {
             actions.push(prep(Prep::Put {
-                recipe: r,
                 bag_slot: pick(&mut bag, |i| i == item),
                 all: false,
             }));
@@ -51,12 +60,11 @@ pub(crate) fn start_prep(g: &mut Game, at: BlockPosition, r: kitchen::PrepRecipe
     }
     if r.needs_fire() {
         actions.push(prep(Prep::Put {
-            recipe: r,
             bag_slot: pick(&mut bag, burns),
             all: false,
         }));
     }
-    actions.push(prep(Prep::Start(r)));
+    actions.push(prep(Prep::Operate(r.operation())));
     replay(g, actions, "备料已开始");
 }
 pub(super) fn set_dough(g: &mut Game, at: BlockPosition, all: bool) {
@@ -65,11 +73,7 @@ pub(super) fn set_dough(g: &mut Game, at: BlockPosition, all: bool) {
         g,
         SurvivalAction::ChefPrep {
             at,
-            action: Prep::Put {
-                recipe: kitchen::PrepRecipe::HandmadeNoodles,
-                bag_slot,
-                all,
-            },
+            action: Prep::Put { bag_slot, all },
         },
         "已放入工位",
     );
@@ -178,6 +182,15 @@ pub(super) fn station_step(
     op: W,
     outcome: &'static str,
 ) {
+    if let W::Load(process) = op
+        && !g
+            .survival()
+            .unwrap()
+            .chef_progress()
+            .mastered(process.skill())
+    {
+        train(g, t, process.skill());
+    }
     let rule = match op {
         W::Load(process) => process.rule(),
         W::Perform(_, _) => job(g, t, at).process().rule(),
@@ -445,8 +458,9 @@ fn a_drawer_a_bag_and_another_stove_never_supply_a_daily_job() {
     let a = t.checked_offset([0, 0, 1]).unwrap();
     let b = t.checked_offset([0, 0, -1]).unwrap();
     for stove in [a, b] {
-        place(&mut g, stove, Item::KitchenStewStove);
+        place(&mut g, stove, Item::KitchenBoilingPot);
     }
+    train(&mut g, t, kitchen::Technique::Heat);
     for item in [Item::Egg, Item::BoiledWaterCup, Item::Charcoal] {
         put_pantry(&mut g, t, item);
     }
@@ -552,12 +566,14 @@ fn oven_pan_and_pot_only_take_matching_inputs_from_the_same_drawer() {
     let grill = drawer.checked_offset([0, 0, -1]).unwrap();
     let stove = at.checked_offset([0, 0, 1]).unwrap();
     for (p, item) in [
-        (stove, Item::KitchenStewStove),
+        (stove, Item::KitchenBoilingPot),
         (oven, Item::KitchenOven),
-        (grill, Item::KitchenGrillStove),
+        (grill, Item::KitchenStove),
     ] {
         place(&mut game, p, item);
     }
+    train(&mut game, at, kitchen::Technique::Heat);
+    train(&mut game, at, kitchen::Technique::Turning);
     give(&mut game, Item::KitchenFryingPan, 1);
     aim_down(&mut game, grill);
     let pan = slot(&game, Item::KitchenFryingPan);
@@ -606,7 +622,7 @@ fn oven_pan_and_pot_only_take_matching_inputs_from_the_same_drawer() {
         &mut game,
         SurvivalAction::ChefPrep {
             at: oven,
-            action: Prep::Start(kitchen::PrepRecipe::Bread),
+            action: Prep::Operate(kitchen::PrepRecipe::Bread.operation()),
         },
         "备料已开始",
     );
@@ -619,4 +635,215 @@ fn oven_pan_and_pot_only_take_matching_inputs_from_the_same_drawer() {
     assert_eq!(out, stove);
     assert_eq!(drawer_count(&game, at, Item::Charcoal), 1);
     assert!(game.survival().unwrap().chef_preparation(oven).is_some());
+}
+
+fn touch(g: &mut Game, t: BlockPosition, slot: kitchen::HandSlot, right: bool) {
+    operation(g, t, Cook::Touch { slot, right }, "");
+}
+#[test]
+fn lone_board_picks_up_splits_and_keeps_a_cut_when_the_counter_connects() {
+    use kitchen::HandSlot as H;
+    let mut g = camp();
+    let counter = BlockPosition([7, 1, 8]);
+    let board = BlockPosition([7, 2, 8]);
+    place(&mut g, counter, Item::KitchenCounter);
+    place(&mut g, board, Item::KitchenPrepBoard);
+    give(&mut g, Item::Cucumber, 5);
+    let bag = slot(&g, Item::Cucumber);
+    touch(&mut g, board, H::Bag(bag), true);
+    let hand = |g: &Game, at| g.survival().unwrap().chef_room(at).unwrap().cursor();
+    assert_eq!(hand(&g, board).unwrap().stack.count, 3);
+    assert_eq!(count(&g, Item::Cucumber), 2);
+    touch(&mut g, board, H::Board(board), false);
+    assert_eq!(hand(&g, board).unwrap().stack.count, 2);
+    touch(&mut g, board, H::Bag(bag), false);
+    assert_eq!(count(&g, Item::Cucumber), 4);
+    cut_button(&mut g, board, board, false);
+    strike_cut(&mut g, board, board, 0);
+    let t = BlockPosition([7, 1, 7]);
+    place(&mut g, t, Item::KitchenTable);
+    advance(&mut g, 10);
+    assert_eq!(
+        g.survival().unwrap().kitchen_owner(g.world(), board),
+        Some(t)
+    );
+    touch(&mut g, t, H::Board(board), false);
+    let state = kitchen::PreparationState::Cut(kitchen::CutStyle::Slice);
+    assert_eq!(hand(&g, t).unwrap().portion.unwrap().state, state);
+    operation(
+        &mut g,
+        t,
+        Cook::Touch {
+            slot: H::Bag(bag),
+            right: false,
+        },
+        "半成品只能放回本厨房",
+    );
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&g).unwrap();
+    let mut g = store.load().unwrap().unwrap();
+    assert_eq!(hand(&g, t).unwrap().portion.unwrap().state, state);
+    touch(&mut g, t, H::Inlet(t, None), false);
+    assert_eq!(
+        g.survival().unwrap().chef_inputs(t)[0]
+            .portion
+            .unwrap()
+            .state,
+        state
+    );
+    touch(&mut g, t, H::Inlet(t, Some(0)), false);
+    operation(&mut g, t, Cook::Settle, "");
+    assert!(hand(&g, t).is_none());
+    assert_eq!(
+        g.survival().unwrap().chef_preparations(g.world(), t).len(),
+        1
+    );
+}
+
+#[test]
+fn a_bowl_matches_actual_materials_and_returns_output_to_the_hand() {
+    use kitchen::HandSlot as H;
+    let mut g = camp();
+    let b = BlockPosition([7, 2, 8]);
+    place(&mut g, BlockPosition([7, 1, 8]), Item::KitchenCounter);
+    place(&mut g, b, Item::KitchenMixingBowl);
+    let prep = |action| SurvivalAction::ChefPrep { at: b, action };
+    let mix = prep(Prep::Operate(kitchen::PrepOperation::Mix));
+    give(&mut g, Item::FineFlour, 2);
+    give(&mut g, Item::BoiledWaterCup, 1);
+    let add = |g: &mut Game, it| {
+        let i = slot(g, it);
+        touch(g, b, H::Bag(i), false);
+        touch(g, b, H::Inlet(b, None), false);
+    };
+    add(&mut g, Item::FineFlour);
+    action(&mut g, mix, "请核对工位上的用料");
+    add(&mut g, Item::BoiledWaterCup);
+    action(&mut g, mix, "请先练习对应技法");
+    train(&mut g, b, kitchen::Technique::Assembly);
+    action(&mut g, mix, "备料已开始");
+    advance(&mut g, 130);
+    action(&mut g, prep(Prep::Pickup { right: true }), "");
+    assert_eq!(count(&g, Item::DirectDough), 0);
+    assert_eq!(
+        g.survival()
+            .unwrap()
+            .chef_room(b)
+            .unwrap()
+            .cursor()
+            .unwrap()
+            .stack
+            .item,
+        Item::DirectDough
+    );
+    operation(&mut g, b, Cook::Settle, "");
+    assert_eq!(count(&g, Item::DirectDough), 1);
+    action(&mut g, prep(Prep::Pickup { right: false }), "");
+    operation(&mut g, b, Cook::Settle, "");
+    assert_eq!(count(&g, Item::DirectDough), 2);
+}
+#[test]
+fn deep_pot_on_its_own_and_on_a_stove_has_distinct_bounds() {
+    use kitchen::Fixture as F;
+    let mut g = camp();
+    let at = BlockPosition([7, 1, 7]);
+    give(&mut g, Item::KitchenBoilingPot, 1);
+    aim_down(&mut g, BlockPosition([7, 0, 7]));
+    let s = slot(&g, Item::KitchenBoilingPot);
+    action(&mut g, SurvivalAction::Place(s), "Block placed");
+    assert_eq!(F::at(g.world(), at), Some(F::Pot));
+    assert_eq!(F::Pot.height(), 0.5);
+    let stove = BlockPosition([7, 1, 8]);
+    place(&mut g, stove, Item::KitchenBoilingPot);
+    assert_eq!(F::at(g.world(), stove), Some(F::Stew));
+    assert_eq!(F::Stew.height(), 21. / 16.);
+    place(&mut g, BlockPosition([7, 2, 8]), Item::KitchenSteamer);
+    aim_down(&mut g, BlockPosition([7, 2, 8]));
+    assert_eq!(F::at(g.world(), BlockPosition([7, 2, 8])), Some(F::Steamer));
+}
+
+#[test]
+fn local_appliances_and_removable_mounts_need_no_hub_or_recipe() {
+    use kitchen::Fixture as F;
+    let mut game = camp();
+    let counter = BlockPosition([7, 1, 6]);
+    let board = BlockPosition([7, 2, 6]);
+    let stove = BlockPosition([8, 1, 6]);
+    place(&mut game, counter, Item::KitchenCounter);
+    place(&mut game, board, Item::KitchenPrepBoard);
+    place(&mut game, stove, Item::KitchenBoilingPot);
+    give(&mut game, Item::KitchenFryingPan, 1);
+    aim_down(&mut game, stove);
+    let pan = slot(&game, Item::KitchenFryingPan);
+    action(&mut game, SurvivalAction::Load(pan), "已安装煎烤附件");
+    assert_eq!(count(&game, Item::KitchenBoilingPot), 1);
+    assert_eq!(F::at(game.world(), stove), Some(F::Grill));
+    let pot = slot(&game, Item::KitchenBoilingPot);
+    action(&mut game, SurvivalAction::Load(pot), "已装上厨房煮锅");
+    assert_eq!(count(&game, Item::KitchenFryingPan), 1);
+    let separate = BlockPosition([6, 1, 6]);
+    give(&mut game, Item::KitchenBoilingPot, 1);
+    aim_down(&mut game, BlockPosition([6, 0, 6]));
+    let pot = slot(&game, Item::KitchenBoilingPot);
+    action(&mut game, SurvivalAction::Place(pot), "Block placed");
+    assert_eq!(F::at(game.world(), separate), Some(F::Pot));
+    place(&mut game, BlockPosition([9, 1, 6]), Item::KitchenBoilingPot);
+    place(&mut game, BlockPosition([9, 2, 6]), Item::KitchenSteamer);
+    train(&mut game, board, kitchen::Technique::Cutting);
+    train(&mut game, stove, kitchen::Technique::Heat);
+    for item in [
+        Item::Pork,
+        Item::Cucumber,
+        Item::Egg,
+        Item::BoiledWaterCup,
+        Item::Charcoal,
+        Item::KitchenSkewers,
+    ] {
+        give(&mut game, item, 1);
+    }
+    assert!(game.survival().unwrap().chef_requested_recipe().is_none());
+    if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
+        let out = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&out).unwrap();
+        WorldStore::open(&out.join("modules.sqlite3"))
+            .unwrap()
+            .save(&game)
+            .unwrap();
+    }
+    let pork = slot(&game, Item::Pork);
+    use kitchen::HandSlot as H;
+    touch(&mut game, board, H::Bag(pork), false);
+    touch(&mut game, board, H::Board(board), false);
+    action(
+        &mut game,
+        SurvivalAction::ChefPrep {
+            at: board,
+            action: Prep::Operate(kitchen::PrepOperation::Trim),
+        },
+        "备料已开始",
+    );
+    advance(&mut game, 66);
+    assert_eq!(
+        game.survival()
+            .unwrap()
+            .chef_preparation(board)
+            .unwrap()
+            .output
+            .unwrap()
+            .item,
+        Item::PorkRibs
+    );
+    let egg = slot(&game, Item::Egg);
+    touch(&mut game, stove, H::Bag(egg), false);
+    touch(&mut game, stove, H::Inlet(stove, None), false);
+    aim_down(&mut game, stove);
+    let pan = slot(&game, Item::KitchenFryingPan);
+    action(
+        &mut game,
+        SurvivalAction::Load(pan),
+        "请先清空灶上用料和成品",
+    );
+    assert_eq!(F::at(game.world(), stove), Some(F::Stew));
+    assert_eq!(count(&game, Item::KitchenFryingPan), 1);
 }

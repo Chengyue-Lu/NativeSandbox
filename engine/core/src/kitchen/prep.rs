@@ -13,19 +13,15 @@ pub use rolling::RollingView;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
-    Put {
-        recipe: Recipe,
-        bag_slot: usize,
-        all: bool,
-    },
+    Put { bag_slot: usize, all: bool },
     Take(usize),
-    Roll {
-        all: bool,
-    },
+    Roll { all: bool },
+    TakeSheet,
     StoreSheets,
     CutNoodles,
-    Start(Recipe),
+    Operate(Operation),
     Collect(usize),
+    Pickup { right: bool },
     Continue,
     Cancel,
 }
@@ -122,6 +118,141 @@ preparations! {
     StrawberryPastry, Oven, 1100, [StrawberryPastryDough*1], [StrawberryPastry*1], [];
 }
 
+/// A player chooses a physical action. Recipes are derived from the
+/// contents of the device, including raw forms and accessory tools.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Operation {
+    ShapePlate,
+    ShapeTray,
+    ShapeCup,
+    Joint,
+    Mince,
+    Trim,
+    Crumb,
+    Press,
+    Mix,
+    Cut,
+    Raise,
+    Brew,
+    Cure,
+    Age,
+    Heat,
+    Cool,
+    Fry,
+    Bake,
+}
+impl Operation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ShapePlate => "塑盘",
+            Self::ShapeTray => "塑烤盘",
+            Self::ShapeCup => "塑盅",
+            Self::Joint => "分切",
+            Self::Mince => "剁馅",
+            Self::Trim => "剔骨",
+            Self::Crumb => "切碎",
+            Self::Press => "压制",
+            Self::Mix => "搅拌",
+            Self::Cut => "切面",
+            Self::Raise => "发酵",
+            Self::Brew => "封桶开酿",
+            Self::Cure => "封存",
+            Self::Age => "上架熟成",
+            Self::Heat => "点火熬制",
+            Self::Cool => "静置冷凝",
+            Self::Fry => "点火煎制",
+            Self::Bake => "开炉烘烤",
+        }
+    }
+}
+impl Recipe {
+    pub fn operation(self) -> Operation {
+        use Recipe::*;
+        match self {
+            ShapeDinnerPlate => Operation::ShapePlate,
+            ShapeBakingTray => Operation::ShapeTray,
+            ShapeRamekin => Operation::ShapeCup,
+            ChickenLeg => Operation::Joint,
+            BeefMince | PorkMince => Operation::Mince,
+            PorkRibs => Operation::Trim,
+            BreadCrumbs => Operation::Crumb,
+            BeefPatty | Tofu | PotatoStarch => Operation::Press,
+            DirectDough | BurgerSauce | BurgerSauceAged => Operation::Mix,
+            HandmadeNoodles => Operation::Cut,
+            HalfRisen | FullyRisen | NaturallyRisen | FirstStarter | RenewStarter | BrewStarter => {
+                Operation::Raise
+            }
+            RiceWine | LightVinegar | AgedVinegar | SoyPaste | SoySauce => Operation::Brew,
+            CenturyEgg | FermentedCabbage => Operation::Cure,
+            Aging => Operation::Age,
+            Cheese | Nigari | CurdleSoy | ChickenStock | BeefStock | PorkStock | MuttonStock
+            | TomatoSauce => Operation::Heat,
+            ChickenJelly | BeefJelly | PorkJelly | MuttonJelly | SoupJelly => Operation::Cool,
+            CookedHam | ScallionOil | ChiliOil => Operation::Fry,
+            Bread | StrawberryPastry => Operation::Bake,
+        }
+    }
+    pub fn skill(self) -> Option<super::Technique> {
+        use super::Technique::*;
+        Some(match self.fixture() {
+            Fixture::Board
+                if matches!(
+                    self,
+                    Recipe::ShapeDinnerPlate | Recipe::ShapeBakingTray | Recipe::ShapeRamekin
+                ) =>
+            {
+                return None;
+            }
+            Fixture::Board => Cutting,
+            Fixture::Grill => Turning,
+            Fixture::Stew | Fixture::Oven => Heat,
+            Fixture::Bowl
+            | Fixture::Rolling
+            | Fixture::TofuPress
+            | Fixture::Brewery
+            | Fixture::Fermenter => Assembly,
+            _ => return None,
+        })
+    }
+    pub fn is_continuation(self) -> bool {
+        matches!(self, Self::AgedVinegar | Self::FullyRisen)
+    }
+    pub fn matches(self, slots: &[super::SlotView]) -> bool {
+        if self.is_continuation() || slots.is_empty() || slots.iter().any(|v| v.portion.is_some()) {
+            return false;
+        }
+        let mut raw: Vec<_> = slots.iter().map(|v| v.stack.item).collect();
+        for (item, count) in self
+            .ingredients()
+            .chain(self.tools().iter().map(|&t| (t, 1)))
+        {
+            for _ in 0..count {
+                let Some(i) = raw.iter().position(|&v| v == item) else {
+                    return false;
+                };
+                raw.swap_remove(i);
+            }
+        }
+        if self.needs_fire() {
+            if let Some(i) = raw
+                .iter()
+                .position(|&v| v == Item::Charcoal || v.is_raw_log())
+            {
+                raw.swap_remove(i);
+            }
+        }
+        raw.is_empty()
+            || (self == Self::HandmadeNoodles && raw.iter().all(|v| *v == Item::DirectDough))
+    }
+    pub fn resolve(site: Fixture, op: Operation, slots: &[super::SlotView]) -> Option<Self> {
+        let mut found = Self::for_station(site).filter(|r| r.operation() == op && r.matches(slots));
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
+    }
+    pub fn all() -> impl Iterator<Item = Self> {
+        DEFINITIONS.iter().map(|entry| entry.recipe)
+    }
+}
 impl Recipe {
     fn definition(self) -> &'static Definition {
         &DEFINITIONS[self as usize]
@@ -255,6 +386,7 @@ impl Batch {
             for &ingredient in self.recipe.definition().outputs {
                 let continuation = original.filter(|stack| {
                     self.recipe == Recipe::AgedVinegar && stack.item == Item::LightRiceVinegar
+                        || self.recipe == Recipe::FullyRisen && stack.item == Item::HalfRisenDough
                 });
                 let mut stack = Stack::new(
                     ingredient.item,
@@ -351,6 +483,17 @@ impl Batch {
         &mut self,
         inventory: &mut Inventory,
     ) -> Result<&'static str, &'static str> {
+        if self.done() && self.recipe == Recipe::HalfRisen && !self.outputs.is_empty() {
+            self.recipe = Recipe::FullyRisen;
+            self.progress = Recipe::HalfRisen.ticks() * 4;
+            self.required = self.recipe.ticks() * 4;
+            self.inputs.extend(
+                self.outputs
+                    .drain(..)
+                    .map(|s| inventory.food.relocate(s, Storage::Working)),
+            );
+            return Ok("余量继续发酵");
+        }
         if !self.done() || self.recipe != Recipe::LightVinegar || self.outputs.is_empty() {
             return Err("取走部分清香米醋后，余量可继续酿造");
         }
@@ -370,6 +513,7 @@ impl Batch {
 
 #[derive(Clone, Copy, Debug)]
 pub struct View {
+    pub output: Option<Stack>,
     pub recipe: Recipe,
     pub progress: f32,
     pub ready: bool,
@@ -401,12 +545,53 @@ impl Preparations {
             .ok()?;
         let batch = &self.batches[i];
         Some(View {
+            output: batch
+                .outputs
+                .first()
+                .or(batch.returns.first().filter(|_| batch.done()))
+                .copied(),
             recipe: batch.recipe,
             progress: batch.progress as f32 / batch.required as f32,
             ready: batch.done(),
         })
     }
 
+    pub(crate) fn take_output(
+        &mut self,
+        at: BlockPosition,
+        right: bool,
+    ) -> Result<(Stack, Recipe), &'static str> {
+        let i = self
+            .batches
+            .binary_search_by_key(&at, |b| b.at)
+            .map_err(|_| "没有加工结果")?;
+        let batch = &mut self.batches[i];
+        if !batch.done() {
+            return Err("还在加工");
+        }
+        let items = if batch.outputs.is_empty() {
+            &mut batch.returns
+        } else {
+            &mut batch.outputs
+        };
+        let first = items.first_mut().ok_or("没有待取物品")?;
+        let qty = if right {
+            first.count.div_ceil(2)
+        } else {
+            first.count
+        };
+        let out = first.with_count(qty);
+        if first.count == qty {
+            items.remove(0);
+        } else {
+            *first = first.food_suffix(qty);
+        }
+        let r = batch.recipe;
+        if batch.outputs.is_empty() && batch.returns.is_empty() {
+            self.batches.remove(i);
+        }
+        Ok((out, r))
+    }
     pub(crate) fn busy(&self, at: BlockPosition) -> bool {
         self.at(at).is_some() || self.rollers.iter().any(|r| r.at == at && r.busy())
     }
@@ -444,15 +629,11 @@ impl Preparations {
     ) -> Result<&'static str, &'static str> {
         let index = self.batches.binary_search_by_key(&at, |batch| batch.at);
         match action {
-            Action::Put {
-                recipe,
-                bag_slot,
-                all,
-            } => {
+            Action::Put { bag_slot, all } => {
                 if self.busy(at) {
                     return Err("请先完成并取走本批");
                 }
-                if recipe.fixture() != site {
+                if Recipe::for_station(site).next().is_none() {
                     return Err("这里没有备料工位");
                 }
                 if !inventory.held(bag_slot).is_some_and(|s| {
@@ -465,13 +646,15 @@ impl Preparations {
                     bag_slot,
                     inventory,
                     all,
-                    super::Inlet::Prep(recipe),
+                    super::Inlet::Idle(Some(site)),
                 );
             }
             Action::Take(slot) => return self.inputs.take_raw(at, slot, inventory),
             _ => {}
         }
-        if let Action::Start(recipe) = action {
+        if let Action::Operate(op) = action {
+            let slots = self.inputs.view(at, &inventory.food);
+            let recipe = Recipe::resolve(site, op, &slots).ok_or("这组材料和操作无法加工")?;
             if self.rollers.iter().any(|r| r.at == at && r.busy()) {
                 return Err("请先擀完当前一批");
             }
@@ -493,8 +676,10 @@ impl Preparations {
             | Action::Take(_)
             | Action::Roll { .. }
             | Action::CutNoodles
+            | Action::TakeSheet
             | Action::StoreSheets
-            | Action::Start(_) => {
+            | Action::Pickup { .. }
+            | Action::Operate(_) => {
                 unreachable!()
             }
         };
@@ -629,7 +814,7 @@ mod tests {
                 0,
                 &mut inventory,
                 false,
-                super::super::Inlet::Prep(Recipe::Aging),
+                super::super::Inlet::Idle(Some(Recipe::Aging.fixture())),
             )
             .unwrap();
         let mut batch = Batch::new(rack, Recipe::Aging, &mut inventory, &mut trays).unwrap();
@@ -665,7 +850,7 @@ mod tests {
                     slot,
                     &mut inventory,
                     true,
-                    super::super::Inlet::Prep(Recipe::LightVinegar),
+                    super::super::Inlet::Idle(Some(Recipe::LightVinegar.fixture())),
                 )
                 .unwrap();
         }

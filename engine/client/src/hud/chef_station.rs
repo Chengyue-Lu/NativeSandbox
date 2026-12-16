@@ -133,7 +133,7 @@ pub(super) fn action(
             let held = press
                 .filter(|(_, p)| inside(l.gesture(), *p))
                 .map_or(0., |(start, _)| start.elapsed().as_secs_f32() * 0.5);
-            center(c, l.rect(311., 228., 320., 21.), "按住蓄力，松开成形", INK);
+            center(c, l.rect(311., 228., 320., 21.), "压制", INK);
             l.bevel(c, [x, y + h * 0.42, w, h * 0.20], SLOT_FILL, true);
             for (a, b, color) in [(0.41, 0.89, BLUE), (0.55, 0.75, GOLD)] {
                 c.rect(x + w * a, y + h * 0.42, w * (b - a), h * 0.2, color)
@@ -148,7 +148,6 @@ pub(super) fn action(
         }
         Beat::Arrange => {
             case::platter(l, c);
-            center(c, l.rect(311., 319., 320., 20.), "选择摆放位置", HELP);
         }
         Beat::Cut => return,
         _ => {

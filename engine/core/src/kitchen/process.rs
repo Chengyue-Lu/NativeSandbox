@@ -243,6 +243,20 @@ processes! {
 // The pan has one ordinary work cost. Splits, rhythm windows and cross-device
 // deadlines are properties of a challenge, never of an ingredient.
 impl Process {
+    pub fn skill(self) -> super::Technique {
+        use super::Worksite::*;
+        if let Output::Dish(d) = self.rule().result
+            && let Some(t) = d.definition().techniques.first()
+        {
+            return *t;
+        }
+        match self.rule().site {
+            Pan => super::Technique::Turning,
+            Stew | Steam | Oven => super::Technique::Heat,
+            Board => super::Technique::Cutting,
+            Table | Rolling => super::Technique::Assembly,
+        }
+    }
     pub const fn total_heat_ms(self) -> u32 {
         match self {
             Self::Sear => 31500,

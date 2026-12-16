@@ -31,6 +31,23 @@ pub struct StationJob {
 }
 
 impl StationJob {
+    pub(super) fn pickup(&self, owner: BlockPosition) -> Result<tray::Ingredient, &'static str> {
+        if !self.ready() {
+            return Err("工序尚未完成");
+        }
+        if let Some(meal) = self.serving {
+            return Ok(tray::Ingredient::Raw(meal));
+        }
+        let Output::Intermediate(state) = self.process.rule().result else {
+            return Err("没有可取物品");
+        };
+        Ok(tray::Ingredient::Part(Preparation {
+            owner,
+            state,
+            inputs: self.items.clone(),
+            vessel: self.vessel,
+        }))
+    }
     pub fn at(&self) -> BlockPosition {
         self.at
     }
@@ -168,7 +185,7 @@ pub(super) fn can_use(
         return false;
     }
     let Some(f) = site.fixture() else {
-        return at == owner;
+        return at == owner && !connection.devices.iter().any(|d| d.at == owner);
     };
     connection.devices.iter().any(|dev| {
         dev.at == at
@@ -209,6 +226,9 @@ impl Room {
                 return Err("这件厨具正在使用");
             }
             let rule = process.rule();
+            if !progress.mastered(process.skill()) {
+                return Err("请先完成菜谱所需技法练习");
+            }
             if !can_use(pantry.connection, owner, at, rule.site) {
                 return Err("当前工位或附件不匹配");
             }

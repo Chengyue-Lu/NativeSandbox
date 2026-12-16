@@ -442,11 +442,18 @@ fn make_second_stove(
     craft(
         game,
         CraftingStation::AdvancedTable(*advanced),
-        Item::KitchenStewStove,
+        Item::KitchenStove,
+    );
+    craft(
+        game,
+        CraftingStation::AdvancedTable(*advanced),
+        Item::KitchenBoilingPot,
     );
     let delta = std::array::from_fn(|axis| table.0[axis] - stove.0[axis]);
     let next = table.checked_offset(delta).unwrap();
-    place(game, next, Item::KitchenStewStove);
+    place(game, next, Item::KitchenStove);
+    assert!(aim(game, next, false));
+    use_item(game, Item::KitchenBoilingPot, "已装上厨房煮锅");
     assert_eq!(
         kitchen::Connection::from_fixture(game.world(), next).owner(),
         Some(*table)

@@ -1363,6 +1363,10 @@ const NAMES: &[&str] = &[
     "sandbox:kitchen_dining_table_east",
     "sandbox:kitchen_dining_table_south",
     "sandbox:kitchen_dining_table_west",
+    "sandbox:kitchen_boiling_pot",
+    "sandbox:kitchen_boiling_pot_east",
+    "sandbox:kitchen_boiling_pot_south",
+    "sandbox:kitchen_boiling_pot_west",
     "sandbox:wild_spring_onion",
     "sandbox:spring_onion_crop",
     "sandbox:spring_onion_young",
@@ -1646,7 +1650,12 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
     }
 
     if let Some((fixture, _)) = crate::kitchen::Fixture::decode(state) {
-        return [[0.0; 3], [1.0, fixture.height(), 1.0]];
+        let y = if fixture == crate::kitchen::Fixture::Steamer {
+            5. / 16.
+        } else {
+            0.
+        };
+        return [[0., y, 0.], [1.0, y + fixture.height(), 1.0]];
     }
     if let Some(stage) = crop_stage {
         if matches!(
@@ -2366,8 +2375,8 @@ items! {
     KitchenCounter => ("sandbox:kitchen_counter", Workstation),
     KitchenCounterDrawer => ("sandbox:kitchen_counter_drawer", Workstation),
     KitchenCabinet => ("sandbox:kitchen_cabinet", Workstation),
-    KitchenStewStove => ("sandbox:kitchen_stew_stove", Workstation),
-    KitchenGrillStove => ("sandbox:kitchen_grill_stove", Workstation),
+    KitchenBoilingPot => ("sandbox:kitchen_boiling_pot", Material),
+    KitchenStove => ("sandbox:kitchen_grill_stove", Workstation),
     KitchenOven => ("sandbox:kitchen_oven", Workstation),
     KitchenPrepBoard => ("sandbox:kitchen_prep_board", Workstation),
     KitchenMixingBowl => ("sandbox:kitchen_mixing_bowl", Workstation),
@@ -2572,8 +2581,8 @@ impl Item {
             Self::KitchenCounter => "Kitchen counter",
             Self::KitchenCounterDrawer => "Kitchen counter with drawer",
             Self::KitchenCabinet => "Kitchen cabinet",
-            Self::KitchenStewStove => "Stewing stove",
-            Self::KitchenGrillStove => "Kitchen grill",
+            Self::KitchenBoilingPot => "Kitchen boiling pot",
+            Self::KitchenStove => "Kitchen stove",
             Self::KitchenOven => "Kitchen oven",
             Self::KitchenPrepBoard => "Kitchen preparation board",
             Self::KitchenMixingBowl => "Mixing bowl",

@@ -162,7 +162,7 @@ impl Key {
 pub enum Inlet<'a> {
     Idle(Option<Fixture>),
     Running(&'a StationJob),
-    Prep(PrepRecipe),
+
     Challenge(Recipe),
 }
 
@@ -280,19 +280,6 @@ impl Inlet<'_> {
                     vec![day(job.process(), Some(job), false)]
                 }
             }
-            Self::Prep(r) => {
-                let mut rows = vec![prep(r)];
-                if r == PrepRecipe::HandmadeNoodles {
-                    let mut sheet = vec![];
-                    put(
-                        &mut sheet,
-                        Some(Fixture::Rolling),
-                        Input::Ready(State::Sheet),
-                    );
-                    rows.push(sheet);
-                }
-                rows
-            }
             Self::Idle(site) => {
                 let mut rows = vec![];
                 for &p in Process::ALL {
@@ -348,15 +335,6 @@ impl Inlet<'_> {
             .filter_map(|p| match_pattern(p, &row))
             .collect();
         if choices.is_empty() {
-            if let Self::Prep(r) = self {
-                // Changing the highlighted recipe must never fan a stack out
-                // into one control per unit or hide what is already on the board.
-                return Self::Idle(Some(r.fixture()))
-                    .ports(slots)
-                    .into_iter()
-                    .filter(|p| p.count > 0)
-                    .collect();
-            }
             // A player may switch a tab or a preparation while materials
             // are still there. Nothing becomes invisible or irretrievable.
             return row
@@ -370,9 +348,7 @@ impl Inlet<'_> {
                 })
                 .collect();
         }
-        if matches!(self, Self::Challenge(_) | Self::Running(_) | Self::Prep(_))
-            || choices.len() == 1
-        {
+        if matches!(self, Self::Challenge(_) | Self::Running(_)) || choices.len() == 1 {
             return choices.into_iter().next().unwrap();
         }
         // A raw board input can have multiple equivalent preparations,
@@ -416,7 +392,6 @@ impl Inlet<'_> {
                 continue;
             }
             let wanted = match kind {
-                PortKind::Tool if row.is_empty() => 0,
                 PortKind::Food | PortKind::Filling => max.min(group.len() + 1),
                 _ => max,
             };
@@ -544,11 +519,11 @@ mod tests {
                 if recipe.needs_fire() {
                     pieces.push(Item::Charcoal);
                 }
-                let plan = Inlet::Prep(recipe);
+                let plan = Inlet::Idle(Some(fixture));
                 let expected = recipe.ingredients().count()
                     + recipe.tools().len()
                     + usize::from(recipe.needs_fire());
-                assert_eq!(plan.ports(&[]).len(), expected, "{recipe:?}");
+                assert_eq!(prep(recipe).len(), expected, "{recipe:?}");
                 for reverse in [false, true] {
                     if reverse {
                         pieces.reverse();
@@ -557,7 +532,18 @@ mod tests {
                     for &i in &pieces {
                         place(plan, &mut slots, raw_unit(i));
                     }
-                    assert_eq!(plan.ports(&slots).len(), expected, "{recipe:?}");
+                    assert_eq!(
+                        plan.ports(&slots).iter().filter(|p| p.count > 0).count(),
+                        expected,
+                        "{recipe:?}"
+                    );
+                    if !recipe.is_continuation() {
+                        assert_eq!(
+                            PrepRecipe::resolve(fixture, recipe.operation(), &slots),
+                            Some(recipe),
+                            "{recipe:?}"
+                        );
+                    }
                     let keys = slots.iter().map(Key::view).collect::<Vec<_>>();
                     assert!(Inlet::Idle(Some(fixture)).allows(&keys), "{recipe:?}");
                 }

@@ -97,6 +97,13 @@ impl Preparations {
         }
         Ok("开始擀皮")
     }
+    pub(crate) fn take_sheet(&mut self, at: BlockPosition) -> Result<Stack, &'static str> {
+        self.rollers
+            .iter_mut()
+            .find(|r| r.at == at)
+            .and_then(|r| r.finished.pop())
+            .ok_or("没有擀好的面皮")
+    }
     pub(crate) fn store_sheets(
         &mut self,
         at: BlockPosition,
@@ -157,9 +164,7 @@ impl Preparations {
         let input = if let Some(portion) = local {
             portion
         } else {
-            let owner = Connection::from_fixture(world, at)
-                .owner()
-                .ok_or("先在板上擀一份面皮")?;
+            let owner = Connection::from_fixture(world, at).owner().unwrap_or(at);
             let mut row = self.inputs.at(at).to_vec();
             let n=row.iter().position(|v|matches!(v,tray::Ingredient::Part(p) if p.view(owner,0).local && p.view(owner,0).state==crate::kitchen::PreparationState::Sheet && inventory.food.fresh_enough(p.contents()[0]))).ok_or("请把面皮放到揉面板")?;
             let tray::Ingredient::Part(part) = row.remove(n) else {

@@ -459,7 +459,8 @@ fn install_first_kitchen(
         Item::KitchenTable,
         Item::KitchenCounter,
         Item::KitchenPrepBoard,
-        Item::KitchenStewStove,
+        Item::KitchenStove,
+        Item::KitchenBoilingPot,
     ] {
         assert!(aim(game, advanced, false));
         craft(game, station, item);
@@ -482,7 +483,9 @@ fn install_first_kitchen(
     let stove = table.checked_offset([-dz, 0, dx]).unwrap();
     place(game, counter, Item::KitchenCounter);
     place(game, board, Item::KitchenPrepBoard);
-    place(game, stove, Item::KitchenStewStove);
+    place(game, stove, Item::KitchenStove);
+    assert!(aim(game, stove, false));
+    use_item(game, Item::KitchenBoilingPot, "已装上厨房煮锅");
     for fixture in [board, stove] {
         assert_eq!(
             kitchen::Connection::from_fixture(game.world(), fixture).owner(),

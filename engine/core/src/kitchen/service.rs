@@ -12,6 +12,8 @@ use super::{
 };
 
 mod board;
+mod cursor;
+pub use cursor::HandSlot;
 mod intake;
 pub(crate) mod tray;
 pub use tray::{SlotView, Source};
@@ -63,6 +65,11 @@ pub enum BoardSource {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
+    Touch {
+        slot: HandSlot,
+        right: bool,
+    },
+    Settle,
     Pack {
         recipe: Recipe,
         source: Source,
@@ -740,6 +747,8 @@ struct Queue {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Room {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hand: Option<cursor::Hand>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     boards: Vec<board::BoardJob>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1147,23 +1156,88 @@ impl Service {
         old
     }
 
-    pub(crate) fn daily_busy(&self, at: BlockPosition) -> bool {
+    pub(crate) fn return_local_vessels(&mut self, at: BlockPosition, inv: &mut Inventory) {
+        let Some(r) = self.rooms.iter_mut().find(|r| r.anchor == at) else {
+            return;
+        };
+        for s in &mut r.stock.vessels {
+            if s.is_some_and(|stack| inv.deposit_whole(stack)) {
+                *s = None;
+            }
+        }
+        r.returns.retain(|s| !inv.deposit_whole(*s));
+    }
+    pub(crate) fn raw_board(&self, at: BlockPosition) -> Option<Stack> {
         self.rooms
             .iter()
-            .any(|room| room.is_cutting(at) || room.job(at).is_some())
+            .flat_map(|r| r.boards.iter())
+            .find(|b| b.at == at)?
+            .raw()
+    }
+    pub(crate) fn consume_raw_board(&mut self, at: BlockPosition) {
+        for r in &mut self.rooms {
+            r.boards.retain(|b| b.at != at);
+        }
+    }
+    pub(crate) fn daily_busy(&self, at: BlockPosition) -> bool {
+        self.rooms.iter().any(|room| {
+            room.is_cutting(at)
+                || room.job(at).is_some()
+                || room.anchor == at && room.hand.is_some()
+        })
     }
     pub(crate) fn busy(&self, at: BlockPosition) -> bool {
         self.rooms.iter().any(|room| room.occupied(at))
     }
 
     pub(crate) fn connection(&self, world: &World<DenseSection>, at: BlockPosition) -> Connection {
-        let mut connection = Connection::scan(world, at);
+        let mut connection = if let Some(f) = super::Fixture::at(world, at).filter(|f| f.cooks()) {
+            Connection::single(world, at, f)
+        } else {
+            Connection::scan(world, at)
+        };
         for device in &mut connection.devices {
             device.grill = self.mount(device.at);
         }
         connection
     }
 
+    pub(crate) fn follow_device(&mut self, at: BlockPosition, owner: BlockPosition) {
+        if let Some(i) = self
+            .rooms
+            .iter()
+            .position(|r| r.anchor != owner && (r.is_cutting(at) || r.job(at).is_some()))
+        {
+            let from = &mut self.rooms[i];
+            let job = from
+                .jobs
+                .iter()
+                .position(|j| j.at() == at)
+                .map(|n| from.jobs.remove(n));
+            let board = from
+                .boards
+                .iter()
+                .position(|j| j.at == at)
+                .map(|n| from.boards.remove(n));
+            let target = self.ensure_room(owner);
+            target.boards.extend(board);
+            target.jobs.extend(job);
+        }
+    }
+    pub(crate) fn local_owner(
+        world: &World<DenseSection>,
+        at: BlockPosition,
+    ) -> Option<BlockPosition> {
+        let f = super::Fixture::at(world, at).filter(|f| f.cooks())?;
+        let attached = Connection::from_fixture(world, at);
+        if f == super::Fixture::Cabinet || !attached.devices.iter().any(|d| d.at == at) {
+            return Some(at);
+        }
+        if attached.conflicted() {
+            return None;
+        }
+        Some(attached.owner().unwrap_or(at))
+    }
     pub(crate) fn active_room_for(&self, at: BlockPosition) -> Option<BlockPosition> {
         self.rooms
             .iter()
@@ -1186,13 +1260,14 @@ impl Service {
         self.rooms.get(i)
     }
 
-    fn ensure_room(&mut self, at: BlockPosition) -> &mut Room {
+    pub(crate) fn ensure_room(&mut self, at: BlockPosition) -> &mut Room {
         let i = match self.rooms.binary_search_by_key(&at, |room| room.anchor) {
             Ok(i) => i,
             Err(i) => {
                 self.rooms.insert(
                     i,
                     Room {
+                        hand: None,
                         boards: vec![],
                         jobs: vec![],
                         anchor: at,
@@ -1269,6 +1344,17 @@ impl Service {
         let spice = connection.spice_position(world);
         self.ensure_room(at);
         let index = self.rooms.binary_search_by_key(&at, |r| r.anchor).unwrap();
+        if self.rooms[index].hand.is_some()
+            && matches!(
+                action,
+                Action::Begin { .. }
+                    | Action::BeginBatch { .. }
+                    | Action::BeginPractice(_)
+                    | Action::PracticeCut(_)
+            )
+        {
+            return Err("请先放下手中物品");
+        }
         if self.rooms[index].active_mode() == Some(Mode::Challenge)
             && matches!(
                 action,
@@ -1318,6 +1404,19 @@ impl Service {
             );
         }
         let room = &mut self.rooms[index];
+        if let Action::Place { at: site, .. }
+        | Action::Touch {
+            slot: HandSlot::Inlet(site, _),
+            ..
+        } = action
+            && super::Fixture::at(world, site) == Some(super::Fixture::Grill)
+            && !connection
+                .devices
+                .iter()
+                .any(|d| d.at == site && d.grill == Some(super::GrillMount::Pan))
+        {
+            return Err("请先装上煎盘或煮锅");
+        }
         if matches!(action,Action::TakeCut{at,..}|Action::StartCut{at,..}|Action::SelectCut{at,..}|Action::Operate{at,..} if room.is_cutting(at))
         {
             return room.board_input(
@@ -1330,6 +1429,10 @@ impl Service {
             );
         }
         match action {
+            Action::Touch { slot, right } => {
+                return room.touch(slot, right, connection, trays, inv, bins, staging);
+            }
+            Action::Settle => return room.settle(inv, bins, staging, trays),
             Action::Work { .. } => unreachable!(),
             Action::Pack { recipe, source } => {
                 if room.active.is_some() || room.lesson.is_some() || connection.owner() != Some(at)
@@ -1845,15 +1948,14 @@ impl Service {
                     Technique::Assembly => None,
                 };
                 if connection.owner() != Some(at) || room.active.is_some() || room.in_use() {
-                    return Err("请在空闲且接通的厨房练习");
+                    return Err("请在空闲的工位练习");
                 }
                 if equipment.is_some_and(|kind| {
-                    !connection
-                        .devices
-                        .iter()
-                        .any(|device| device.fixture == kind)
+                    !connection.devices.iter().any(|device| {
+                        device.fixture == kind || kind == F::Stew && device.fixture == F::Oven
+                    })
                 }) {
-                    return Err("先接通可练习这一技法的器具");
+                    return Err("请在对应厨具旁练习");
                 }
                 room.lesson = Some(Lesson {
                     cut: (technique == Technique::Cutting)
@@ -1934,6 +2036,23 @@ impl Service {
         tick: u64,
     ) {
         let now = tick.saturating_mul(50);
+        if tick.is_multiple_of(10) {
+            let sites: Vec<_> = self
+                .rooms
+                .iter()
+                .flat_map(|r| {
+                    r.jobs
+                        .iter()
+                        .map(StationJob::at)
+                        .chain(r.boards.iter().map(|b| b.at))
+                })
+                .collect();
+            for at in sites {
+                if let Some(owner) = Self::local_owner(world, at) {
+                    self.follow_device(at, owner);
+                }
+            }
+        }
         let mounts = &self.mounts;
         for room in &mut self.rooms {
             room.tick_boards(now, food, world, &mut self.progress);
@@ -2056,6 +2175,7 @@ impl Service {
                     .iter()
                     .flatten()
                     .copied()
+                    .chain(room.hand.iter().flat_map(|h| h.contents().iter().copied()))
                     .chain(room.boards.iter().flat_map(|j| j.inputs.iter().copied()))
                     .chain(room.jobs.iter().flat_map(StationJob::contents))
                     .chain(room.returns.iter().copied())

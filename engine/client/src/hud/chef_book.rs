@@ -130,9 +130,9 @@ pub(super) fn site_name(site: Worksite) -> &'static str {
         Worksite::Board => "切配板",
         Worksite::Table => "厨台",
         Worksite::Rolling => "揉面板",
-        Worksite::Stew => "炖煮灶",
-        Worksite::Steam => "炖煮灶·蒸屉",
-        Worksite::Pan => "煎烤灶·煎盘",
+        Worksite::Stew => "装锅厨房灶",
+        Worksite::Steam => "煮锅·蒸屉",
+        Worksite::Pan => "厨房灶·煎盘",
         Worksite::Oven => "厨房烤炉",
     }
 }
@@ -273,6 +273,344 @@ pub(super) fn draw_recipe_leaf(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Chapter {
+    Intro,
+    Skills,
+    Basics,
+    Brewing,
+    Daily,
+    Advanced,
+    Records,
+}
+impl Chapter {
+    pub(super) const ALL: [Self; 7] = [
+        Self::Intro,
+        Self::Skills,
+        Self::Basics,
+        Self::Brewing,
+        Self::Daily,
+        Self::Advanced,
+        Self::Records,
+    ];
+    pub(super) fn dishes(self) -> bool {
+        matches!(self, Self::Daily | Self::Advanced)
+    }
+    fn title(self) -> &'static str {
+        [
+            "入门",
+            "技法",
+            "基础加工",
+            "发酵酿造",
+            "日常菜",
+            "名菜",
+            "记录",
+        ][self as usize]
+    }
+}
+pub(super) fn tab(l: &Layout, i: usize) -> Rect {
+    l.rect(149. + i as f32 * 106., 7., 103., 27.)
+}
+fn basics(ch: Chapter, filter: &str) -> Vec<kitchen::PrepRecipe> {
+    use kitchen::Fixture::*;
+    let needle = crate::catalog_data::normalize(filter);
+    let has = |v: &str| crate::catalog_data::normalize(v).contains(&needle);
+    kitchen::PrepRecipe::all()
+        .filter(|r| {
+            (matches!(r.fixture(), Fermenter | Brewery | AgingRack) == (ch == Chapter::Brewing))
+                && (has(name(r.product()))
+                    || has(r.fixture().label())
+                    || has(r.operation().label())
+                    || r.ingredients().any(|(i, _)| has(name(i))))
+        })
+        .collect()
+}
+pub(super) fn entry_count(ch: Chapter, filter: &str) -> usize {
+    match ch {
+        Chapter::Basics | Chapter::Brewing => basics(ch, filter).len(),
+        Chapter::Records => Recipe::ALL.len(),
+        _ => matching(ch, filter).count(),
+    }
+}
+fn reference_page(p: Panel, n: usize) -> usize {
+    p.recipe_page.min(n.saturating_sub(1) / RECIPES_PER_PAGE)
+}
+pub(super) fn reference_click(
+    l: &Layout,
+    p: Panel,
+    filter: &str,
+    hit: impl Fn(Rect) -> bool,
+) -> Option<Click> {
+    if hit(l.rect(847., 55., 26., 24.)) {
+        return Some(Click::Close);
+    }
+    if matches!(p.chapter, Chapter::Intro | Chapter::Skills) {
+        return None;
+    }
+    let n = entry_count(p.chapter, filter);
+    let page = reference_page(p, n);
+    if p.chapter != Chapter::Records && hit(l.rect(171., 519., 221., 26.)) {
+        return Some(Click::Search);
+    }
+    for i in 0..RECIPES_PER_PAGE {
+        if hit(l.recipe(i)) && page * RECIPES_PER_PAGE + i < n {
+            return Some(Click::Entry(page * RECIPES_PER_PAGE + i));
+        }
+    }
+    if page > 0 && hit(l.rect(171., 552., 34., 24.)) {
+        return Some(Click::RecipePage(page - 1));
+    }
+    if (page + 1) * RECIPES_PER_PAGE < n && hit(l.rect(359., 552., 34., 24.)) {
+        return Some(Click::RecipePage(page + 1));
+    }
+    None
+}
+fn reference(l: &Layout, c: &mut Canvas, p: Panel, filter: &str, search: bool, game: &Game) {
+    let Some(player) = game.survival() else {
+        return;
+    };
+    let progress = player.chef_progress();
+    let ch = p.chapter;
+    caption(
+        c,
+        l.rect(208., 54., 183., 36.),
+        ch.title(),
+        WARM,
+        1.45,
+        false,
+    );
+    fill(c, l.rect(169., 95., 224., 1.), RULE);
+    l.button(c, l.rect(847., 55., 26., 24.), "×", false);
+    let title =
+        |c: &mut Canvas, y, t: &str| caption(c, l.rect(440., y, 395., 35.), t, GREEN, 1.42, false);
+    let line =
+        |c: &mut Canvas, y, t: &str| caption(c, l.rect(442., y, 413., 26.), t, INK, 1.06, false);
+    if matches!(ch, Chapter::Intro | Chapter::Skills) {
+        for (i, t) in Technique::ALL.into_iter().enumerate() {
+            let y = 118. + i as f32 * 94.;
+            icon(
+                c,
+                l.rect(170., y, 35., 35.),
+                [
+                    Item::KitchenPrepBoard,
+                    Item::KitchenStove,
+                    Item::KitchenBoilingPot,
+                    Item::KitchenMixingBowl,
+                ][i],
+            );
+            caption(c, l.rect(212., y, 164., 34.), t.label(), INK, 1.24, false);
+            let state = if progress.fluent(t) {
+                "熟练"
+            } else if progress.mastered(t) {
+                "已学会"
+            } else {
+                "待练习"
+            };
+            caption(
+                c,
+                l.rect(213., y + 36., 167., 23.),
+                &format!("{state}   {}/3", progress.proficiency(t)),
+                WARM,
+                1.,
+                false,
+            );
+        }
+        if ch == Chapter::Intro {
+            for (i, (a, b, d)) in [
+                (
+                    "搭好工位",
+                    "在台面放置切配板或和面盆。",
+                    "砖灶上安装煮锅、煎盘或串架。",
+                ),
+                (
+                    "从材料开始",
+                    "点击拿放，右键分取，Shift 快捷转移。",
+                    "工位上的材料决定可做的操作。",
+                ),
+                (
+                    "练习与加工",
+                    "在工位的练习页学会技法，解锁同类加工。",
+                    "切配、装配等半成品可留在厨房继续用。",
+                ),
+                (
+                    "随手记",
+                    "把菜谱送到厨台，逐条勾选已做工序。",
+                    "日常做菜可以随时换菜，挑战另行开始。",
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let y = 69. + i as f32 * 128.;
+                title(c, y, a);
+                line(c, y + 43., b);
+                line(c, y + 72., d);
+            }
+        } else {
+            for (i, (a, b)) in [
+                ("切配板", "切片慢三刀，切丝快四刀，切丁分两组。"),
+                ("厨房灶", "照准翻面时机，按提示的键翻动。"),
+                ("煮锅或烤炉", "按工序开火、转火和取出。"),
+                ("装配与成形", "按指定位置摆放，按住蓄力后松开。"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let y = 70. + i as f32 * 109.;
+                title(c, y, a);
+                line(c, y + 41., b);
+            }
+            line(c, 527., "金色为完美，蓝色为命中。三次完美后可简化。");
+        }
+        return;
+    }
+    let records = ch == Chapter::Records;
+    let entries = if records { vec![] } else { basics(ch, filter) };
+    let n = if records {
+        Recipe::ALL.len()
+    } else {
+        entries.len()
+    };
+    let page = reference_page(p, n);
+    let first = page * RECIPES_PER_PAGE;
+    let end = (first + RECIPES_PER_PAGE).min(n);
+    let selected = if (first..end).contains(&p.entry) {
+        p.entry
+    } else {
+        first
+    };
+    let product = |i: usize| {
+        if records {
+            Recipe::ALL[i].definition().product
+        } else {
+            entries[i].product()
+        }
+    };
+    for (j, i) in (first..end).enumerate() {
+        let y = 103. + j as f32 * 31.;
+        if i == selected {
+            fill(c, l.recipe(j), SELECTED);
+        }
+        icon(c, l.rect(174., y, 27., 27.), product(i));
+        caption(
+            c,
+            l.rect(207., y, 175., 27.),
+            name(product(i)),
+            if i == selected { WHITE } else { INK },
+            1.03,
+            false,
+        );
+    }
+    if !records {
+        l.button(
+            c,
+            l.rect(171., 519., 221., 26.),
+            if filter.is_empty() {
+                "搜索材料、操作或厨具"
+            } else {
+                filter
+            },
+            search,
+        );
+    }
+    if page > 0 {
+        l.button(c, l.rect(171., 552., 34., 24.), "‹", false);
+    }
+    if end < n {
+        l.button(c, l.rect(359., 552., 34., 24.), "›", false);
+    }
+    caption(
+        c,
+        l.rect(211., 552., 139., 24.),
+        &format!("{} / {}", page + 1, n.div_ceil(RECIPES_PER_PAGE).max(1)),
+        INK,
+        1.,
+        true,
+    );
+    if n == 0 {
+        title(c, 92., "未找到相符的条目");
+        return;
+    }
+    title(c, 75., name(product(selected)));
+    if records {
+        let rec = progress.dish(Recipe::ALL[selected]);
+        line(
+            c,
+            155.,
+            &format!("已做 {} 份     享用 {} 份", rec.cooked, rec.eaten),
+        );
+        line(
+            c,
+            205.,
+            &rec.best_perfect_ms.map_or_else(
+                || "尚无完美记录".into(),
+                |t| format!("个人完美最佳   {:.2} 秒", t as f32 / 1000.),
+            ),
+        );
+        return;
+    }
+    let r = entries[selected];
+    icon(c, l.rect(442., 133., 39., 39.), r.fixture().item());
+    caption(
+        c,
+        l.rect(491., 138., 352., 29.),
+        r.fixture().label(),
+        INK,
+        1.18,
+        false,
+    );
+    if let Some(t) = r.skill().filter(|t| !progress.mastered(*t)) {
+        line(c, 207., &format!("先在练习页学会「{}」", t.label()));
+        return;
+    }
+    if r.is_continuation() {
+        line(
+            c,
+            201.,
+            if r == kitchen::PrepRecipe::FullyRisen {
+                "半发面团完成后，留在容器内继续发酵。"
+            } else {
+                "清香米醋完成后，留在桶内继续酿造。"
+            },
+        );
+    } else {
+        for (j, (item, num)) in r
+            .ingredients()
+            .chain(r.tools().iter().map(|&v| (v, 1)))
+            .enumerate()
+        {
+            let y = 195. + j as f32 * 42.;
+            icon(c, l.rect(444., y, 32., 32.), item);
+            let tag = if r.tools().contains(&item) {
+                "   工具"
+            } else {
+                ""
+            };
+            caption(
+                c,
+                l.rect(487., y, 337., 33.),
+                &format!("{}  × {num}{tag}", name(item)),
+                INK,
+                1.1,
+                false,
+            );
+        }
+    }
+    fill(c, l.rect(440., 469., 410., 1.), RULE);
+    line(
+        c,
+        488.,
+        &format!(
+            "{}     约 {} 秒{}",
+            r.operation().label(),
+            r.ticks() / 20,
+            if r.needs_fire() { "     需燃料" } else { "" }
+        ),
+    );
+    if ch == Chapter::Brewing {
+        line(c, 531., "实际时间随温度变化。");
+    }
+}
 pub(super) fn draw_book(
     l: &Layout,
     c: &mut Canvas,
@@ -282,7 +620,7 @@ pub(super) fn draw_book(
     game: &Game,
 ) {
     let page = book_start(panel, filter);
-    let matches = matching(filter).count();
+    let matches = matching(panel.chapter, filter).count();
     let pages = matches.div_ceil(RECIPES_PER_PAGE).max(1);
     let def = definition_of(panel.recipe, panel.prepared);
     let normal = panel.recipe.definition();
@@ -304,7 +642,13 @@ pub(super) fn draw_book(
         fill(c, l.rect(398., y, 20., 6.), WARM);
         fill(c, l.rect(398., y + 1., 20., 2.), RULE);
     }
+    for (i, ch) in Chapter::ALL.into_iter().enumerate() {
+        l.button(c, tab(l, i), ch.title(), panel.chapter == ch);
+    }
     icon(c, l.rect(168., 56., 32., 32.), Item::KitchenCookbook);
+    if !panel.chapter.dishes() {
+        return reference(l, c, panel, filter, search_active, game);
+    }
     caption(c, l.rect(208., 54., 127., 36.), "食谱", WARM, 1.49, false);
     caption(
         c,
@@ -316,7 +660,7 @@ pub(super) fn draw_book(
     );
     fill(c, l.rect(169., 95., 224., 1.), RULE);
     l.button(c, l.rect(847., 55., 26., 24.), "×", false);
-    for (i, recipe) in matching(filter)
+    for (i, recipe) in matching(panel.chapter, filter)
         .skip(page * RECIPES_PER_PAGE)
         .take(RECIPES_PER_PAGE)
         .enumerate()
@@ -478,7 +822,7 @@ pub(super) fn draw_book(
         let title = if lane.site == Worksite::Stew
             && def.lanes.iter().filter(|v| v.site == lane.site).count() > 1
         {
-            "炖煮灶 · 挑战×2"
+            "装锅厨房灶 · 挑战×2"
         } else {
             title
         };
@@ -555,11 +899,11 @@ mod tests {
             }
         }
         let d = Recipe::HainanChickenRice.definition();
-        assert_eq!(lane_label(d, 0), "炖煮灶");
-        assert_eq!(lane_label(d, 1), "炖煮灶");
+        assert_eq!(lane_label(d, 0), "装锅厨房灶");
+        assert_eq!(lane_label(d, 1), "装锅厨房灶");
         assert_eq!(
             lane_label(Recipe::HainanChickenRice.routine_variant().unwrap(), 0),
-            "炖煮灶"
+            "装锅厨房灶"
         );
     }
 }

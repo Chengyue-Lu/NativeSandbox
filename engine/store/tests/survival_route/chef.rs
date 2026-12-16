@@ -58,6 +58,14 @@ fn aim_down(game: &mut Game, at: BlockPosition) {
 }
 
 fn place(game: &mut Game, at: BlockPosition, item: Item) {
+    if item == Item::KitchenBoilingPot {
+        place(game, at, Item::KitchenStove);
+        give(game, item, 1);
+        aim_down(game, at);
+        let hand = slot(game, item);
+        action(game, SurvivalAction::Load(hand), "已装上厨房煮锅");
+        return;
+    }
     give(game, item, 1);
     aim_down(game, at.checked_offset([0, -1, 0]).unwrap());
     let selected = slot(game, item);
@@ -126,7 +134,7 @@ fn transfer_spice(game: &mut Game, at: BlockPosition, source: InventorySlot) {
     let distance = 1.15;
     snapshot.player.feet = [x + dx * distance, y - 0.5, z + dz * distance];
     snapshot.player.yaw = (-dx).atan2(dz);
-    snapshot.player.pitch = (y - snapshot.player.eye()[1]).atan2(distance);
+    snapshot.player.pitch = (y - 0.2 - snapshot.player.eye()[1]).atan2(distance - 0.49);
     snapshot.player.vertical_speed = 0.0;
     snapshot.player.horizontal_motion = [0.0; 2];
     *game = Game::restore(snapshot).unwrap();
@@ -183,7 +191,7 @@ fn chosen_vinegar_spends_one_measure_only_at_dipping_sauce_after_poaching_and_cu
     place(
         &mut game,
         table.checked_offset([0, 0, 1]).unwrap(),
-        Item::KitchenStewStove,
+        Item::KitchenBoilingPot,
     );
     let recipe = Recipe::WhiteCutChicken;
     supply_order(&mut game, table, recipe);
@@ -1158,7 +1166,7 @@ fn the_single_stove_chicken_rice_can_be_cooked_on_first_use_with_heat_qualificat
     let mut game = camp();
     let (table, _) = kitchen(&mut game);
     let stove = table.checked_offset([0, 0, 1]).unwrap();
-    place(&mut game, stove, Item::KitchenStewStove);
+    place(&mut game, stove, Item::KitchenBoilingPot);
     for (item, count) in [
         (Item::WhiteCutChicken, 1),
         (Item::Rice, 1),
@@ -1274,16 +1282,16 @@ fn three_representative_recipes_use_one_kitchen_and_store_actual_challenge_resul
     let units = [
         (
             at.checked_offset([0, 0, -1]).unwrap(),
-            Item::KitchenStewStove,
+            Item::KitchenBoilingPot,
         ),
         (
             at.checked_offset([0, 0, 1]).unwrap(),
-            Item::KitchenStewStove,
+            Item::KitchenBoilingPot,
         ),
         (drawer.checked_offset([0, 0, 1]).unwrap(), Item::KitchenOven),
         (
             drawer.checked_offset([0, 0, -1]).unwrap(),
-            Item::KitchenGrillStove,
+            Item::KitchenStove,
         ),
     ];
     for (position, item) in units {
@@ -1403,8 +1411,8 @@ fn all_daily_recipes_can_be_served_in_one_connected_kitchen() {
     let grill = drawer.checked_offset([0, 0, -1]).unwrap();
     let counter = drawer.checked_offset([0, 0, 1]).unwrap();
     for (site, item) in [
-        (stove, Item::KitchenStewStove),
-        (grill, Item::KitchenGrillStove),
+        (stove, Item::KitchenBoilingPot),
+        (grill, Item::KitchenStove),
         (counter, Item::KitchenCounter),
         (
             counter.checked_offset([0, 1, 0]).unwrap(),
@@ -1586,7 +1594,7 @@ fn kitchen_makes_starter_vinegar_stock_and_burger_sauce_through_real_devices() {
     for (at, item) in [
         (fermenter, Item::KitchenFermenter),
         (brewery, Item::KitchenBrewery),
-        (stove, Item::KitchenStewStove),
+        (stove, Item::KitchenBoilingPot),
         (counter, Item::KitchenCounter),
         (mixer, Item::KitchenMixingBowl),
     ] {
@@ -1846,9 +1854,12 @@ fn first_ingredient_starts_the_matching_worksite_but_staging_alone_does_not() {
     if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
         let output = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&output).unwrap();
+        let mut demo = Game::restore(game.snapshot()).unwrap();
+        train(&mut demo, at, kitchen::Technique::Assembly);
+        train(&mut demo, at, kitchen::Technique::Cutting);
         WorldStore::open(&output.join("ready-to-cook.sqlite3"))
             .unwrap()
-            .save(&game)
+            .save(&demo)
             .unwrap();
     }
     load_cut(&mut game, at, board, Item::RoastedMeat);
@@ -2145,6 +2156,7 @@ fn one_board_rolls_before_connection_and_the_same_sheet_can_feed_two_different_o
     let rolling = BlockPosition([7, 2, 8]);
     place(&mut game, ground, Item::KitchenCounter);
     place(&mut game, rolling, Item::KitchenRollingBoard);
+    train(&mut game, rolling, kitchen::Technique::Assembly);
     give(&mut game, Item::DirectDough, 3);
     let run = |game: &mut Game, event, msg| {
         action(
@@ -2195,7 +2207,7 @@ fn one_board_rolls_before_connection_and_the_same_sheet_can_feed_two_different_o
         .drawer()
         .unwrap();
     let grill = drawer.checked_offset([0, 0, -1]).unwrap();
-    place(&mut game, grill, Item::KitchenGrillStove);
+    place(&mut game, grill, Item::KitchenStove);
     give(&mut game, Item::KitchenFryingPan, 1);
     aim_down(&mut game, grill);
     let pan = slot(&game, Item::KitchenFryingPan);
@@ -2271,7 +2283,7 @@ fn chicken_poached_for_one_dish_can_start_another_without_returning_a_raw_leg() 
     let stove = table.checked_offset([0, 0, -1]).unwrap();
     let second = table.checked_offset([0, 0, 1]).unwrap();
     for p in [stove, second] {
-        place(&mut g, p, Item::KitchenStewStove);
+        place(&mut g, p, Item::KitchenBoilingPot);
     }
     train(&mut g, table, kitchen::Technique::Heat);
     supply_order(&mut g, table, Recipe::WhiteCutChicken);

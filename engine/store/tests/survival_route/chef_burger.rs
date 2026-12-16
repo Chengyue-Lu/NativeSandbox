@@ -160,6 +160,25 @@ fn bake_ordinary_bricks_and_a_pan_blank(
     }
 }
 
+fn store_construction_leftovers(game: &mut Game, origin: BlockPosition, items: &[Item]) {
+    for &item in items {
+        if count(game, item) == 0 {
+            continue;
+        }
+        let chest = (-12..=12)
+            .flat_map(|dx| (-12..=12).filter_map(move |dz| origin.checked_offset([dx, 0, dz])))
+            .filter(|&at| game.world().block(at) == Some(content::WOODEN_BOX))
+            .max_by_key(|&at| {
+                game.survival()
+                    .unwrap()
+                    .output_bin(at)
+                    .map_or(0, |bin| bin.slots().iter().filter(|s| s.is_none()).count())
+            })
+            .expect("camp storage for construction supplies");
+        store_items(game, chest, &[item]);
+    }
+}
+
 fn make_refractory_batch(world: &mut NaturalKitchen, river: &[(BlockPosition, BlockState)]) {
     let NaturalKitchen {
         game,
@@ -262,36 +281,24 @@ fn install_burger_kitchen(world: &mut NaturalKitchen) -> BurgerKitchen {
     let land = nearby(game, *basic);
     // Put leftover building supplies in the camp's real boxes. Several new
     // appliances must fit in the bag before we extend the counter.
-    let origin = *advanced;
-    for item in [
-        Item::SievedClay,
-        Item::SievedSand,
-        Item::Clay,
-        Item::Sand,
-        Item::Dirt,
-        Item::Stone,
-        Item::Pebble,
-        Item::T0Leaf,
-        Item::TreeCutting,
-        Item::LongStraw,
-        Item::Bark,
-        Item::Rice,
-    ] {
-        if count(game, item) == 0 {
-            continue;
-        }
-        let chest = (-12..=12)
-            .flat_map(|dx| (-12..=12).filter_map(move |dz| origin.checked_offset([dx, 0, dz])))
-            .filter(|&at| game.world().block(at) == Some(content::WOODEN_BOX))
-            .max_by_key(|&at| {
-                game.survival()
-                    .unwrap()
-                    .output_bin(at)
-                    .map_or(0, |bin| bin.slots().iter().filter(|s| s.is_none()).count())
-            })
-            .expect("camp storage for construction supplies");
-        store_items(game, chest, &[item]);
-    }
+    store_construction_leftovers(
+        game,
+        *advanced,
+        &[
+            Item::SievedClay,
+            Item::SievedSand,
+            Item::Clay,
+            Item::Sand,
+            Item::Dirt,
+            Item::Stone,
+            Item::Pebble,
+            Item::T0Leaf,
+            Item::TreeCutting,
+            Item::LongStraw,
+            Item::Bark,
+            Item::Rice,
+        ],
+    );
     // Make room before mining the old kiln lining too. Seasonal byproducts
     // can fill the last slot before we collect the adobe.
     assert!(
@@ -324,7 +331,7 @@ fn install_burger_kitchen(world: &mut NaturalKitchen) -> BurgerKitchen {
     craft(game, CraftingStation::Player, Item::StrippedLog);
     let advanced_station = CraftingStation::AdvancedTable(*advanced);
     for item in [
-        Item::KitchenGrillStove,
+        Item::KitchenStove,
         Item::KitchenOven,
         Item::KitchenFryingPan,
         Item::KitchenRollingBoard,
@@ -392,7 +399,7 @@ fn install_burger_kitchen(world: &mut NaturalKitchen) -> BurgerKitchen {
         (second, Item::KitchenCounter),
         (rolling, Item::KitchenRollingBoard),
         (bowl, Item::KitchenMixingBowl),
-        (grill, Item::KitchenGrillStove),
+        (grill, Item::KitchenStove),
         (oven, Item::KitchenOven),
     ] {
         place(game, at, item);
@@ -690,6 +697,20 @@ pub(in super::super) fn complete_burger(
     eprintln!(
         "rested after the kiln batches with {} health",
         world.game.survival().unwrap().health()
+    );
+    store_construction_leftovers(
+        &mut world.game,
+        world.advanced,
+        &[
+            Item::TreeCutting,
+            Item::T0Leaf,
+            Item::Seeds,
+            Item::LongStraw,
+            Item::Rice,
+            Item::Dirt,
+            Item::Sand,
+            Item::SievedSand,
+        ],
     );
     make_refractory_batch(world, river);
     let fixtures = install_burger_kitchen(world);

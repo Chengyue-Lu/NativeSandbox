@@ -1569,13 +1569,13 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
-            ingredients: &[Ingredient::Counted(FiredBrick, 4), One(CeramicPot)],
-            output: Stack::new(KitchenStewStove, 1),
+            ingredients: &[One(FiredBrick), One(CeramicPot)],
+            output: Stack::new(KitchenBoilingPot, 1),
             access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
-            ingredients: &[Ingredient::Counted(FiredBrick, 3), One(RefractoryBrick)],
-            output: Stack::new(KitchenGrillStove, 1),
+            ingredients: &[Ingredient::Counted(FiredBrick, 3)],
+            output: Stack::new(KitchenStove, 1),
             access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
@@ -3941,7 +3941,7 @@ fn take_output(
     Ok(())
 }
 
-fn click(
+pub(crate) fn click(
     entry: &mut Option<Stack>,
     cursor: &mut Option<Stack>,
     right: bool,

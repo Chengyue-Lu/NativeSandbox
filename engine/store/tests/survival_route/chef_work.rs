@@ -280,7 +280,7 @@ fn two_stoves_and_a_board_advance_independently_across_notes_and_reload() {
     let a = t.checked_offset([0, 0, 1]).unwrap();
     let second = t.checked_offset([0, 0, -1]).unwrap();
     for p in [a, second] {
-        place(&mut g, p, Item::KitchenStewStove);
+        place(&mut g, p, Item::KitchenBoilingPot);
     }
     for item in [
         Item::Egg,
@@ -367,7 +367,7 @@ fn same_ingredient_cannot_be_loaded_twice_and_a_missing_late_input_keeps_the_clo
     let a = t.checked_offset([0, 0, 1]).unwrap();
     let b = t.checked_offset([0, 0, -1]).unwrap();
     for p in [a, b] {
-        place(&mut g, p, Item::KitchenStewStove);
+        place(&mut g, p, Item::KitchenBoilingPot);
     }
     for item in [Item::Egg, Item::BoiledWaterCup, Item::BoiledWaterCup] {
         put_pantry(&mut g, t, item);
@@ -404,7 +404,7 @@ fn a_pan_has_one_work_cost_and_sauce_is_not_a_property_of_the_patty() {
     let mut g = camp();
     let (table, _) = kitchen(&mut g);
     let grill = table.checked_offset([0, 0, 1]).unwrap();
-    place(&mut g, grill, Item::KitchenGrillStove);
+    place(&mut g, grill, Item::KitchenStove);
     give(&mut g, Item::KitchenFryingPan, 1);
     aim_down(&mut g, grill);
     let pan = slot(&g, Item::KitchenFryingPan);
@@ -574,7 +574,7 @@ fn poach_once_then_choose_either_plate_on_a_single_stove() {
     place(
         &mut g,
         t.checked_offset([0, 0, -1]).unwrap(),
-        Item::KitchenStewStove,
+        Item::KitchenBoilingPot,
     );
     for _ in 0..2 {
         for item in [
@@ -631,7 +631,7 @@ fn rice_and_water_can_be_saved_before_fish_is_even_available() {
     let mut g = camp();
     let (t, _) = kitchen(&mut g);
     let stove = t.checked_offset([0, 0, -1]).unwrap();
-    place(&mut g, stove, Item::KitchenStewStove);
+    place(&mut g, stove, Item::KitchenBoilingPot);
     for item in [
         Item::Rice,
         Item::BoiledWaterCup,
@@ -794,12 +794,13 @@ fn whisked_egg_is_not_ready_for_steaming_and_uses_its_original_bowl() {
     let mut g = camp();
     let (t, _) = kitchen(&mut g);
     let stove = t.checked_offset([0, 0, 1]).unwrap();
-    place(&mut g, stove, Item::KitchenStewStove);
+    place(&mut g, stove, Item::KitchenBoilingPot);
     place(
         &mut g,
         stove.checked_offset([0, 1, 0]).unwrap(),
         Item::KitchenSteamer,
     );
+    train(&mut g, t, kitchen::Technique::Heat);
     supply_order(&mut g, t, Recipe::SteamedEgg);
     let salt = units(&g, t, Item::FineSalt);
     run_task(&mut g, t, P::WhiskEgg);
@@ -842,7 +843,7 @@ fn plain_poached_chicken_can_be_shredded_and_wrapped_without_a_plate() {
     place(
         &mut g,
         t.checked_offset([0, 0, 1]).unwrap(),
-        Item::KitchenStewStove,
+        Item::KitchenBoilingPot,
     );
     for item in [
         Item::BoiledWaterCup,

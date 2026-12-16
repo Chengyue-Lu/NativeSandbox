@@ -426,7 +426,7 @@ mod tests {
                 0,
                 &mut inv,
                 false,
-                crate::kitchen::Inlet::Prep(crate::kitchen::PrepRecipe::BeefMince),
+                crate::kitchen::Inlet::Idle(Some(crate::kitchen::PrepRecipe::BeefMince.fixture())),
             )
             .unwrap();
         let mut stock = Stock::default();

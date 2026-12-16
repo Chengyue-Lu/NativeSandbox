@@ -4370,6 +4370,13 @@ impl Survival {
         self.chef.connection(world, at)
     }
 
+    pub fn kitchen_owner(
+        &self,
+        world: &World<DenseSection>,
+        at: BlockPosition,
+    ) -> Option<BlockPosition> {
+        crate::kitchen::Service::local_owner(world, at)
+    }
     pub fn active_chef_room_for(&self, at: BlockPosition) -> Option<BlockPosition> {
         self.chef.active_room_for(at)
     }
@@ -4412,7 +4419,8 @@ impl Survival {
         world: &World<DenseSection>,
         anchor: BlockPosition,
     ) -> Vec<Option<Stack>> {
-        crate::kitchen::Connection::scan(world, anchor)
+        self.chef
+            .connection(world, anchor)
             .staging_positions(world)
             .into_iter()
             .flatten()
@@ -4432,7 +4440,9 @@ impl Survival {
     ) -> Vec<crate::kitchen::PreparationView> {
         let mut parts = Vec::new();
         let mut offset = 0;
-        for at in crate::kitchen::Connection::scan(world, anchor)
+        for at in self
+            .chef
+            .connection(world, anchor)
             .staging_positions(world)
             .into_iter()
             .flatten()
@@ -4460,7 +4470,7 @@ impl Survival {
         world: &World<DenseSection>,
         anchor: BlockPosition,
     ) -> Option<&OutputBin> {
-        self.output_bin(crate::kitchen::Connection::scan(world, anchor).spice_position(world)?)
+        self.output_bin(self.chef.connection(world, anchor).spice_position(world)?)
     }
 
     pub fn chef_room(&self, at: BlockPosition) -> Option<&crate::kitchen::Room> {
@@ -5325,12 +5335,85 @@ impl Survival {
                 .chef_prep
                 .at(at)
                 .filter(|view| {
-                    view.ready && matches!(action, crate::kitchen::PrepAction::Collect(_))
+                    view.ready
+                        && matches!(
+                            action,
+                            crate::kitchen::PrepAction::Collect(_)
+                                | crate::kitchen::PrepAction::Pickup { .. }
+                        )
                 })
                 .map(|view| view.recipe.product());
             use crate::kitchen::{Fixture, PrepAction};
             let result = match site.filter(|_| nearby) {
+                Some(f) if matches!(action, PrepAction::Operate(_)) => (|| {
+                    let board = self.chef.raw_board(at);
+                    if self.chef.busy(at) && board.is_none() {
+                        return Err("这件厨具正在使用");
+                    }
+                    let mut slots = self.chef_inputs(at);
+                    if let Some(stack) = board {
+                        slots.push(crate::kitchen::SlotView {
+                            stack,
+                            portion: None,
+                        });
+                    }
+                    let PrepAction::Operate(op) = action else {
+                        unreachable!()
+                    };
+                    let recipe = crate::kitchen::PrepRecipe::resolve(f, op, &slots)
+                        .ok_or("请核对工位上的用料")?;
+                    if f == Fixture::Grill
+                        && self.chef.mount(at) != Some(crate::kitchen::GrillMount::Pan)
+                    {
+                        return Err("请先装上煎盘");
+                    }
+                    if recipe
+                        .skill()
+                        .is_some_and(|t| !self.chef.progress.mastered(t))
+                    {
+                        return Err("请先练习对应技法");
+                    }
+                    if let Some(s) = board {
+                        self.chef_prep
+                            .inputs
+                            .set(at, vec![crate::kitchen::TrayIngredient::Raw(s)]);
+                    }
+                    let result = self.chef_prep.do_action(at, action, f, &mut self.inventory);
+                    if board.is_some() {
+                        if result.is_ok() {
+                            self.chef.consume_raw_board(at);
+                        } else {
+                            self.chef_prep.inputs.set(at, vec![]);
+                        }
+                    }
+                    result
+                })(),
                 Some(_) if self.chef.busy(at) => Err("这件厨具正在使用"),
+                Some(_) if matches!(action, PrepAction::Pickup { .. }) => (|| {
+                    let owner =
+                        crate::kitchen::Service::local_owner(world, at).ok_or("工位连接冲突")?;
+                    let room = self.chef.ensure_room(owner);
+                    if room.cursor().is_some() {
+                        return Err("请先放下手中的物品");
+                    }
+                    let (stack, _) = self
+                        .chef_prep
+                        .take_output(at, matches!(action, PrepAction::Pickup { right: true }))?;
+                    room.hold_output(stack, at, &mut self.inventory.food);
+                    Ok("")
+                })(),
+                Some(Fixture::Rolling) if matches!(action, PrepAction::TakeSheet) => (|| {
+                    let owner =
+                        crate::kitchen::Service::local_owner(world, at).ok_or("工位连接冲突")?;
+                    let room = self.chef.ensure_room(owner);
+                    if room.cursor().is_some() {
+                        return Err("请先放下手中的物品");
+                    }
+                    let piece = self.chef_prep.take_sheet(at)?;
+                    room.hold_sheet(piece, at, &mut self.inventory.food);
+                    Ok("")
+                })(
+                ),
                 Some(Fixture::Rolling)
                     if matches!(
                         action,
@@ -5361,6 +5444,7 @@ impl Survival {
                 {
                     Err("需要揉面板")
                 }
+                Some(_) if matches!(action, PrepAction::TakeSheet) => Err("需要揉面板"),
                 Some(site) => self
                     .chef_prep
                     .do_action(at, action, site, &mut self.inventory),
@@ -5378,6 +5462,7 @@ impl Survival {
         }
         if let SurvivalAction::Chef { at, action } = action {
             let access = match action {
+                crate::kitchen::Action::Touch { slot, .. } => slot.at(at),
                 crate::kitchen::Action::Place { at, .. }
                 | crate::kitchen::Action::Lift { at, .. }
                 | crate::kitchen::Action::ChooseSeasoning { at, .. }
@@ -5409,13 +5494,42 @@ impl Survival {
                 .crafting
                 .offhand()
                 .is_some_and(|v| v.item == Item::KitchenCookbook);
-            if !writing && (!nearby || !has_counter) {
+            let standalone = !has_counter
+                && access == at
+                && crate::kitchen::Service::local_owner(world, at) == Some(at);
+            if standalone
+                && matches!(
+                    action,
+                    crate::kitchen::Action::Touch {
+                        slot: crate::kitchen::HandSlot::Pack(..)
+                            | crate::kitchen::HandSlot::Vessel(_)
+                            | crate::kitchen::HandSlot::Drawer(_),
+                        ..
+                    } | crate::kitchen::Action::Begin { .. }
+                        | crate::kitchen::Action::BeginBatch { .. }
+                        | crate::kitchen::Action::Pack { .. }
+                        | crate::kitchen::Action::Unpack { .. }
+                        | crate::kitchen::Action::StageMissing { .. }
+                        | crate::kitchen::Action::ResumeBatch
+                )
+            {
+                return (Outcome::SurvivalMessage("这项功能需要厨台"), None);
+            }
+            if !writing && (!nearby || !(has_counter || standalone)) {
                 return (Outcome::SurvivalMessage("需要在可操作的厨台附近"), None);
             }
             let mut connection = self.chef.connection(world, at);
+            for dev in &connection.devices {
+                if connection.owner() == Some(at) {
+                    self.chef.follow_device(dev.at, at);
+                }
+            }
             if matches!(
                 action,
-                crate::kitchen::Action::Place { .. }
+                crate::kitchen::Action::Touch {
+                    slot: crate::kitchen::HandSlot::Inlet(..) | crate::kitchen::HandSlot::Board(_),
+                    ..
+                } | crate::kitchen::Action::Place { .. }
                     | crate::kitchen::Action::Board { .. }
                     | crate::kitchen::Action::Work { .. }
                     | crate::kitchen::Action::Begin { .. }
@@ -5443,7 +5557,10 @@ impl Survival {
                     &mut self.bins,
                     if matches!(
                         action,
-                        crate::kitchen::Action::Pack { .. }
+                        crate::kitchen::Action::Touch {
+                            slot: crate::kitchen::HandSlot::Pack(..),
+                            ..
+                        } | crate::kitchen::Action::Pack { .. }
                             | crate::kitchen::Action::Unpack { .. }
                             | crate::kitchen::Action::Begin {
                                 mode: crate::kitchen::Mode::Challenge,
@@ -5457,6 +5574,9 @@ impl Survival {
                     tick,
                 )
                 .unwrap_or_else(|error| error);
+            if standalone {
+                self.chef.return_local_vessels(at, &mut self.inventory);
+            }
             if let Some((pos, old)) = spices
                 && self.output_bin(pos).and_then(|b| b.spice_shelves()) != Some(old)
             {
@@ -6920,7 +7040,10 @@ impl Survival {
                 .map_err(|_| "Kitchen drawer is unavailable")?;
             if self.chef_prep.challenge.has_owner(kitchen.anchor)
                 || self.chef_prep.inputs.has_owner(kitchen.anchor)
-                || self.chef.room(kitchen.anchor).is_some_and(|r| r.in_use())
+                || self
+                    .chef
+                    .room(kitchen.anchor)
+                    .is_some_and(|r| r.in_use() || r.cursor().is_some())
                 || !self.bins[bin].preparations.is_empty()
                 || self.bins.iter().any(|b| {
                     b.preparations
@@ -8442,36 +8565,75 @@ impl Survival {
             changed.insert(at.split().0);
             return Ok("料理已摆上餐桌");
         }
-        if crate::kitchen::Fixture::at(world, hit.block) == Some(crate::kitchen::Fixture::Grill) {
-            let selected = self
-                .held(slot)
-                .and_then(|stack| crate::kitchen::GrillMount::from_item(stack.item));
-            if selected.is_some()
-                || (self.held(slot).is_none() && self.chef.mount(hit.block).is_some())
-            {
-                if self.chef.busy(hit.block) || self.chef_prep.busy(hit.block) {
-                    return Err("空闲时才能换煎烤附件");
-                }
-                let old = self.chef.mount(hit.block);
-                if selected == old {
-                    return Err("这个附件已经就位");
-                }
-                let mut inventory = self.inventory.clone();
-                if let Some(old) = old
-                    && inventory.deposit(Stack::new(old.item(), 1)) != 0
+        if let Some((
+            kind @ (crate::kitchen::Fixture::Grill | crate::kitchen::Fixture::Stew),
+            facing,
+        )) = world
+            .block(hit.block)
+            .and_then(crate::kitchen::Fixture::decode)
+        {
+            use crate::kitchen::{Fixture, GrillMount};
+            let at = hit.block;
+            let new = self.held(slot).and_then(|s| GrillMount::from_item(s.item));
+            let old = if kind == Fixture::Stew {
+                Some(GrillMount::Pot)
+            } else {
+                self.chef.mount(at)
+            };
+            if new.is_some() || self.held(slot).is_none() && old.is_some() {
+                if self.chef.busy(at)
+                    || self.chef_prep.busy(at)
+                    || !self.chef_prep.inputs.at(at).is_empty()
                 {
-                    return Err("先留一格收回旧附件");
+                    return Err("请先清空灶上用料和成品");
                 }
-                self.inventory = inventory;
-                if selected.is_some() {
+                if at
+                    .checked_offset([0, 1, 0])
+                    .is_some_and(|p| Fixture::at(world, p) == Some(Fixture::Steamer))
+                {
+                    return Err("请先取下蒸屉");
+                }
+                if new == Some(GrillMount::Pot)
+                    && at.checked_offset([0, 1, 0]).and_then(|p| world.block(p)) != Some(crate::AIR)
+                {
+                    return Err("灶上需要留出锅口空间");
+                }
+                if new == old {
+                    return Err("这件锅具已就位");
+                }
+                let state = if new == Some(GrillMount::Pot) {
+                    Fixture::Stew
+                } else {
+                    Fixture::Grill
+                }
+                .state(facing);
+                let edit = BlockEdit {
+                    position: at,
+                    state,
+                };
+                if !world.accepts_terrain_edit(edit) {
+                    return Err("灶体位置不可用");
+                }
+                let original = self.held(slot);
+                if new.is_some() {
                     Stack::take_from(self.held_mut(slot), 1);
                 }
-                self.chef.replace_mount(hit.block, selected);
-                changed.insert(hit.block.split().0);
-                return Ok(if selected.is_some() {
-                    "已安装煎烤附件"
-                } else {
-                    "已取下煎烤附件"
+                if let Some(utensil) = old
+                    && self.inventory.deposit(Stack::new(utensil.item(), 1)) != 0
+                {
+                    *self.held_mut(slot) = original;
+                    return Err("请留一格收回换下的锅具");
+                }
+                // The mounted pot occupies the top of the shared stove. Its
+                // block state supplies the collision/support for a steam basket.
+                self.chef
+                    .replace_mount(at, new.filter(|v| *v != GrillMount::Pot));
+                self.rules.apply(world, changed, &[edit]);
+                changed.insert(at.split().0);
+                return Ok(match new {
+                    Some(GrillMount::Pot) => "已装上厨房煮锅",
+                    Some(_) => "已安装煎烤附件",
+                    None => "已取下锅具",
                 });
             }
         }
@@ -11700,6 +11862,12 @@ pub(crate) fn has_adjacent_crop_water(world: &World<DenseSection>, soil: BlockPo
 
 fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     if let Some((fixture, _)) = crate::kitchen::Fixture::decode(state) {
+        if fixture == crate::kitchen::Fixture::Stew {
+            return Ok(vec![
+                Stack::new(Item::KitchenStove, 1),
+                Stack::new(Item::KitchenBoilingPot, 1),
+            ]);
+        }
         return Ok(vec![Stack::new(fixture.item(), 1)]);
     }
     if crate::content::is_chef_ware(state) {

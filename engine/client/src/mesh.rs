@@ -2382,6 +2382,11 @@ fn add_special_geometry(
                                 [0.0; 3],
                                 [1.0, kind.height(), 1.0],
                             );
+                            if kind == engine_core::kitchen::Fixture::Steamer {
+                                for v in &mut model {
+                                    v.position[1] += 5. / 16.;
+                                }
+                            }
                             if kind == engine_core::kitchen::Fixture::SpiceRack
                                 && let Some(shelves) = job.spice_shelves.get(&position)
                             {

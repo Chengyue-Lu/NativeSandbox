@@ -120,7 +120,14 @@ impl Surface<'_> {
     }
 }
 
-pub(super) fn casework(l: &Layout, c: &mut Canvas, has_cabinet: bool, notice: Option<&str>) {
+pub(super) fn casework(
+    l: &Layout,
+    c: &mut Canvas,
+    has_cabinet: bool,
+    notice: Option<&str>,
+    solo: bool,
+    spices: bool,
+) {
     let mut s = Surface(l, c);
     // A shallow rail connects the selected recipe to the physical devices.
     s.frame([284., 11., 603., 59.], JADE, false);
@@ -133,18 +140,22 @@ pub(super) fn casework(l: &Layout, c: &mut Canvas, has_cabinet: bool, notice: Op
     s.block(300., 551., 344., 1., IRON);
     s.block(300., 552., 344., 1., SLOT_LIGHT);
     // The rack, drawer and crockery can be read separately even without a cabinet.
-    s.frame([665., 142., 222., 107.], CORK, false);
-    s.frame(
-        [665., 249., 222., if has_cabinet { 282. } else { 119. }],
-        PAPER,
-        false,
-    );
-    let vy = if has_cabinet { 532. } else { 370. };
-    s.frame([665., vy, 222., 79.], PAPER, false);
-    s.handle(764., 252.);
-    if has_cabinet {
-        s.block(680., 344., 190., 2., BEAD);
-        s.handle(764., 343.);
+    if !solo {
+        if spices {
+            s.frame([665., 142., 222., 107.], CORK, false);
+        }
+        s.frame(
+            [665., 249., 222., if has_cabinet { 282. } else { 119. }],
+            PAPER,
+            false,
+        );
+        let vy = if has_cabinet { 532. } else { 370. };
+        s.frame([665., vy, 222., 79.], PAPER, false);
+        s.handle(764., 252.);
+        if has_cabinet {
+            s.block(680., 344., 190., 2., BEAD);
+            s.handle(764., 343.);
+        }
     }
     if let Some(t) = notice.filter(|s| !s.is_empty()) {
         s.block(297., 615., 575., 25., EDGE);
@@ -158,64 +169,66 @@ pub(super) fn challenge_shelf(l: &Layout, c: &mut Canvas, start: f32, width: f32
     s.frame([start - 14., 375., width + 28., 47.], JADE, false);
     s.block(start - 3., 381., width + 6., 35., DEEP);
 }
-pub(super) fn surface(l: &Layout, c: &mut Canvas, site: Option<kitchen::Fixture>, tick: u64) {
+pub(super) fn surface(
+    l: &Layout,
+    c: &mut Canvas,
+    site: Option<kitchen::Fixture>,
+    mount: Option<kitchen::GrillMount>,
+) {
     use kitchen::Fixture::*;
-    match site {
-        Some(Board) => board(
-            l,
-            c,
-            BoardView {
-                needed: None,
-                lane: 0,
-                piece: None,
-                available: None,
-                style: None,
-                expected: None,
-                ready: false,
-                blocked: false,
-                rhythm: None,
-            },
-        ),
-        Some(Stew | Grill | Oven) => {
-            let target = if site == Some(Grill) {
-                Worksite::Pan
-            } else if site == Some(Oven) {
-                Worksite::Oven
+    macro_rules! image {
+        ($s:literal) => {
+            include_bytes!(concat!(env!("OUT_DIR"), "/chef_", $s, ".runs"))
+        };
+    }
+    let data: &[u8] = match site {
+        Some(Board) => image!("board"),
+        Some(Bowl) => image!("bowl"),
+        Some(Rolling) => image!("rolling"),
+        Some(Stew) => image!("pot"),
+        Some(Grill) => match mount {
+            Some(kitchen::GrillMount::Pan) => image!("pan"),
+            Some(kitchen::GrillMount::Skewers) => image!("skewers"),
+            _ => image!("stove"),
+        },
+        Some(Oven) => image!("oven"),
+        Some(Fermenter) => image!("fermenter"),
+        Some(Brewery) => image!("brewery"),
+        Some(AgingRack) => image!("aging"),
+        Some(TofuPress) => image!("press"),
+        _ => image!("table"),
+    };
+    let [x, y, w, h] = l.rect(311., 185., 185., 130.);
+    // PNGs are sRGB. HUD vertex colours are linear.
+    static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+    let rgb = LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let v = i as f32 / 255.;
+            if v <= 0.04045 {
+                v / 12.92
             } else {
-                Worksite::Stew
-            };
-            hearth(
-                l,
-                c,
-                target,
-                &HeatView {
-                    lane: 0,
-                    active: vec![],
-                    available: vec![],
-                    required: vec![],
-                    waiting_for_load: false,
-                    blocked: false,
-                    heat: None,
-                },
-                tick,
-            );
-        }
-        _ => {
-            let mut s = Surface(l, c);
-            s.plank(308., 193., 170., 137.);
-            if site == Some(Rolling) {
-                s.block(323., 204., 140., 8., DARK);
-                s.block(338., 199., 110., 18., EDGE);
-                s.block(340., 201., 106., 14., BEAD);
-                s.block(340., 202., 106., 3., BRASS);
-            } else {
-                s.block(317., 200., 152., 121., DARK);
-                s.block(320., 203., 146., 115., JADE);
-                s.block(322., 205., 142., 3., FOAM);
-                if site == Some(Bowl) {
-                    s.plate(324., 222., 138., 71.);
-                }
+                ((v + 0.055) / 1.055).powf(2.4)
             }
+        })
+    });
+    for s in data.chunks_exact(7) {
+        let x0 = (x + s[0] as f32 * w / 160.).round();
+        let y0 = (y + s[1] as f32 * h / 112.).round();
+        let x1 = (x + (s[0] + s[2]) as f32 * w / 160.).round();
+        let y1 = (y + (s[1] + 1) as f32 * h / 112.).round();
+        if y1 > y0 && x1 > x0 {
+            c.rect(
+                x0,
+                y0,
+                x1 - x0,
+                y1 - y0,
+                [
+                    rgb[s[3] as usize],
+                    rgb[s[4] as usize],
+                    rgb[s[5] as usize],
+                    s[6] as f32 / 255.,
+                ],
+            );
         }
     }
 }
@@ -289,25 +302,7 @@ fn center_text(l: &Layout, c: &mut Canvas, y: f32, value: &str, colour: Color, f
 }
 /// A physical cutting board. Only the inset in the middle accepts a stack.
 pub(super) fn board(l: &Layout, c: &mut Canvas, view: BoardView) {
-    let mut s = Surface(l, c);
-    s.block(316., 198., 177., 106., DEEP);
-    s.block(319., 194., 171., 108., DARK);
-    s.plank(321., 196., 167., 101.);
-    // Flush metal grip and a dark shadow under the cleaver.
-    s.block(323., 229., 10., 37., DARK);
-    s.block(325., 232., 6., 31., PALE);
-    s.block(436., 213., 32., 52., OAK);
-    s.block(452., 264., 13., 25., OAK);
-    s.block(433., 208., 32., 53., DEEP);
-    s.block(436., 211., 26., 47., SLOT_FILL);
-    s.block(436., 211., 4., 47., WHITE);
-    s.block(441., 211., 4., 47., SLOT_LIGHT);
-    s.block(445., 211., 17., 5., IRON);
-    s.block(454., 214., 4., 4., DEEP);
-    s.block(450., 258., 14., 28., EDGE);
-    s.block(452., 261., 10., 23., DARK);
-    s.stud(454., 263.);
-    s.stud(454., 276.);
+    surface(l, c, Some(kitchen::Fixture::Board), None);
     let r = cut_slot(l);
     l.bevel(c, r, if view.ready { JADE } else { DARK }, true);
     if l.over(r) {
@@ -419,18 +414,6 @@ pub(super) fn cutting_line(
             false,
         );
     }
-    center_text(
-        l,
-        c,
-        304.,
-        if r.assisted {
-            "熟练切配中"
-        } else {
-            "蓝色命中    金色完美"
-        },
-        DEEP,
-        0.92,
-    );
 }
 fn flame(s: &mut Surface, x: f32, y: f32, h: f32) {
     let fire = [0.85, 0.118, 0.022, 1.];
@@ -443,71 +426,24 @@ fn flame(s: &mut Surface, x: f32, y: f32, h: f32) {
 /// Each silhouette follows the device handling the current lane. Fuel and
 /// steam appear only after the kitchen clock reports an active heat setting.
 pub(super) fn hearth(l: &Layout, c: &mut Canvas, site: Worksite, heat: &HeatView, tick: u64) {
-    let mut s = Surface(l, c);
-    let lit = heat.heat.is_some();
-    let oven = site == Worksite::Oven;
     let pan = site == Worksite::Pan;
-    let steam = site == Worksite::Steam;
-    let metal = [0.065, 0.082, 0.098, 1.];
-    let brick = [0.39, 0.107, 0.045, 1.];
-    s.block(312., 189., 190., 115., DEEP);
-    s.block(315., 192., 184., 109., JADE);
-    s.block(315., 290., 184., 11., DARK);
-    s.block(319., 292., 176., 2., OAK);
-    s.block(337., 263., 140., 36., EDGE);
-    for i in 0..3 {
-        for x in [340., 447.] {
-            let y = 266. + i as f32 * 10.;
-            s.block(x, y, 27., 8., brick);
-            s.block(x, y, 27., 2., BEAD);
-            s.block(x + if i == 1 { 7. } else { 17. }, y, 2., 8., DARK);
-        }
-    }
+    let lit = heat.heat.is_some();
+    surface(
+        l,
+        c,
+        site.fixture(),
+        pan.then_some(kitchen::GrillMount::Pan),
+    );
+    let mut s = Surface(l, c);
     if lit {
         let base = match heat.heat {
-            Some(Beat::HeatLow) => 9.,
-            Some(Beat::HeatHigh) => 19.,
-            _ => 14.,
+            Some(Beat::HeatLow) => 6.,
+            Some(Beat::HeatHigh) => 15.,
+            _ => 10.,
         };
-        s.block(368., 291., 78., 4., brick);
-        for i in 0..5 {
-            let flicker = ((tick / 4 + 3 * i) % 5) as f32 * 2.;
-            flame(&mut s, 376. + i as f32 * 15., 293., base + flicker);
-        }
-    }
-    s.block(327., 261., 160., 7., metal);
-    s.block(330., 263., 154., 2., IRON);
-    if oven {
-        s.block(329., 197., 156., 66., EDGE);
-        s.block(333., 200., 148., 60., brick);
-        for i in 0..5 {
-            s.block(335. + 29. * i as f32, 202., 26., 5., BEAD);
-        }
-        s.block(340., 210., 134., 47., EDGE);
-        s.block(343., 213., 128., 39., if lit { OAK } else { DARK });
-    } else {
-        let rim = if pan { 246. } else { 213. };
-        if steam {
-            s.plank(345., rim, 124., 260. - rim);
-        } else {
-            s.block(345., rim, 124., 259. - rim, EDGE);
-            s.block(349., rim, 116., 255. - rim, metal);
-            s.block(355., rim, 6., 255. - rim, IRON);
-            s.block(364., rim, 3., 255. - rim, SLOT_FILL);
-        }
-        s.block(338., rim, 138., 6., EDGE);
-        s.block(340., rim, 134., 3., if steam { BRASS } else { SLOT_FILL });
-        for x in [326., 469.] {
-            s.block(x, rim + 4., 20., 7., EDGE);
-            s.block(x + 2., rim + 4., 15., 3., BEAD);
-        }
-        if lit {
-            for i in 0..3 {
-                let x = 376. + i as f32 * 29.;
-                let y = 207. - ((tick / 4 + i * 2) % 4) as f32 * 2.;
-                s.block(x, y, 4., 6., SLOT_LIGHT);
-                s.block(x + 3., y - 4., 4., 5., FOAM);
-            }
+        for i in 0..3 {
+            let flicker = ((tick / 4 + 3 * i) % 5) as f32;
+            flame(&mut s, 392. + i as f32 * 10., 292., base + flicker);
         }
     }
     let mut items: Vec<(Item, u16)> = Vec::new();
@@ -565,23 +501,6 @@ pub(super) fn tray(l: &Layout, c: &mut Canvas, items: &[Stack]) {
         l.stack(c, l.rect(x, y, w, w), Some(*v), false);
     }
 }
-pub(super) fn empty_rack(l: &Layout, c: &mut Canvas) {
-    let mut s = Surface(l, c);
-    s.block(682., 181., 187., 50., DARK);
-    s.block(684., 183., 183., 46., JADE);
-    s.block(684., 183., 37., 46., PAPER);
-    s.block(688., 225., 28., 2., BEAD);
-    icon(c, l.rect(688., 189., 30., 30.), Item::KitchenSpiceRack);
-    caption(
-        c,
-        l.rect(736., 191., 123., 28.),
-        "未接调料架",
-        CREAM,
-        1.,
-        false,
-    );
-}
-
 pub(super) fn handoff(l: &Layout, c: &mut Canvas, site: Worksite, title: &str) {
     let mut s = Surface(l, c);
     s.plank(326., 204., 292., 70.);
@@ -591,33 +510,6 @@ pub(super) fn handoff(l: &Layout, c: &mut Canvas, site: Worksite, title: &str) {
     center_text(l, c, 316., title, DEEP, 1.);
 }
 
-pub(super) fn prep(l: &Layout, c: &mut Canvas, item: Item) {
-    let mut s = Surface(l, c);
-    s.frame([200., 65., 640., 540.], PALE, false);
-    s.frame([844., 150., 181., 410.], IRON, true);
-    s.block(855., 162., 159., 36., JADE);
-    caption(
-        c,
-        l.rect(857., 163., 155., 33.),
-        "背包 · 点选投料",
-        WHITE,
-        1.,
-        true,
-    );
-    caption(
-        c,
-        l.rect(857., 523., 155., 25.),
-        "Shift 放入多份",
-        INK,
-        0.98,
-        true,
-    );
-    let mut s = Surface(l, c);
-    s.block(211., 77., 618., 42., JADE);
-    s.block(211., 490., 618., 51., PAPER);
-    s.block(211., 541., 618., 49., DARK);
-    icon(c, l.rect(221., 80., 33., 33.), item);
-}
 pub(super) fn lessons(l: &Layout, c: &mut Canvas) {
     let mut s = Surface(l, c);
     s.plank(314., 191., 316., 178.);
@@ -743,7 +635,6 @@ pub(super) fn part(
     r: Rect,
     part: kitchen::PreparationView,
     discard: bool,
-    on_site: bool,
 ) {
     l.bevel(c, r, if discard { DARK } else { JADE }, true);
     let [x, y, w, h] = r;
@@ -775,13 +666,11 @@ pub(super) fn part(
             part.state.label().into()
         };
         let hint = if !part.local {
-            "请接回原厨房"
-        } else if on_site {
-            "从厨台投料格点选取回"
+            "其他厨房"
         } else if discard {
-            "再次 Shift 点击清理"
+            "再次 Shift 右键清理"
         } else {
-            "点击投料，Shift 点击清理"
+            ""
         };
         let mut s = Surface(l, c);
         s.block(297., 615., 575., 25., EDGE);

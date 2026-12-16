@@ -849,7 +849,6 @@ struct App {
     audio: Option<audio::WorldAudio>,
     handbook: hud::handbook::View,
     chef: Option<hud::chef::Panel>,
-    chef_prep: Option<hud::chef::PrepPanel>,
     chef_filter: String,
     chef_search: bool,
     rest_menu: bool,
@@ -1640,21 +1639,10 @@ impl App {
                 (!notice.is_empty()).then_some(notice),
             ));
         }
-        if let Some(prep) = self.chef_prep {
-            overlay.clear();
-            overlay.extend(prep.draw(
-                loaded.renderer.size(),
-                &self.game,
-                (!notice.is_empty()).then_some(notice),
-                self.cursor,
-                self.modifiers.shift_key(),
-            ));
-        }
         let minimap_visible = self.game.is_geology()
             && !self.show_debug
             && self.inventory.is_none()
             && self.chef.is_none()
-            && self.chef_prep.is_none()
             && self.pause_menu.is_none()
             && !sleeping
             && !self.rest_menu;
@@ -1907,7 +1895,6 @@ impl App {
                     && !self.rest_menu
                     && self.inventory.is_none()
                     && self.chef.is_none()
-                    && self.chef_prep.is_none()
                     && self.perspective != Perspective::Front
             }),
             mining
@@ -1915,7 +1902,6 @@ impl App {
                     !clean_view
                         && self.inventory.is_none()
                         && self.chef.is_none()
-                        && self.chef_prep.is_none()
                         && self.perspective != Perspective::Front
                 })
                 .and_then(|work| work.stage().map(|stage| (work.target.0, stage))),
@@ -1931,7 +1917,6 @@ impl App {
                 && !self.rest_menu
                 && self.inventory.is_none()
                 && self.chef.is_none()
-                && self.chef_prep.is_none()
                 && self.perspective != Perspective::Front,
             self.profile.as_ref().and_then(|profile| {
                 self.profile_window
@@ -2583,7 +2568,6 @@ impl App {
         if self.game.survival().is_some_and(|mode| !mode.is_alive()) {
             self.handbook.open = false;
             self.chef = None;
-            self.chef_prep = None;
             self.handbook.release_drag();
             self.cancel_consuming();
             if self
@@ -3437,10 +3421,12 @@ impl App {
 
     fn open_chef(&mut self, at: BlockPosition, part: Option<BlockPosition>) {
         let mut panel = hud::chef::Panel::new(at, part);
-        if let Some(request) = self
-            .game
-            .survival()
-            .and_then(|player| player.chef_requested_recipe())
+        panel.solo = engine_core::kitchen::Fixture::at(self.game.world(), at).is_some();
+        if !panel.solo
+            && let Some(request) = self
+                .game
+                .survival()
+                .and_then(|player| player.chef_requested_recipe())
         {
             panel.pinned = true;
             panel.recipe = request.recipe;
@@ -3476,6 +3462,11 @@ impl App {
         {
             self.chef_search = false;
             return;
+        }
+        if let Some(panel) = self.chef
+            && !panel.book
+        {
+            self.send_chef_action(panel.anchor, engine_core::kitchen::Action::Settle);
         }
         if let Some(panel) = self.chef.take()
             && self
@@ -4294,8 +4285,12 @@ impl App {
             return;
         }
         if target.is_some_and(|(_, state)| {
-            engine_core::kitchen::Fixture::decode(state)
-                .is_some_and(|(fixture, _)| fixture == engine_core::kitchen::Fixture::Grill)
+            engine_core::kitchen::Fixture::decode(state).is_some_and(|(fixture, _)| {
+                matches!(
+                    fixture,
+                    engine_core::kitchen::Fixture::Grill | engine_core::kitchen::Fixture::Stew
+                )
+            })
         }) {
             if let Some(hand) = [main, off]
                 .into_iter()
@@ -4313,6 +4308,16 @@ impl App {
                 return;
             }
         }
+        if let Some((_, state)) = target
+            && aim.is_some_and(|hit| hit.face == [0, 1, 0])
+            && main
+                .and_then(Item::block)
+                .and_then(engine_core::kitchen::Fixture::decode)
+                .is_some_and(|(f, _)| f.can_rest_on(state))
+        {
+            self.queue_held(Hand::Main, HeldUse::Place);
+            return;
+        }
         if !sneaking
             && let Some((at, state)) = target
             && let Some((kind, facing)) = engine_core::kitchen::Fixture::decode(state)
@@ -4326,45 +4331,18 @@ impl App {
         if !sneaking
             && let Some((at, state)) = target
             && let Some((fixture, _)) = engine_core::kitchen::Fixture::decode(state)
-            && (fixture.accessible()
-                || fixture == engine_core::kitchen::Fixture::Steamer
-                || engine_core::kitchen::PrepRecipe::for_station(fixture)
-                    .next()
-                    .is_some())
+            && (fixture.cooks() || fixture == engine_core::kitchen::Fixture::Steamer)
         {
             let address = if fixture == engine_core::kitchen::Fixture::Steamer {
                 at.checked_offset([0, -1, 0]).unwrap_or(at)
             } else {
                 at
             };
-            let connection = engine_core::kitchen::Connection::from_fixture(self.game.world(), at);
-            let owner = connection.owner().or_else(|| {
-                self.game
-                    .survival()
-                    .and_then(|p| p.active_chef_room_for(address))
-            });
-            if let Some(owner) = owner
-                && (connection.devices.iter().any(|device| device.at == address)
-                    || self
-                        .game
-                        .survival()
-                        .and_then(|p| p.chef_room(owner))
-                        .is_some_and(|room| room.occupied(address)))
+            if let Some(owner) = self
+                .game
+                .survival()
+                .and_then(|p| p.kitchen_owner(self.game.world(), address))
             {
-                self.open_chef(owner, Some(address));
-            } else if engine_core::kitchen::PrepRecipe::for_station(fixture)
-                .next()
-                .is_some()
-            {
-                self.chef_prep = Some(hud::chef::PrepPanel {
-                    at: address,
-                    owner,
-                    fixture,
-                    selected: 0,
-                    press: None,
-                });
-                self.set_capture(false);
-            } else if let Some(owner) = owner {
                 self.open_chef(owner, Some(address));
             }
             return;
@@ -4987,13 +4965,6 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
-                if self.chef_prep.is_some() {
-                    if key == KeyCode::Escape && !event.repeat {
-                        self.chef_prep = None;
-                        self.set_capture(true);
-                    }
-                    return;
-                }
                 if let Some(panel) = self.chef {
                     if self.chef_search {
                         self.chef.as_mut().unwrap().recipe_page = 0;
@@ -5374,58 +5345,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput {
                 state,
-                button: MouseButton::Left,
-                ..
-            } if self.chef_prep.is_some() => {
-                use hud::chef::PrepClick;
-                if state == ElementState::Pressed {
-                    self.chef_prep.as_mut().unwrap().press = self.cursor;
-                    return;
-                }
-                let Some((cursor, loaded)) = self.cursor.zip(self.window.as_ref()) else {
-                    return;
-                };
-                let panel = self.chef_prep.unwrap();
-                self.chef_prep.as_mut().unwrap().press = None;
-                match panel.click(
-                    loaded.renderer.size(),
-                    cursor,
-                    &self.game,
-                    self.modifiers.shift_key(),
-                ) {
-                    Some(PrepClick::Close) => {
-                        self.chef_prep = None;
-                        self.set_capture(true);
-                    }
-                    Some(PrepClick::Table) => {
-                        self.chef_prep = None;
-                        if let Some(owner) = panel.owner {
-                            self.open_chef(owner, Some(panel.at));
-                        }
-                    }
-                    Some(PrepClick::Pick(index)) => {
-                        self.chef_prep.as_mut().unwrap().selected = index
-                    }
-                    Some(PrepClick::ReturnPart(slot)) => {
-                        if let Some(owner) = panel.owner {
-                            self.send_chef_action(
-                                owner,
-                                engine_core::kitchen::Action::Lift { at: panel.at, slot },
-                            );
-                        }
-                    }
-                    Some(PrepClick::Run(action)) => {
-                        self.input.push(Action::Survival(SurvivalAction::ChefPrep {
-                            at: panel.at,
-                            action,
-                        }));
-                    }
-                    None => {}
-                }
-            }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
+                button: button @ (MouseButton::Left | MouseButton::Right),
                 ..
             } if self.chef.is_some() => {
                 use hud::chef::Click;
@@ -5445,6 +5365,7 @@ impl ApplicationHandler for App {
                     Instant::now(),
                     &self.chef_filter,
                     self.modifiers.shift_key(),
+                    button == MouseButton::Right,
                 );
                 self.chef_search = false;
                 panel.press = None;
@@ -5460,9 +5381,9 @@ impl ApplicationHandler for App {
                         panel.reset_timeline();
                     }
                     Some(Click::WorkPage(p)) => panel.page = p,
-                    Some(Click::Device(prep)) => {
-                        self.chef = None;
-                        self.chef_prep = Some(prep);
+                    Some(Click::Prep(at, action)) => {
+                        self.input
+                            .push(Action::Survival(SurvivalAction::ChefPrep { at, action }));
                     }
                     Some(Click::Unpin) => {
                         panel.pinned = false;
@@ -5480,6 +5401,11 @@ impl ApplicationHandler for App {
                     }
                     Some(Click::TabScroll(start)) => panel.tab_scroll = Some(start),
                     Some(Click::RecipePage(page)) => panel.recipe_page = page,
+                    Some(Click::Chapter(ch)) => {
+                        panel.open_chapter(ch);
+                        self.chef_filter.clear();
+                    }
+                    Some(Click::Entry(i)) => panel.entry = i,
                     Some(Click::OpenBook) => {
                         panel.book = true;
                         panel.book_return = Some((panel.recipe, panel.prepared, panel.portions));
@@ -6420,7 +6346,6 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
         audio,
         handbook: hud::handbook::View::default(),
         chef: None,
-        chef_prep: None,
         chef_filter: String::new(),
         chef_search: false,
         rest_menu: false,

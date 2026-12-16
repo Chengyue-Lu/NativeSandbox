@@ -300,12 +300,20 @@ fn texture_pixels(data: &[u8]) -> Result<[u8; 1024], String> {
 }
 
 fn decode_rgba(data: &[u8], sizes: &[u32]) -> Result<Vec<u8>, String> {
+    decode_asset(data, sizes, None)
+}
+
+fn decode_asset(data: &[u8], sizes: &[u32], shape: Option<(u32, u32)>) -> Result<Vec<u8>, String> {
     let mut decoder = png::Decoder::new(Cursor::new(data));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
     let info = reader.info();
     let edge = info.width;
-    if edge != info.height || !sizes.contains(&edge) {
+    if let Some(rect) = shape {
+        if (edge, info.height) != rect {
+            return Err(format!("expected a {}×{} kitchen panel", rect.0, rect.1));
+        }
+    } else if edge != info.height || !sizes.contains(&edge) {
         return Err(if sizes == [16] {
             "atlas textures must be 16×16 PNGs"
         } else {
@@ -313,7 +321,7 @@ fn decode_rgba(data: &[u8], sizes: &[u32]) -> Result<Vec<u8>, String> {
         }
         .into());
     }
-    let length = (edge * edge * 4) as usize;
+    let length = (edge * info.height * 4) as usize;
     let mut buffer = vec![0; length];
     let frame = reader.next_frame(&mut buffer).map_err(|e| e.to_string())?;
     let mut rgba = vec![0; length];
@@ -334,6 +342,53 @@ fn decode_rgba(data: &[u8], sizes: &[u32]) -> Result<Vec<u8>, String> {
         return Err("PNG palette could not be expanded".into());
     }
     Ok(rgba)
+}
+
+// Compile the transparent backdrops to short, single-colour scan lines once.
+// Runtime HUD drawing then uses ordinary, pixel-aligned rectangles.
+fn kitchen_panels(root: &Path, out: &Path) -> Result<(), String> {
+    for stem in [
+        "board",
+        "bowl",
+        "rolling",
+        "pot",
+        "pan",
+        "skewers",
+        "oven",
+        "fermenter",
+        "brewery",
+        "aging",
+        "press",
+        "table",
+        "stove",
+    ] {
+        let path = format!("textures/chef/redraw/stations/{stem}.png");
+        let path = root.join(path);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let pixels = decode_asset(
+            &std::fs::read(path).map_err(|e| e.to_string())?,
+            &[],
+            Some((160, 112)),
+        )?;
+        let mut runs = Vec::new();
+        for (y, row) in pixels.chunks_exact(160 * 4).enumerate() {
+            let mut x = 0;
+            while x < 160 {
+                let rgba = &row[x * 4..x * 4 + 4];
+                let mut end = x + 1;
+                while end < 160 && &row[end * 4..end * 4 + 4] == rgba {
+                    end += 1;
+                }
+                if rgba[3] != 0 {
+                    runs.extend_from_slice(&[x as u8, y as u8, (end - x) as u8]);
+                    runs.extend_from_slice(rgba);
+                }
+                x = end;
+            }
+        }
+        std::fs::write(out.join(format!("chef_{stem}.runs")), runs).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn model_bytes(data: Vec<u8>) -> Result<Vec<u8>, String> {
@@ -856,6 +911,7 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output path"));
     println!("cargo:rerun-if-changed=character_build.rs");
     println!("cargo:rerun-if-changed=src/character_model.rs");
+    kitchen_panels(&assets, &out).expect("kitchen panels");
     if let Err(error) = character_build::build(&assets, &out) {
         panic!("character asset check failed:\n{error}");
     }

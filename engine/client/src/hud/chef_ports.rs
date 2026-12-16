@@ -49,10 +49,22 @@ pub(super) fn group<'a>(game: &'a Game, panel: Panel) -> Option<(Inlet<'a>, Vec<
         ));
     }
     let at = panel.part.unwrap_or(panel.anchor);
-    if room.is_some_and(|r| r.is_cutting(at)) {
+    if player.chef_preparation(at).is_some()
+        || player.rolling_board(at).is_some_and(|r| r.waiting > 0)
+        || room.is_some_and(|r| r.is_cutting(at))
+    {
         return None;
     }
     let site = Fixture::at(game.world(), at);
+    if site == Some(Fixture::Grill)
+        && !player
+            .chef_connection(game.world(), panel.anchor)
+            .devices
+            .iter()
+            .any(|d| d.at == at && d.grill == Some(kitchen::GrillMount::Pan))
+    {
+        return None;
+    }
     let current = room.and_then(|r| r.job(at));
     let form = current.map_or(Inlet::Idle(site), Inlet::Running);
     Some((form, player.chef_inputs(at)))
@@ -141,8 +153,8 @@ fn position(l: &Layout, form: Inlet<'_>, slots: &[SlotView]) -> Vec<Cell> {
                     let tag = p.label().to_owned();
                     let (x, y, w) = if count > 3 {
                         (
-                            342. + (i % 2) as f32 * 63.,
-                            210. + (i / 2) as f32 * 54.,
+                            318. + (i % 3) as f32 * 54.,
+                            210. + (i / 3) as f32 * 54.,
                             36.,
                         )
                     } else {
@@ -153,52 +165,14 @@ fn position(l: &Layout, form: Inlet<'_>, slots: &[SlotView]) -> Vec<Cell> {
                 })
                 .collect()
         }
-        Inlet::Prep(_) => unreachable!(),
     }
-}
-pub(super) fn prep_cells(l: &Layout, panel: PrepPanel, slots: &[SlotView]) -> Vec<Cell> {
-    let recipes = panel.recipes();
-    let Some(&recipe) = recipes.get(panel.selected) else {
-        return vec![];
-    };
-    let left = 235. + 126. * recipes.len().div_ceil(12) as f32;
-    let columns = if left > 400. { 2 } else { 3 };
-    let dx = (815. - left) / columns as f32;
-    let ports = Inlet::Prep(recipe).ports(slots);
-    ports
-        .into_iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let x = left + (i % columns) as f32 * dx;
-            let y = 184. + (i / columns) as f32 * 69.;
-            let title = if p.kind == Kind::Fuel {
-                "燃料".into()
-            } else if let Some(item) = p.hint {
-                let n = recipe
-                    .ingredients()
-                    .find(|v| v.0 == item)
-                    .map_or(1, |v| v.1);
-                format!("{} ×{}", name(item), n)
-            } else if p.kind == Kind::Dough {
-                "面皮".into()
-            } else {
-                p.kind.label().to_owned()
-            };
-            Cell {
-                rect: l.rect(x, y, 43., 43.),
-                caption: Some(l.rect(x + 45., y, dx - 47., 43.)),
-                text: title,
-                port: p,
-            }
-        })
-        .collect()
 }
 fn draw_cells(l: &Layout, c: &mut Canvas, slots: &[SlotView], cells: &[Cell], hovered: &mut Hover) {
     for v in cells {
         let r = v.rect;
         let shown = v.port.source.and_then(|i| slots.get(i));
         if let Some(part) = shown.and_then(|v| v.portion) {
-            case::part(l, c, r, part, false, true);
+            case::part(l, c, r, part, false);
         } else {
             l.stack(c, r, shown.map(|v| v.stack), true);
             if shown.is_none() {
@@ -266,22 +240,19 @@ fn draw_cells(l: &Layout, c: &mut Canvas, slots: &[SlotView], cells: &[Cell], ho
                 c.scale = old;
                 centered[0] += (label[2] - w).max(0.) * 0.5;
                 centered[2] = centered[2].max(w + 2.);
+                c.rect(
+                    label[0] + 2. * l.s,
+                    label[1],
+                    label[2] - 4. * l.s,
+                    label[3],
+                    [0.074, 0.068, 0.045, 0.92],
+                );
                 caption(c, centered, &v.text, WHITE, 0.91, false);
             } else {
                 caption(c, label, &v.text, INK, 0.96, false);
             }
         }
     }
-}
-pub(super) fn draw_prep(
-    l: &Layout,
-    c: &mut Canvas,
-    panel: PrepPanel,
-    slots: &[SlotView],
-    hovered: &mut Hover,
-) {
-    let cells = prep_cells(l, panel, slots);
-    draw_cells(l, c, slots, &cells, hovered);
 }
 pub(super) fn draw(l: &Layout, c: &mut Canvas, game: &Game, panel: Panel, hovered: &mut Hover) {
     let Some((form, slots)) = group(game, panel) else {
@@ -356,6 +327,8 @@ pub(super) fn interact(
     game: &Game,
     panel: Panel,
     point: PhysicalPosition<f64>,
+    quick: bool,
+    right: bool,
 ) -> Option<Click> {
     let (form, slots) = group(game, panel)?;
     let at = panel.part.unwrap_or(panel.anchor);
@@ -388,6 +361,31 @@ pub(super) fn interact(
             .accepts(&slots, &cell.port, &v)
             .then_some(Click::Action(feed(panel, at, source)));
     }
+    if !quick {
+        use kitchen::HandSlot as H;
+        let held = game
+            .survival()?
+            .chef_room(panel.anchor)
+            .and_then(kitchen::Room::cursor);
+        let slot = if let Some(v) = held
+            && matches!(form, Inlet::Idle(Some(Fixture::Board)))
+            && (v.portion.map_or_else(
+                || kitchen::can_cut_raw(v.stack.item),
+                |p| p.state == kitchen::PreparationState::PoachedChicken,
+            )) {
+            H::Board(at)
+        } else {
+            if held.is_some_and(|s| !form.accepts(&slots, &cell.port, &s)) {
+                return None;
+            }
+            if panel.planning_challenge {
+                H::Pack(panel.recipe, cell.port.source)
+            } else {
+                H::Inlet(at, cell.port.source)
+            }
+        };
+        return Some(Click::Action(Action::Touch { slot, right }));
+    }
     let slot = cell.port.source?;
     Some(Click::Action(if panel.planning_challenge {
         Action::Unpack { slot }
@@ -397,6 +395,25 @@ pub(super) fn interact(
 }
 
 pub(super) fn drag(l: &Layout, c: &mut Canvas, panel: Panel, game: &Game) {
+    if let Some(pointer) = l.cursor
+        && let Some(v) = game
+            .survival()
+            .and_then(|p| p.chef_room(panel.anchor))
+            .and_then(kitchen::Room::cursor)
+    {
+        let r = [
+            pointer.x as f32 - 17. * l.s,
+            pointer.y as f32 - 17. * l.s,
+            34. * l.s,
+            34. * l.s,
+        ];
+        if let Some(part) = v.portion {
+            case::part(l, c, r, part, false);
+        } else {
+            c.stack_with_size(r, v.stack, super::super::ItemIconSize::GuiSlot, None);
+        }
+        return;
+    }
     if let Some((_, start)) = panel.press
         && let Some(pointer) = l.cursor
         && (pointer.x - start.x).hypot(pointer.y - start.y) > 4.

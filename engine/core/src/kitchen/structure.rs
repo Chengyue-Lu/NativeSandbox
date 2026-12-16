@@ -31,7 +31,7 @@ macro_rules! fixtures {
             }
 
             const fn from_item(item: Item) -> Option<Self> {
-                match item { $( Item::$item => Some(Self::$kind), )+ _ => None }
+                match item { $( Item::$item if !matches!(Self::$kind, Self::Stew) => Some(Self::$kind), )+ _ => None }
             }
 
             const fn role(self) -> Role {
@@ -49,8 +49,8 @@ fixtures! {
     Counter => KitchenCounter, Counter, "操作台面";
     Drawer => KitchenCounterDrawer, Counter, "抽屉台面";
     Cabinet => KitchenCabinet, Counter, "厨柜";
-    Stew => KitchenStewStove, Fixed, "炖煮灶";
-    Grill => KitchenGrillStove, Fixed, "煎烤灶";
+    Stew => KitchenBoilingPot, Fixed, "厨房灶 · 煮锅";
+    Grill => KitchenStove, Fixed, "厨房灶";
     Oven => KitchenOven, Fixed, "厨房烤炉";
     Board => KitchenPrepBoard, Worktop, "厨房切配板";
     Bowl => KitchenMixingBowl, Worktop, "和面盆";
@@ -63,8 +63,9 @@ fixtures! {
     Fermenter => KitchenFermenter, Independent, "发酵容器";
     Brewery => KitchenBrewery, Independent, "酿造大桶";
     AgingRack => KitchenAgingRack, Independent, "熟成架";
-    TofuPress => KitchenTofuPress, Independent, "豆腐压模";
+    TofuPress => KitchenTofuPress, Independent, "压模器";
     DiningTable => KitchenDiningTable, Independent, "餐桌";
+    Pot => KitchenBoilingPot, Independent, "厨房煮锅";
 }
 
 const NEIGHBORS: [[i32; 3]; 4] = [[-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]];
@@ -94,6 +95,11 @@ impl Fixture {
         matches!(self.role(), Role::Counter | Role::Fixed)
     }
 
+    pub fn cooks(self) -> bool {
+        matches!(self.role(), Role::Fixed | Role::Worktop | Role::Independent)
+            && !matches!(self, Self::DiningTable | Self::Pot)
+            || self == Self::Cabinet
+    }
     pub fn accessible(self) -> bool {
         matches!(self.role(), Role::Fixed | Role::Worktop | Role::Independent)
     }
@@ -116,11 +122,31 @@ impl Fixture {
                 is_kitchen(below) || lower.is_some_and(|part| part.role() == Role::Counter)
             }
             Role::SteamBasket => lower == Some(Self::Stew),
+            Role::Rack | Role::Independent
+                if matches!(
+                    self,
+                    Self::TofuPress
+                        | Self::SpiceRack
+                        | Self::DishRack
+                        | Self::CombinedRack
+                        | Self::ToolRack
+                ) =>
+            {
+                is_kitchen(below)
+                    || lower.is_some_and(|part| part.role() == Role::Counter)
+                    || crate::content::is_solid(below) && lower.is_none()
+            }
             _ => crate::content::is_solid(below),
         }
     }
 
     pub fn height(self) -> f32 {
+        match self {
+            Self::SpiceRack => return 10. / 16.,
+            Self::Stew => return 21. / 16.,
+            Self::DishRack | Self::TofuPress | Self::Pot => return 8. / 16.,
+            _ => {}
+        }
         match self.role() {
             Role::Worktop | Role::SteamBasket => match self {
                 Self::Bowl | Self::Steamer => 5.0 / 16.0,
@@ -141,6 +167,7 @@ pub struct ConnectedDevice {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum GrillMount {
+    Pot,
     Pan,
     Skewers,
 }
@@ -148,6 +175,7 @@ pub enum GrillMount {
 impl GrillMount {
     pub const fn item(self) -> Item {
         match self {
+            Self::Pot => Item::KitchenBoilingPot,
             Self::Pan => Item::KitchenFryingPan,
             Self::Skewers => Item::KitchenSkewers,
         }
@@ -155,6 +183,7 @@ impl GrillMount {
 
     pub fn from_item(item: Item) -> Option<Self> {
         match item {
+            Item::KitchenBoilingPot => Some(Self::Pot),
             Item::KitchenFryingPan => Some(Self::Pan),
             Item::KitchenSkewers => Some(Self::Skewers),
             _ => None,
@@ -173,6 +202,23 @@ pub struct Connection {
 }
 
 impl Connection {
+    /// Isolated tools keep their physical address. They do not acquire a
+    /// drawer, shared pantry, challenge room or any neighbouring workstation.
+    pub fn single(world: &World<DenseSection>, at: BlockPosition, fixture: Fixture) -> Self {
+        Self {
+            centers: vec![at],
+            devices: vec![ConnectedDevice {
+                at,
+                fixture,
+                steamer: fixture == Fixture::Stew
+                    && at
+                        .checked_offset([0, 1, 0])
+                        .is_some_and(|p| Fixture::at(world, p) == Some(Fixture::Steamer)),
+                grill: None,
+            }],
+            ..Default::default()
+        }
+    }
     pub fn from_fixture(world: &World<DenseSection>, at: BlockPosition) -> Self {
         let start = match Fixture::at(world, at).map(Fixture::role) {
             Some(Role::Worktop | Role::SteamBasket) => {
@@ -182,6 +228,18 @@ impl Connection {
                 base
             }
             _ => at,
+        };
+        let start = if Fixture::at(world, at)
+            .is_some_and(|f| f.role() == Role::Rack || f == Fixture::TofuPress)
+        {
+            at.checked_offset([0, -1, 0])
+                .filter(|&a| {
+                    Fixture::at(world, a).is_some_and(|f| f.role() == Role::Counter)
+                        || world.block(a).is_some_and(is_kitchen)
+                })
+                .unwrap_or(start)
+        } else {
+            start
         };
         Self::scan(world, start)
     }
@@ -254,6 +312,11 @@ impl Connection {
             let above = at
                 .checked_offset([0, 1, 0])
                 .and_then(|position| Fixture::at(world, position).map(|kind| (position, kind)));
+            if let Some((pos, part)) = above
+                && part.role() == Role::Rack
+            {
+                racks.insert(pos);
+            }
             match fixture {
                 Some(kind) if kind.role() == Role::Fixed => {
                     devices.push(ConnectedDevice {
@@ -265,8 +328,9 @@ impl Connection {
                     });
                 }
                 _ => {
-                    if let Some((at, kind)) = above.filter(|(_, kind)| kind.role() == Role::Worktop)
-                    {
+                    if let Some((at, kind)) = above.filter(|(_, kind)| {
+                        kind.role() == Role::Worktop || *kind == Fixture::TofuPress
+                    }) {
                         devices.push(ConnectedDevice {
                             at,
                             fixture: kind,

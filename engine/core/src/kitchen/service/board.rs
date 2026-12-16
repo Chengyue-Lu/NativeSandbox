@@ -13,6 +13,68 @@ pub(super) struct BoardJob {
 }
 
 impl BoardJob {
+    pub(super) fn raw(&self) -> Option<Stack> {
+        (self.source.is_none() && !self.ready && self.rhythm.is_none()).then_some(self.inputs[0])
+    }
+    pub(super) fn on_board(
+        at: BlockPosition,
+        item: &tray::Ingredient,
+    ) -> Result<Self, &'static str> {
+        let (inputs, source) = match item {
+            tray::Ingredient::Raw(s) if super::super::can_cut_raw(s.item) => {
+                (vec![s.single()], None)
+            }
+            tray::Ingredient::Part(p) if p.state == PreparationState::PoachedChicken => {
+                (p.inputs.clone(), Some(p.state))
+            }
+            _ => return Err("这份材料不能上板"),
+        };
+        Ok(Self {
+            at,
+            inputs,
+            source,
+            style: None,
+            rhythm: None,
+            ready: false,
+        })
+    }
+    pub(super) fn pickup(
+        &self,
+        owner: BlockPosition,
+    ) -> Result<(tray::Ingredient, Option<Stack>), &'static str> {
+        if self.rhythm.is_some() {
+            return Err("切配尚未结束");
+        }
+        if let Some(raw) = self.raw() {
+            return Ok((tray::Ingredient::Raw(raw), None));
+        }
+        let state = match self.source {
+            Some(PreparationState::PoachedChicken) if self.ready => {
+                if self.style == Some(CutStyle::Shred) {
+                    PreparationState::ChickenShreds
+                } else {
+                    PreparationState::ChickenPieces
+                }
+            }
+            Some(kind) => kind,
+            None => PreparationState::Cut(self.style.ok_or("请先选择刀法")?),
+        };
+        let ret = if self.source.is_none() {
+            crate::survival::meal_container(self.inputs[0].item, true)
+                .map(|item| Stack::new(item, 1))
+        } else {
+            None
+        };
+        Ok((
+            tray::Ingredient::Part(Preparation {
+                owner,
+                state,
+                inputs: self.inputs.clone(),
+                vessel: None,
+            }),
+            ret,
+        ))
+    }
     fn required(&self) -> Option<CutStyle> {
         match (self.source, self.inputs[0].item) {
             (_, Item::Ginger) => Some(CutStyle::Shred),
