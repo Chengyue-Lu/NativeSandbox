@@ -535,7 +535,15 @@ impl Animation {
                 let size = if let Some((model, _)) = crate::mesh::portable_kitchen_model(item.item)
                 {
                     let support = kitchen_support(
-                        model, side, aspect, position, dip, windup, strike, use_item,
+                        model,
+                        engine_core::kitchen::serving_vessel(item.item) == Some(Item::DinnerPlate),
+                        side,
+                        aspect,
+                        position,
+                        dip,
+                        windup,
+                        strike,
+                        use_item,
                     );
                     let pole = position + Vec3::new(side * 0.14, -0.17, -0.12);
                     (shoulder, elbow) =
@@ -653,6 +661,7 @@ fn kitchen_bounds(model: &[crate::mesh::Vertex]) -> (Vec3, Vec3, f32) {
 // through the forearm. Only the first-person camera uses this pose.
 fn kitchen_support(
     model: &[crate::mesh::Vertex],
+    plated: bool,
     side: f32,
     aspect: f32,
     shoulder: Vec3,
@@ -665,7 +674,10 @@ fn kitchen_support(
     let height = span.y / extent;
     let framing = (aspect / 1.42).clamp(0.5, 1.);
     let size = (0.37 - height * 0.045) * framing.sqrt();
-    let tilt = 0.08 + 0.32 * (1. - height) + 0.06 * use_item - 0.10 * strike;
+    // A serving plate overhangs the palm. Keep the near rim above the
+    // forearm without changing the stance for narrow bowls or utensils.
+    let angle = 0.08 + 0.32 * (1. - height);
+    let tilt = if plated { angle.min(0.23) } else { angle } + 0.06 * use_item - 0.10 * strike;
     let facing =
         Mat4::from_rotation_x(tilt) * Mat4::from_rotation_y(PI - side * (0.34 + 0.13 * strike));
     let rest = Vec3::new(side * 0.55, -0.635, -0.53);
@@ -682,7 +694,12 @@ fn kitchen_support(
     // The socket sits inside the hand. A taller, level load needs more palm
     // under its center than a flat tray that already tips down at the rim.
     let palm_depth = 0.064 - 0.020 * height;
-    let wrist = base + Vec3::new(side * 0.035, -palm_depth, 0.058);
+    let wrist = base
+        + if plated {
+            Vec3::new(side * 0.017, -palm_depth - 0.026, 0.035)
+        } else {
+            Vec3::new(side * 0.035, -palm_depth, 0.058)
+        };
     let grip = Mat4::from_translation(base)
         * facing
         * Mat4::from_translation(-Vec3::Y * (KITCHEN_BASE_LIFT * size))

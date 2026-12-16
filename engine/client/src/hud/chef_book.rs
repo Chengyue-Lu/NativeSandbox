@@ -54,6 +54,9 @@ fn ingredients(l: &Layout, c: &mut Canvas, panel: Panel, def: Definition, book: 
         (53., 196., 187., 22.)
     };
     let count = def.needs.len();
+    // Fit the ninth line above the checklist on the narrow recipe leaf.
+    let height: f32 = if book { 192. } else { 176. };
+    let pitch = f32::min(pitch, height / count.clamp(1, INGREDIENT_WINDOW) as f32);
     let start = panel
         .ingredient_scroll
         .min(count.saturating_sub(INGREDIENT_WINDOW));

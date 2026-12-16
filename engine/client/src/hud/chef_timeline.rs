@@ -1,6 +1,9 @@
 use super::{Canvas, Layout, OUTLINE, SELECTED, SLOT_DARK, SLOT_LIGHT, inside};
 use crate::bindings::{Bindings, Control};
-use engine_core::kitchen::{Beat, Definition, Lane, Room};
+use engine_core::{
+    content::Item,
+    kitchen::{self, Beat, Definition, Lane, Room},
+};
 use winit::dpi::PhysicalPosition;
 
 const CAPACITY: usize = 64;
@@ -205,7 +208,13 @@ impl Timeline {
                 },
             );
             let label = if segment.start == 0 {
-                segment.lane.title
+                match (definition.product, segment.lane.site) {
+                    (Item::EightTreasureCongee, kitchen::Worksite::Stew) => "煮粥加果干糖",
+                    (Item::SweetSourRibs, kitchen::Worksite::Pan) => "翻煎收汁",
+                    (Item::PanFriedBuns, kitchen::Worksite::Pan) => "煎底盖焖",
+                    (Item::CenturyEggTofu, kitchen::Worksite::Table) => "摆盘浇汁",
+                    _ => segment.lane.title,
+                }
             } else {
                 segment.lane.steps[segment.start].beat.label()
             };

@@ -550,6 +550,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn challenge_shelf_stays_inside_counter_for_every_menu() {
+        for size in [(960, 540), (1280, 720), (1920, 1080)] {
+            let l = Layout::for_panel(size, false, false);
+            for &recipe in Recipe::ALL
+                .iter()
+                .filter(|r| r.definition().perfect_ms.is_some())
+            {
+                let cells = position(&l, Inlet::Challenge(recipe), &[]);
+                for c in &cells {
+                    let [x, _, w, _] = c.rect;
+                    assert!(
+                        x >= l.rect(310., 0., 0., 0.)[0]
+                            && x + w <= l.rect(635., 0., 0., 0.)[0]
+                            && w >= 24. * l.s,
+                        "{recipe:?}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
     fn shelf_picking_and_dragging_use_the_exact_visible_well() {
         use kitchen::{PrepAction::Shelf, ShelfAction::*};
         let at = BlockPosition([0; 3]);

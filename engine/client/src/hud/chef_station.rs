@@ -44,6 +44,27 @@ pub(super) fn clock(l: &Layout, c: &mut Canvas, p: kitchen::Prompt, now: u64, le
     meter(l, c, 427., 319., 202., 7., 1. - left as f32 / total);
 }
 
+// The furnace and the fuel bed occupy the lower part of the illustration.
+// Keep the countdown in the button column, clear of both the art and the beat rail.
+pub(super) fn heat_clock(
+    l: &Layout,
+    c: &mut Canvas,
+    p: kitchen::Prompt,
+    now: u64,
+    length: Option<u32>,
+) {
+    let Some(due) = p.due_ms else { return };
+    let left = due.saturating_sub(now);
+    let label = if left == 0 {
+        "可操作".to_owned()
+    } else {
+        format!("剩余 {:.1} 秒", left as f32 / 1000.)
+    };
+    center(c, l.choice(291., 20.), &label, INK);
+    let total = length.unwrap_or(8000).max(1) as f32;
+    meter(l, c, 532., 315., 104., 6., 1. - left as f32 / total);
+}
+
 /// One fixed judgment line, with each next input moving in from the right.
 /// The next heat change is the last event whose real clock is known.
 pub(super) fn upcoming(
@@ -85,6 +106,9 @@ pub(super) fn upcoming(
         let title = match s.beat {
             Beat::Brush => format!("刷酱 {}", controls.caption(Control::ChefBrush)),
             Beat::Turn => format!("翻面 {}", controls.caption(Control::ChefTurn)),
+            Beat::Add if def.product == Item::EightTreasureCongee => "下果干".into(),
+            Beat::Mix if def.product == Item::EightTreasureCongee => "搅糖".into(),
+            Beat::Add if def.product == Item::PanFriedBuns => "盖焖".into(),
             b => b.label().to_string(),
         };
         center(
@@ -139,7 +163,9 @@ pub(super) fn action(
             l.button(c, key_rect.unwrap_or_else(|| key_area(l)), &label, ready);
         }
     }
-    clock(l, c, prompt, tick * 50, length);
+    if key_rect.is_none() {
+        clock(l, c, prompt, tick * 50, length);
+    }
 }
 
 pub(super) fn pressure(

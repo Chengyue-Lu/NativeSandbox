@@ -662,7 +662,7 @@ fn visible_start(panel: Panel, sites: &[(BlockPosition, Item, &str)]) -> usize {
         .min(last_page)
 }
 
-const INGREDIENT_WINDOW: usize = 8;
+const INGREDIENT_WINDOW: usize = 9;
 
 pub(crate) fn scroll(
     size: (u32, u32),
@@ -1031,44 +1031,31 @@ pub(crate) fn draw(
         let prompt = room.and_then(|r| r.prompt(heat.lane));
         let lane = &definition.lanes[heat.lane];
         draw_heat_station(&l, &mut canvas, &heat, prompt, lane, game.tick());
-        if heat.waiting_for_load
-            && let (Some(r), Some(p)) = (room, prompt)
-        {
-            station::clock(&l, &mut canvas, p, game.tick() * 50, None);
-            station::upcoming(
-                &l,
-                &mut canvas,
-                r,
-                definition,
-                heat.lane,
-                game.tick() * 50,
-                controls,
-            );
-        }
-        if !heat.waiting_for_load
-            && let (Some(r), Some(prompt)) = (room, prompt)
-        {
+        if let (Some(r), Some(prompt)) = (room, prompt) {
             let length = r
                 .lane_progress(heat.lane)
                 .and_then(|(n, _)| definition.lanes[heat.lane].steps.get(n as usize)?.at_ms);
-            station::action(
-                &l,
-                &mut canvas,
-                prompt,
-                controls,
-                panel.held(),
-                game.tick(),
-                length,
-                Some(heat_button(&l)),
-                match (definition.product, prompt.beat) {
-                    (Item::EightTreasureCongee, Beat::Add) => Some("下两种果干"),
-                    (Item::EightTreasureCongee, Beat::Mix) => Some("搅糖"),
-                    (Item::SweetSourRibs, Beat::HeatLow) => Some("合汁转小火"),
-                    (Item::PanFriedBuns, Beat::Add) => Some("加水盖焖"),
-                    (Item::PanFriedBuns, Beat::HeatMedium) => Some("开盖转中火"),
-                    _ => None,
-                },
-            );
+            station::heat_clock(&l, &mut canvas, prompt, game.tick() * 50, length);
+            if !heat.waiting_for_load {
+                station::action(
+                    &l,
+                    &mut canvas,
+                    prompt,
+                    controls,
+                    panel.held(),
+                    game.tick(),
+                    None,
+                    Some(heat_button(&l)),
+                    match (definition.product, prompt.beat) {
+                        (Item::EightTreasureCongee, Beat::Add) => Some("下两种果干"),
+                        (Item::EightTreasureCongee, Beat::Mix) => Some("搅糖"),
+                        (Item::SweetSourRibs, Beat::HeatLow) => Some("合汁转小火"),
+                        (Item::PanFriedBuns, Beat::Add) => Some("加水盖焖"),
+                        (Item::PanFriedBuns, Beat::HeatMedium) => Some("开盖转中火"),
+                        _ => None,
+                    },
+                );
+            }
             station::upcoming(
                 &l,
                 &mut canvas,

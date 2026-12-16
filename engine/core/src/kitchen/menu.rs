@@ -760,7 +760,7 @@ impl Recipe {
                         techniques: &[Technique::Heat],
                         perfect_ms: Some(40_000),
                         lanes: lanes![lane(
-                            "谷豆小火煮，果干、糖先后下锅",
+                            "煮粥、加果干和糖",
                             Stew,
                             steps![
                                 load(
@@ -865,7 +865,7 @@ impl Recipe {
                             lane("猪肉剁馅", Board, steps![cut(&[Pork], CutStyle::Dice)], 0),
                             lane("拌汤冻肉馅、收褶", Table, steps![act(Mix), act(Press)], 3),
                             lane(
-                                "油煎、加水盖焖、开盖收底",
+                                "煎底、盖焖、收底",
                                 Pan,
                                 steps![
                                     load(
@@ -910,7 +910,7 @@ impl Recipe {
                                 0
                             ),
                             lane(
-                                "合汁，豆腐居中、蛋瓣在外，浇汁",
+                                "豆腐居中，排蛋浇汁",
                                 Table,
                                 steps![act(Mix), act(Arrange), act(Arrange), act(Add), act(Serve)],
                                 1
@@ -961,7 +961,7 @@ impl Recipe {
                                 1
                             ),
                             lane(
-                                "合汤摆肉、淋辣椒油",
+                                "合汤摆肉淋辣油",
                                 Table,
                                 steps![act(Arrange), act(Serve)],
                                 15
