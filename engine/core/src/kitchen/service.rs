@@ -1923,13 +1923,16 @@ impl Service {
                 {
                     return Err("请先收起切配板上的食材");
                 }
-                let result = order.run.apply(
+                let (result, credit) = order.run.operate(
                     lane,
                     at,
                     beat,
                     gesture,
                     now + u64::from(sub_tick_ms.min(49)),
                 )?;
+                if let Some(skill) = credit {
+                    self.progress.record_perfect_group(skill);
+                }
                 if result != RunResult::Failed
                     && let Some(index) = loading
                 {

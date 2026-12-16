@@ -148,16 +148,25 @@ impl Port {
 #[derive(Clone, Copy)]
 pub(crate) struct Key {
     pub item: Item,
+    pub units: u16,
     pub state: Option<State>,
 }
 impl Key {
+    #[cfg(test)]
     pub fn raw(item: Item) -> Self {
-        Self { item, state: None }
+        Self::stack(crate::content::Stack::new(item, 1))
+    }
+    pub fn stack(stack: crate::content::Stack) -> Self {
+        Self {
+            item: stack.item,
+            units: stack.seasoning_units().unwrap_or(1).into(),
+            state: None,
+        }
     }
     pub fn view(v: &SlotView) -> Self {
         Self {
-            item: v.stack.item,
             state: v.portion.map(|s| s.state),
+            ..Self::stack(v.stack)
         }
     }
 }
@@ -243,7 +252,14 @@ fn match_pattern(mut ports: Pattern, row: &[Key]) -> Option<Pattern> {
         if port.source.is_none() {
             port.source = Some(index);
         }
-        port.count += 1;
+        // Preparations use measured portions for seasonings. The same
+        // item used as a whole ingredient in another process is still one.
+        let amount = if matches!(port.filter, Accept::Specific(_)) {
+            key.units
+        } else {
+            1
+        };
+        port.count = (port.count + amount).min(port.limit);
     }
     Some(ports)
 }
@@ -561,7 +577,11 @@ mod tests {
                     }
                     let mut slots = vec![];
                     for &i in &pieces {
-                        place(plan, &mut slots, raw_unit(i));
+                        let mut unit = raw_unit(i);
+                        if recipe.measured(i) {
+                            unit.stack = unit.stack.as_loose_seasoning();
+                        }
+                        place(plan, &mut slots, unit);
                     }
                     assert_eq!(
                         plan.ports(&slots).iter().filter(|p| p.count > 0).count(),

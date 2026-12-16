@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use super::{Beat, Connection, Definition, Finish, Recipe, Technique, Worksite, menu::CutSpec};
 use crate::BlockPosition;
 
-const PERFECT_MS: u64 = 500;
+pub(super) const PERFECT_MS: u64 = 500;
 const USABLE_MS: u64 = 1000;
 const OVERTIME_MS: u64 = 10_000;
 
@@ -79,9 +79,42 @@ impl Gesture {
     }
 }
 
+/// A run of hand placements/presses is one group. Heating starts, food
+/// transfers, waiting, taking food and collecting it never earn credit.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(super) struct ManualGroup {
+    missed: bool,
+}
+impl ManualGroup {
+    pub(super) fn technique(beat: Beat, timed: bool) -> Option<Technique> {
+        match beat {
+            Beat::Turn if timed => Some(Technique::Turning),
+            Beat::HeatLow | Beat::HeatMedium | Beat::HeatHigh if timed => Some(Technique::Heat),
+            Beat::Press | Beat::Arrange => Some(Technique::Assembly),
+            _ => None,
+        }
+    }
+    pub(super) fn finish(
+        &mut self,
+        beat: Beat,
+        timed: bool,
+        next: Option<Beat>,
+        gold: bool,
+    ) -> Option<Technique> {
+        let skill = Self::technique(beat, timed)?;
+        self.missed |= !gold;
+        if next.is_some_and(|b| Self::technique(b, true) == Some(skill)) {
+            return None;
+        }
+        (!std::mem::take(&mut self.missed)).then_some(skill)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct LaneState {
     at: BlockPosition,
+    #[serde(default)]
+    group: ManualGroup,
     phase: Option<u64>,
     completed_at: Option<u64>,
     next: u8,
@@ -172,6 +205,7 @@ impl Run {
             };
             lanes.push(LaneState {
                 at,
+                group: ManualGroup::default(),
                 phase: None,
                 completed_at: None,
                 next: 0,
@@ -418,6 +452,31 @@ impl Run {
                     .any(|due| now > due.saturating_add(USABLE_MS)))
     }
 
+    /// Only an accepted manual action advances the group. Record at that
+    /// boundary, independently of the final quality or a later cancellation.
+    pub(super) fn operate(
+        &mut self,
+        index: usize,
+        at: BlockPosition,
+        beat: Beat,
+        gesture: Gesture,
+        now: u64,
+    ) -> Result<(RunResult, Option<Technique>), &'static str> {
+        let due = self.prompt(index).and_then(|p| p.due_ms);
+        let result = self.apply(index, at, beat, gesture, now)?;
+        let credit = if self.mode == Mode::Challenge && result != RunResult::Failed {
+            let gold = gesture.accuracy(beat) == Accuracy::Gold
+                && due.is_none_or(|t| now.abs_diff(t) <= PERFECT_MS);
+            let next = self.step(index).map(|(_, s)| s.beat);
+            self.lane[index]
+                .group
+                .finish(beat, due.is_some(), next, gold)
+        } else {
+            None
+        };
+        Ok((result, credit))
+    }
+
     pub(crate) fn apply(
         &mut self,
         index: usize,
@@ -600,6 +659,26 @@ mod tests {
         .unwrap()
     }
 
+    #[test]
+    fn challenge_groups_award_manual_beats_but_not_ignition_or_late_turns() {
+        let mut run = burger();
+        for (beat, time, credit) in [
+            (Beat::HeatHigh, 4000, None),
+            (Beat::Turn, 17501, None),
+            (Beat::HeatLow, 24500, Some(Technique::Heat)),
+            (Beat::Brush, 26500, None),
+            (Beat::Turn, 28500, Some(Technique::Turning)),
+        ] {
+            assert_eq!(
+                run.operate(1, GRILL, beat, Gesture::Key, time),
+                Ok((RunResult::InProgress, credit))
+            );
+        }
+        assert!(
+            run.operate(1, GRILL, Beat::Turn, Gesture::Key, 28500)
+                .is_err()
+        );
+    }
     fn fill_burger(run: &mut Run, toast_taken: u64) {
         for &(lane, at, beat, now, gesture) in &[
             (1, GRILL, Beat::HeatHigh, 4000, Gesture::Key),

@@ -6,6 +6,7 @@ use crate::kitchen::{ActionStep, Fixture, GrillMount, Output, Process};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorkAction {
     Load(Process),
+    LoadManual(Process),
     Continue(Process),
     Perform(Beat, Gesture),
     Collect,
@@ -28,9 +29,90 @@ pub struct StationJob {
     mistake: bool,
     protected: bool,
     paused: bool,
+    #[serde(default)]
+    assist: Option<Technique>,
+    #[serde(default)]
+    group: run::ManualGroup,
+    #[serde(default)]
+    overdue: u32,
+}
+
+// 1.3 s is the centre of the same press gauge used for training and
+// challenges. In daily mode a quick tap spends the remaining time.
+const PRESS_TICKS: u32 = 26;
+impl Process {
+    pub fn assistance(self, progress: &Progress) -> Option<Technique> {
+        self.rule()
+            .steps
+            .iter()
+            .filter(|s| s.inputs.is_empty())
+            .find_map(|s| {
+                let t = run::ManualGroup::technique(
+                    s.beat,
+                    s.wait_ms > 0 || s.beat == Beat::Turn && self.total_heat_ms() > 0,
+                )?;
+                (s.beat != Beat::Arrange && progress.fluent(t)).then_some(t)
+            })
+    }
 }
 
 impl StationJob {
+    fn timed(&self) -> bool {
+        self.current().is_some_and(|s| {
+            s.wait_ms > 0 || s.beat == Beat::Turn && self.process.total_heat_ms() > 0
+        })
+    }
+    pub fn manual_skill(&self) -> Option<Technique> {
+        run::ManualGroup::technique(self.current()?.beat, self.timed())
+    }
+    pub fn assisted(&self) -> bool {
+        self.assist.is_some()
+            && self.assist == self.manual_skill()
+            && self
+                .current()
+                .is_some_and(|s| s.inputs.is_empty() && s.beat != Beat::Arrange)
+    }
+    /// A turn is judged against the middle of the existing heat budget.
+    /// It does not set a second cooking clock or change the result.
+    pub fn timing_offset_ms(&self) -> Option<i64> {
+        match self.manual_skill()? {
+            Technique::Turning => {
+                Some(i64::from(self.process.total_heat_ms() / 2) - i64::from(self.heat_left_ms()))
+            }
+            Technique::Heat => {
+                Some((i64::from(self.overdue) - i64::from(self.remaining_ticks)) * 50)
+            }
+            _ => None,
+        }
+    }
+    fn prepare_step(&mut self) {
+        self.overdue = 0;
+        self.remaining_ticks = self.current().map_or(0, |s| s.wait_ms.div_ceil(50));
+        if self.assisted() && self.current().is_some_and(|s| s.beat == Beat::Press) {
+            self.remaining_ticks = PRESS_TICKS;
+        }
+    }
+    fn apply_assist(&mut self) {
+        if !self.assisted()
+            || self.remaining_ticks > 0
+            || self.timing_offset_ms().is_some_and(|offset| offset < 0)
+        {
+            return;
+        }
+        let Some(step) = self.current() else { return };
+        // An automatic step never draws from another cell, selects a
+        // plating zone or releases a finished item.
+        match step.beat {
+            Beat::HeatLow | Beat::HeatMedium | Beat::HeatHigh => self.setting = Some(step.beat),
+            Beat::Press | Beat::Turn => {}
+            _ => return,
+        }
+        self.next += 1;
+        let _ = self
+            .group
+            .finish(step.beat, true, self.current().map(|s| s.beat), false);
+        self.prepare_step();
+    }
     pub(super) fn pickup(&self, owner: BlockPosition) -> Result<tray::Ingredient, &'static str> {
         if !self.ready() {
             return Err("工序尚未完成");
@@ -126,11 +208,14 @@ impl StationJob {
     }
     pub(super) fn tick(&mut self, food: &mut FoodBook, available: bool) {
         self.paused = !available;
-        if self.remaining_ticks > 0 && available {
-            self.remaining_ticks -= 1;
-        }
-        if self.heat_left > 0 && available {
-            self.heat_left -= 1;
+        if available {
+            if self.remaining_ticks > 0 {
+                self.remaining_ticks -= 1;
+            } else if self.manual_skill() == Some(Technique::Heat) {
+                self.overdue = self.overdue.saturating_add(1);
+            }
+            self.heat_left = self.heat_left.saturating_sub(1);
+            self.apply_assist();
         }
         self.relocate(
             food,
@@ -221,7 +306,7 @@ impl Room {
         }
         let owner = self.anchor;
         let idx = self.jobs.iter().position(|job| job.at == at);
-        if let WorkAction::Load(process) = action {
+        if let WorkAction::Load(process) | WorkAction::LoadManual(process) = action {
             if self.occupied(at) {
                 return Err("这件厨具正在使用");
             }
@@ -276,7 +361,15 @@ impl Room {
                 mistake: false,
                 protected: false,
                 paused: false,
+                assist: if matches!(action, WorkAction::LoadManual(_)) {
+                    None
+                } else {
+                    process.assistance(progress)
+                },
+                group: Default::default(),
+                overdue: 0,
             };
+            job.prepare_step();
             self.returns.append(&mut debit.returns);
             job.add(debit, &mut inv.food);
             self.jobs.push(job);
@@ -290,7 +383,7 @@ impl Room {
             return Err("请接回原工位和附件");
         }
         match action {
-            WorkAction::Load(_) => unreachable!(),
+            WorkAction::Load(_) | WorkAction::LoadManual(_) => unreachable!(),
             WorkAction::Continue(process) => {
                 if !job.continuations().any(|candidate| candidate == process) {
                     return Err("当前锅里的食材不能接续这道工序");
@@ -315,8 +408,10 @@ impl Room {
                 job.part_states.push(state);
                 job.process = process;
                 job.next = 0;
-                job.remaining_ticks = 0;
                 job.heat_left = 0;
+                job.assist = process.assistance(progress);
+                job.group = Default::default();
+                job.prepare_step();
                 Ok("沿用原锅食材")
             }
             WorkAction::Collect => {
@@ -361,6 +456,9 @@ impl Room {
                 let level = |b| matches!(b, Beat::HeatLow | Beat::HeatMedium | Beat::HeatHigh);
                 if spec.beat != beat {
                     return Err("先执行当前工序");
+                }
+                if job.assisted() {
+                    return Err("本步由熟练操作完成");
                 }
                 if job.remaining_ms() != 0 {
                     return Err("这一段还在加工");
@@ -418,8 +516,26 @@ impl Room {
                 if job.next == 0 {
                     job.heat_left = job.process.total_heat_ms().div_ceil(50);
                 }
+                let timed = job.timed();
+                let gold = gesture.accuracy(beat) == run::Accuracy::Gold
+                    && job
+                        .timing_offset_ms()
+                        .is_none_or(|v| v.unsigned_abs() <= run::PERFECT_MS);
                 job.next += 1;
-                job.remaining_ticks = job.current().map_or(0, |s| s.wait_ms.div_ceil(50));
+                if let Some(skill) =
+                    job.group
+                        .finish(beat, timed, job.current().map(|s| s.beat), gold)
+                {
+                    progress.record_perfect_group(skill);
+                }
+                job.prepare_step();
+                if beat == Beat::Press {
+                    let held = match gesture {
+                        Gesture::Press { held_ms } => held_ms / 50,
+                        _ => 0,
+                    };
+                    job.remaining_ticks += PRESS_TICKS.saturating_sub(held);
+                }
                 job.relocate(&mut inv.food, job.remaining_ticks != 0 || job.heat_left > 0);
                 let mut response = "完成一步";
                 if job.ready() {

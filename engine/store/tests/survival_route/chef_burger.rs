@@ -740,6 +740,14 @@ pub(in super::super) fn complete_burger(
         recover(game, *advanced, Item::Cup, None);
     }
     burger_sauce(world, &fixtures, river);
+    // Sauce now uses one measure rather than deleting a whole salt or
+    // sugar stack. Put the remainder on the real rack before foraging.
+    for item in [Item::FineSalt, Item::RawSugar] {
+        if count(&world.game, item) > 0 {
+            assert!(aim(&mut world.game, world.table, false));
+            chef::fill_spice_rack(&mut world.game, world.table, item);
+        }
+    }
     eprintln!(
         "prepared fresh tomato and rice-vinegar sauce at tick {}",
         world.game.tick()

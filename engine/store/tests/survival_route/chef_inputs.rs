@@ -50,10 +50,18 @@ pub(crate) fn start_prep(g: &mut Game, at: BlockPosition, r: kitchen::PrepRecipe
     let prep = |action| SurvivalAction::ChefPrep { at, action };
     let mut bag = g.survival().unwrap().inventory().slots().to_vec();
     let mut actions = vec![];
-    for (item, n) in r.ingredients().chain(r.tools().iter().map(|&v| (v, 1))) {
-        for _ in 0..n {
+    for (item, mut n) in r.ingredients().chain(r.tools().iter().map(|&v| (v, 1))) {
+        while n > 0 {
+            let available = bag
+                .iter()
+                .flatten()
+                .find(|s| s.item == item)
+                .and_then(|s| s.seasoning_units())
+                .unwrap_or(1);
+            let bag_slot = pick(&mut bag, |i| i == item);
+            n = n.saturating_sub(u16::from(available));
             actions.push(prep(Prep::Put {
-                bag_slot: pick(&mut bag, |i| i == item),
+                bag_slot,
                 all: false,
             }));
         }
@@ -184,7 +192,7 @@ pub(super) fn station_step(
     op: W,
     outcome: &'static str,
 ) {
-    if let W::Load(process) = op
+    if let W::Load(process) | W::LoadManual(process) = op
         && !g
             .survival()
             .unwrap()
@@ -194,13 +202,13 @@ pub(super) fn station_step(
         train(g, t, process.skill());
     }
     let rule = match op {
-        W::Load(process) => process.rule(),
+        W::Load(process) | W::LoadManual(process) => process.rule(),
         W::Perform(_, _) => job(g, t, at).process().rule(),
         _ => unreachable!(),
     };
     let parts = g.survival().unwrap().chef_preparations(g.world(), t);
     let mut actions = match op {
-        W::Load(process) => {
+        W::Load(process) | W::LoadManual(process) => {
             let needs = rule.load_for(|state| parts.iter().any(|p| p.state == state));
             let bowl = (matches!(process, P::WhiskEgg | P::BeatEgg)
                 && !needs

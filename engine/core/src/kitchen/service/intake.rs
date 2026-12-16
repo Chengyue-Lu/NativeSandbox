@@ -264,26 +264,19 @@ impl Pantry<'_> {
                             .reading(supply)
                             .is_some_and(|reading| reading.stage != Stage::Fresh);
                         fresh_vinegar |= supply.item == Item::LightRiceVinegar;
-                        let amount = u16::from(supply.seasoning_units().expect("seasoning stock"));
-                        if amount > remaining {
-                            let left = supply.with_seasoning_units((amount - remaining) as u8);
+                        let (portion, left, empty) =
+                            crate::kitchen::split_measure(supply, &mut remaining);
+                        if let Some(left) = left {
                             if contents[slot].is_none() {
                                 contents[slot] = Some(left);
                             } else if crate::content::deposit_to(contents, left) != 0 {
                                 return Err("调味架需要一格留出余料");
                             }
-                            tray.push(
-                                supply
-                                    .as_loose_seasoning()
-                                    .with_seasoning_units(remaining as u8),
-                            );
-                        } else {
-                            if supply.is_bottled_seasoning() {
-                                returns.push(Stack::new(Item::Cup, 1));
-                            }
-                            tray.push(supply);
                         }
-                        remaining = remaining.saturating_sub(amount);
+                        if empty {
+                            returns.push(Stack::new(Item::Cup, 1));
+                        }
+                        tray.push(portion);
                     }
                     if remaining != 0 {
                         let Some(old) = old else {

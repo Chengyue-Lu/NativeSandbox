@@ -374,6 +374,10 @@ fn complete_kitchen_and_lit_individual_stations_round_trip() {
         (ChickenStock, 3),
         (KitchenCounterDrawer, 4),
         (KitchenCabinet, 1),
+        (BeefPatty, 3),
+        (PeanutOil, 1),
+        (SpringOnion, 2),
+        (DriedChili, 1),
     ] {
         give(&mut g, item, count);
     }
@@ -444,6 +448,23 @@ fn complete_kitchen_and_lit_individual_stations_round_trip() {
         Bowl
     );
     if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
+        let mut practice = Game::restore(loaded.snapshot()).unwrap();
+        let pan = station(18);
+        aim_down(&mut practice, pan);
+        for _ in 0..2 {
+            train(&mut practice, pan, kitchen::Technique::Turning);
+        }
+        assert!(
+            practice
+                .survival()
+                .unwrap()
+                .chef_progress()
+                .fluent(kitchen::Technique::Turning)
+        );
+        WorldStore::open(&PathBuf::from(&dir).join("turning.sqlite3"))
+            .unwrap()
+            .save(&practice)
+            .unwrap();
         for x in 29..33 {
             install(
                 &mut loaded,

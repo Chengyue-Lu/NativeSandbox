@@ -127,25 +127,8 @@ pub(super) fn action(
         );
         return;
     }
-    let [x, y, w, h] = l.gesture();
     match prompt.beat {
-        Beat::Press => {
-            let held = press
-                .filter(|(_, p)| inside(l.gesture(), *p))
-                .map_or(0., |(start, _)| start.elapsed().as_secs_f32() * 0.5);
-            center(c, l.rect(311., 228., 320., 21.), "压制", INK);
-            l.bevel(c, [x, y + h * 0.42, w, h * 0.20], SLOT_FILL, true);
-            for (a, b, color) in [(0.41, 0.89, BLUE), (0.55, 0.75, GOLD)] {
-                c.rect(x + w * a, y + h * 0.42, w * (b - a), h * 0.2, color)
-            }
-            c.rect(
-                x + w * held.min(1.) - 1.,
-                y + h * 0.36,
-                3. * l.s,
-                h * 0.32,
-                INK,
-            );
-        }
+        Beat::Press => pressure(l, c, press, "压制"),
         Beat::Arrange => {
             case::platter(l, c);
         }
@@ -156,4 +139,56 @@ pub(super) fn action(
         }
     }
     clock(l, c, prompt, tick * 50, length);
+}
+
+pub(super) fn pressure(
+    l: &Layout,
+    c: &mut Canvas,
+    press: Option<(Instant, PhysicalPosition<f64>)>,
+    title: &str,
+) {
+    let [x, y, w, h] = l.gesture();
+    let held = press
+        .filter(|(_, p)| inside(l.gesture(), *p))
+        .map_or(0., |(start, _)| start.elapsed().as_secs_f32() * 0.5);
+    center(c, l.rect(311., 237., 320., 19.), title, INK);
+    l.bevel(c, [x, y + h * 0.42, w, h * 0.20], SLOT_FILL, true);
+    for (a, b, color) in [(0.41, 0.89, BLUE), (0.55, 0.75, GOLD)] {
+        c.rect(x + w * a, y + h * 0.42, w * (b - a), h * 0.2, color)
+    }
+    c.rect(
+        x + w * held.min(1.) - 1.,
+        y + h * 0.36,
+        3. * l.s,
+        h * 0.32,
+        INK,
+    );
+}
+
+/// The line moves through the same 0.5 s gold region as the group judge.
+/// A heat phase must finish before changing the dial. A manual flip may
+/// be made on either side of the midpoint without extending the cook.
+pub(super) fn daily_timing(l: &Layout, c: &mut Canvas, offset: i64, auto: bool, turn: bool) {
+    let label = if offset < 0 {
+        format!("{:.2} 秒", -offset as f32 / 1000.)
+    } else if offset <= 500 {
+        "金区".into()
+    } else {
+        "可操作".into()
+    };
+    caption(c, l.rect(313., 309., 106., 21.), &label, INK, 1., false);
+    let x = 423.;
+    line(l, c, x, 315., 206., 10., SLOT_DARK);
+    line(l, c, x + 144., 315., 48., 10., BLUE);
+    line(
+        l,
+        c,
+        if turn { x + 156. } else { x + 168. },
+        315.,
+        if turn { 24. } else { 12. },
+        10.,
+        if auto { SELECTED } else { GOLD },
+    );
+    let pointer = (168. + offset as f32 * 0.024).clamp(1., 204.);
+    line(l, c, x + pointer - 1., 311., 3., 18., WHITE);
 }

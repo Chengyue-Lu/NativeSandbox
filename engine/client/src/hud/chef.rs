@@ -1153,6 +1153,8 @@ pub(crate) fn draw(
             &l,
             &mut canvas,
             job,
+            player.unwrap().chef_progress(),
+            panel.held(),
             controls,
             game.tick(),
             panel.discard_job == Some(selected.0),
@@ -1557,7 +1559,7 @@ pub(crate) fn keyboard(panel: Panel, game: &Game, beat: Beat) -> Option<Action> 
     let at = panel.part.unwrap_or(panel.anchor);
     let room = game.survival()?.chef_room(panel.anchor)?;
     if let Some(job) = room.job(at) {
-        return (job.current()?.beat == beat).then_some(Action::Work {
+        return (!job.assisted() && job.current()?.beat == beat).then_some(Action::Work {
             at,
             action: kitchen::WorkAction::Perform(beat, Gesture::Key),
         });
@@ -2027,7 +2029,27 @@ pub(crate) fn click(
             }
             return None;
         }
+        if job.assisted() {
+            return None;
+        }
         let beat = job.current()?.beat;
+        if beat == Beat::Press {
+            return hit(l.gesture()).then(|| {
+                Click::Action(Action::Work {
+                    at,
+                    action: WorkAction::Perform(
+                        beat,
+                        Gesture::Press {
+                            held_ms: now
+                                .saturating_duration_since(when)
+                                .as_millis()
+                                .min(u128::from(u32::MAX))
+                                as u32,
+                        },
+                    ),
+                })
+            });
+        }
         if beat == Beat::Arrange {
             let [x, y, w, h] = l.gesture();
             if !hit(l.gesture()) {

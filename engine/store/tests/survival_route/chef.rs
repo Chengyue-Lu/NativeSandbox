@@ -1,3 +1,5 @@
+#[path = "chef_execution.rs"]
+mod execution;
 #[path = "chef_gallery.rs"]
 mod gallery;
 #[path = "chef_inputs.rs"]

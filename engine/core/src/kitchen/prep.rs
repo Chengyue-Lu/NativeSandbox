@@ -112,8 +112,8 @@ preparations! {
     SoupJelly, AgingRack, 1200, [MeatSoup*1], [StockJelly*1], [];
     CookedHam, Grill, 700, [SaltedPork*1], [CookedHam*1], [];
     PotatoStarch, TofuPress, 750, [PotatoSlurry*1], [PotatoStarch*1], [FilterCloth];
-    ScallionOil, Grill, 180, [SpringOnion*1,PeanutOil*1], [ScallionOil*2], [];
-    ChiliOil, Grill, 180, [DriedChili*1,PeanutOil*1], [ChiliOil*2], [];
+    ScallionOil, Grill, 180, [SpringOnion*1,PeanutOil*2], [ScallionOil*2], [];
+    ChiliOil, Grill, 180, [DriedChili*1,PeanutOil*2], [ChiliOil*2], [];
     TomatoSauce, Stew, 500, [Tomato*2,FineSalt*1], [TomatoSauce*2], [];
     BurgerSauce, Bowl, 60, [TomatoSauce*1,LightRiceVinegar*1,RawSugar*1], [BurgerSauce*3], [];
     BurgerSauceAged, Bowl, 60, [TomatoSauce*1,AgedRiceVinegar*1,RawSugar*1], [BurgerSauce*3], [];
@@ -217,6 +217,19 @@ impl Recipe {
             _ => return None,
         })
     }
+    pub fn check_skill(self, progress: &super::Progress) -> Result<(), &'static str> {
+        if self.skill().is_some_and(|t| !progress.mastered(t)) {
+            return Err("请先练习对应技法");
+        }
+        Ok(())
+    }
+
+    /// Quantities of seasoning in the prep registry use the same small
+    /// measures as recipes. Water and milk remain whole cups.
+    pub fn measured(self, item: Item) -> bool {
+        super::seasoning_capacity(item).is_some() && self.ingredients().any(|(i, _)| i == item)
+    }
+
     pub fn is_continuation(self) -> bool {
         matches!(self, Self::AgedVinegar | Self::FullyRisen)
     }
@@ -224,28 +237,30 @@ impl Recipe {
         if self.is_continuation() || slots.is_empty() || slots.iter().any(|v| v.portion.is_some()) {
             return false;
         }
-        let mut raw: Vec<_> = slots.iter().map(|v| v.stack.item).collect();
+        let mut raw: Vec<_> = slots.iter().map(|v| v.stack).collect();
         for (item, count) in self
             .ingredients()
             .chain(self.tools().iter().map(|&t| (t, 1)))
         {
-            for _ in 0..count {
-                let Some(i) = raw.iter().position(|&v| v == item) else {
+            let mut need = count;
+            while need > 0 {
+                let Some(i) = raw.iter().position(|s| s.item == item) else {
                     return false;
                 };
-                raw.swap_remove(i);
+                let supply = raw.remove(i);
+                need = need.saturating_sub(u16::from(supply.seasoning_units().unwrap_or(1)));
             }
         }
         if self.needs_fire() {
             if let Some(i) = raw
                 .iter()
-                .position(|&v| v == Item::Charcoal || v.is_raw_log())
+                .position(|s| s.item == Item::Charcoal || s.item.is_raw_log())
             {
                 raw.swap_remove(i);
             }
         }
         raw.is_empty()
-            || (self == Self::HandmadeNoodles && raw.iter().all(|v| *v == Item::DirectDough))
+            || (self == Self::HandmadeNoodles && raw.iter().all(|v| v.item == Item::DirectDough))
     }
     pub fn resolve(site: Fixture, op: Operation, slots: &[super::SlotView]) -> Option<Self> {
         let mut found = Self::for_station(site).filter(|r| r.operation() == op && r.matches(slots));
@@ -355,17 +370,21 @@ impl Batch {
         let mut inputs = Vec::new();
         let mut returns = Vec::new();
         for input in definition.inputs {
-            for _ in 0..input.count {
-                let stack = pull(staged, &|stack| stack.item == input.item)?;
-                returns.extend(
-                    crate::survival::meal_container(stack.item, true)
-                        .or_else(|| match stack.item {
-                            Item::SoySlurry | Item::PotatoSlurry => Some(Item::Bowl),
-                            _ if stack.is_bottled_seasoning() => Some(Item::Cup),
-                            _ => None,
-                        })
-                        .map(|item| Stack::new(item, 1)),
-                );
+            let mut need = input.count;
+            while need > 0 {
+                let stack = pull(staged, &|s| s.item == input.item)?;
+                if let Some(units) = stack.seasoning_units() {
+                    need = need.saturating_sub(u16::from(units));
+                } else {
+                    let vessel = crate::survival::meal_container(stack.item, true).or_else(|| {
+                        matches!(stack.item, Item::SoySlurry | Item::PotatoSlurry)
+                            .then_some(Item::Bowl)
+                    });
+                    returns.extend(vessel.map(|item| Stack::new(item, 1)));
+                    need -= 1;
+                }
+                // Keep the original unit exactly once until completion.
+                // Cancelling the batch can then return an intact bottle.
                 inputs.push(stack);
             }
         }
@@ -393,12 +412,36 @@ impl Batch {
         })
     }
 
+    fn finish_measures(&mut self, food: &mut FoodBook) {
+        if self.recipe.is_continuation() {
+            return;
+        }
+        for (item, mut need) in self
+            .recipe
+            .ingredients()
+            .filter(|(item, _)| self.recipe.measured(*item))
+        {
+            for &stack in self.inputs.iter().filter(|s| s.item == item) {
+                let (_, left, empty) = super::split_measure(stack, &mut need);
+                if let Some(left) = left {
+                    self.returns
+                        .push(food.relocate(left, Storage::Air(self.at)));
+                }
+                if empty {
+                    self.returns.push(Stack::new(Item::Cup, 1));
+                }
+            }
+            debug_assert_eq!(need, 0);
+        }
+    }
+
     fn advance(&mut self, weather: i16, food: &mut FoodBook) {
         if self.progress >= self.required {
             return;
         }
         self.progress = (self.progress + self.recipe.natural_rate(weather)).min(self.required);
         if self.progress == self.required {
+            self.finish_measures(food);
             let original = self.inputs.first().copied();
             for &ingredient in self.recipe.definition().outputs {
                 let continuation = original.filter(|stack| {
@@ -725,17 +768,21 @@ impl Preparations {
             if batch.done() {
                 if tick.is_multiple_of(20) {
                     let mut replacement = Vec::new();
-                    batch.outputs.retain_mut(|stack| {
-                        let mut slot = Some(*stack);
-                        replacement.extend(food.rot_slot(&mut slot).into_iter().flatten());
-                        if let Some(remaining) = slot {
-                            *stack = remaining;
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                    batch.outputs.extend(replacement);
+                    // Unused seasoning is kept with the returnable tools, never
+                    // as a hidden ingredient of the next recipe.
+                    for row in [&mut batch.outputs, &mut batch.returns] {
+                        row.retain_mut(|stack| {
+                            let mut slot = Some(*stack);
+                            replacement.extend(food.rot_slot(&mut slot).into_iter().flatten());
+                            if let Some(remaining) = slot {
+                                *stack = remaining;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        row.append(&mut replacement);
+                    }
                 }
                 continue;
             }
@@ -809,7 +856,11 @@ pub(crate) fn guide(entries: &mut Vec<Entry>) {
         let mut entry =
             Entry::from_rule(Method::Processing, "在厨具备料", "kitchen/prep.rs", parts);
         entry.ticks = u16::try_from(rule.ticks).ok();
-        entry.note = "放入原料后，按匹配的工序加工。";
+        entry.note = if rule.inputs.iter().any(|i| rule.recipe.measured(i.item)) {
+            "调味按小份扣。取成品时收回余料，用完最后一份返杯。"
+        } else {
+            "放入原料后，按匹配的工序加工。"
+        };
         entries.push(entry);
     }
 }

@@ -5431,12 +5431,7 @@ impl Survival {
                     {
                         return Err("请先装上煎盘");
                     }
-                    if recipe
-                        .skill()
-                        .is_some_and(|t| !self.chef.progress.mastered(t))
-                    {
-                        return Err("请先练习对应技法");
-                    }
+                    recipe.check_skill(&self.chef.progress)?;
                     if let Some(s) = board {
                         self.chef_prep
                             .inputs
@@ -5494,9 +5489,11 @@ impl Survival {
                             &mut self.bins,
                             &mut self.inventory.food,
                         ),
-                        PrepAction::CutNoodles => {
-                            self.chef_prep.cut_noodles(at, world, &mut self.inventory)
-                        }
+                        PrepAction::CutNoodles => crate::kitchen::PrepRecipe::HandmadeNoodles
+                            .check_skill(&self.chef.progress)
+                            .and_then(|()| {
+                                self.chef_prep.cut_noodles(at, world, &mut self.inventory)
+                            }),
                         _ => unreachable!(),
                     }
                 }

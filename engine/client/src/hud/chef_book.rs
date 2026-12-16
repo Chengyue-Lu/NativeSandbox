@@ -395,9 +395,9 @@ fn reference(l: &Layout, c: &mut Canvas, p: Panel, filter: &str, search: bool, g
                 l.rect(170., y, 35., 35.),
                 [
                     Item::KitchenPrepBoard,
-                    Item::KitchenStove,
+                    Item::KitchenFryingPan,
                     Item::KitchenBoilingPot,
-                    Item::KitchenMixingBowl,
+                    Item::KitchenRollingBoard,
                 ][i],
             );
             caption(c, l.rect(212., y, 164., 34.), t.label(), INK, 1.24, false);
@@ -451,9 +451,9 @@ fn reference(l: &Layout, c: &mut Canvas, p: Panel, filter: &str, search: bool, g
         } else {
             for (i, (a, b)) in [
                 ("切配板", "切片慢三刀，切丝快四刀，切丁分两组。"),
-                ("厨房灶", "照准翻面时机，按提示的键翻动。"),
+                ("装煎盘的厨房灶", "在金区按翻面键，练习与实做共计三组。"),
                 ("煮锅或烤炉", "按工序开火、转火和取出。"),
-                ("装配与成形", "按指定位置摆放，按住蓄力后松开。"),
+                ("厨台或揉面板", "按指定位置摆放，按住蓄力后松开。"),
             ]
             .into_iter()
             .enumerate()
@@ -605,6 +605,8 @@ fn reference(l: &Layout, c: &mut Canvas, p: Panel, filter: &str, search: bool, g
             icon(c, l.rect(444., y, 32., 32.), item);
             let tag = if r.tools().contains(&item) {
                 "   工具"
+            } else if r.measured(item) {
+                " 小份"
             } else {
                 ""
             };

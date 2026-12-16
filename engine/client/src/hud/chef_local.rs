@@ -230,15 +230,19 @@ pub(super) fn choices(
                         },
                     },
                 };
-                let label = verb.to_owned();
-                rows.push((
-                    label,
-                    icon,
-                    Click::Action(Action::Work {
-                        at,
-                        action: W::Load(process),
-                    }),
-                ));
+                let load = |action| Click::Action(Action::Work { at, action });
+                if let Some(skill) = process.assistance(player.chef_progress()) {
+                    let name = match skill {
+                        Technique::Turning => "翻面",
+                        Technique::Heat => "转火",
+                        Technique::Assembly => "压制",
+                        Technique::Cutting => unreachable!(),
+                    };
+                    rows.push((format!("熟练{name}"), icon, load(W::Load(process))));
+                    rows.push((format!("手动{name}"), icon, load(W::LoadManual(process))));
+                } else {
+                    rows.push((verb.to_string(), icon, load(W::Load(process))));
+                }
             }
         }
     }
@@ -383,6 +387,8 @@ pub(super) fn station(
     l: &Layout,
     c: &mut Canvas,
     job: &kitchen::StationJob,
+    progress: &kitchen::Progress,
+    press: Option<(Instant, PhysicalPosition<f64>)>,
     controls: Bindings,
     tick: u64,
     confirm: bool,
@@ -451,6 +457,14 @@ pub(super) fn station(
         caption(c, l.rect(313., 190., 304., 23.), r.name, INK, 1.07, false);
         case::ingredients(l, c, job.items());
     }
+    if let Some(skill) = job.manual_skill() {
+        let label = if job.assisted() {
+            format!("{} · 熟练", skill.label())
+        } else {
+            format!("{}  {}/3", skill.label(), progress.proficiency(skill))
+        };
+        caption(c, l.rect(394., 157., 136., 23.), &label, WHITE, 1., false);
+    }
     let wait = job.remaining_ms();
     let key = if r.hot() {
         heat_button(l)
@@ -459,7 +473,17 @@ pub(super) fn station(
     };
     match p.beat {
         Beat::Arrange => case::platter(l, c),
-        Beat::Press => l.button(c, key, "压制定形", true),
+        Beat::Press if !job.assisted() => station::pressure(l, c, press, "压制定形"),
+        _ if job.assisted() => l.button(
+            c,
+            key,
+            match p.beat {
+                Beat::Turn => "自动翻面",
+                Beat::Press => "自动压制",
+                _ => "自动转火",
+            },
+            false,
+        ),
         Beat::Turn => l.button(
             c,
             key,
@@ -478,7 +502,9 @@ pub(super) fn station(
         ),
     }
     let ms = wait.max(job.heat_left_ms());
-    if ms > 0 {
+    if let Some(offset) = job.timing_offset_ms() {
+        station::daily_timing(l, c, offset, job.assisted(), p.beat == Beat::Turn);
+    } else if ms > 0 {
         station::clock(
             l,
             c,

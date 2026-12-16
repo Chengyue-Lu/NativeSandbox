@@ -594,7 +594,12 @@ mod tests {
                     let mut slots = vec![];
                     let items = recipe
                         .ingredients()
-                        .flat_map(|(item, n)| std::iter::repeat_n(item, n as usize))
+                        .flat_map(|(item, n)| {
+                            // This sweep places whole items. Two measures of oil
+                            // fit inside one cup; the core also tests loose doses.
+                            let per = Stack::new(item, 1).seasoning_units().unwrap_or(1);
+                            std::iter::repeat_n(item, usize::from(n.div_ceil(u16::from(per))))
+                        })
                         .chain(recipe.tools().iter().copied())
                         .chain(recipe.needs_fire().then_some(Item::Charcoal));
                     for item in items {

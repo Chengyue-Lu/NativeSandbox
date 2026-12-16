@@ -219,6 +219,25 @@ pub(crate) fn selection_boxes(state: BlockState) -> impl Iterator<Item = [[f32; 
     .flatten()
 }
 
+/// Split a single physical seasoning unit. The bottle belongs to the
+/// remainder until the final measure is spent. Loose seasoning has no cup.
+fn split_measure(
+    stack: crate::content::Stack,
+    need: &mut u16,
+) -> (crate::content::Stack, Option<crate::content::Stack>, bool) {
+    let units = stack.seasoning_units().expect("measured seasoning");
+    let used = u16::from(units).min(*need) as u8;
+    *need -= u16::from(used);
+    if used == units {
+        return (stack, None, stack.is_bottled_seasoning());
+    }
+    (
+        stack.as_loose_seasoning().with_seasoning_units(used),
+        Some(stack.with_seasoning_units(units - used)),
+        false,
+    )
+}
+
 pub(crate) fn stores(item: Item) -> bool {
     item.is_food()
         || item.is_raw_log()

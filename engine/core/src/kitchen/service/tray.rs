@@ -29,8 +29,9 @@ pub struct SlotView {
 
 pub(super) fn key(item: &Ingredient) -> Key {
     match item {
-        Ingredient::Raw(s) => Key::raw(s.item),
+        Ingredient::Raw(s) => Key::stack(*s),
         Ingredient::Part(p) => Key {
+            units: 1,
             item: p.inputs[0].item,
             state: Some(p.state),
         },
@@ -130,7 +131,7 @@ impl Inputs {
             return Err("这件物品不能放上工位");
         }
         for n in 0..if whole { stack.count } else { 1 } {
-            if !accepts(form, &row, Key::raw(stack.item)) {
+            if !accepts(form, &row, Key::stack(stack)) {
                 if n > 0 {
                     break;
                 }
@@ -178,6 +179,7 @@ impl Inputs {
                     form,
                     &row,
                     Key {
+                        units: 1,
                         item: part.inputs[0].item,
                         state: Some(part.state),
                     },
@@ -199,7 +201,7 @@ impl Inputs {
                     _ => unreachable!(),
                 }
                 .ok_or("请选有效的材料格")?;
-                if !accepts(form, &row, Key::raw(cell.ok_or("请选有物品的格子")?.item)) {
+                if !accepts(form, &row, Key::stack(cell.ok_or("请选有物品的格子")?)) {
                     return Err("当前工序不收这件材料或份数已够");
                 }
                 Ingredient::Raw(inv.food.relocate(take_one(cell)?, Storage::Air(at)))
