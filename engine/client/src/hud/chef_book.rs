@@ -49,14 +49,7 @@ fn unit(need: &Need) -> &'static str {
     }
 }
 
-fn ingredients(
-    l: &Layout,
-    c: &mut Canvas,
-    panel: Panel,
-    def: Definition,
-    book: bool,
-) -> Option<String> {
-    let mut hint = None;
+fn ingredient_layout(panel: Panel, def: Definition, book: bool) -> (f32, f32, f32, f32, usize) {
     let (x, y, w, pitch) = if book {
         (434., 170., 242., 24.)
     } else {
@@ -69,6 +62,33 @@ fn ingredients(
     let start = panel
         .ingredient_scroll
         .min(count.saturating_sub(INGREDIENT_WINDOW));
+    (x, y, w, pitch, start)
+}
+pub(super) fn ingredient_at(
+    l: &Layout,
+    panel: Panel,
+    def: Definition,
+    hit: impl Fn(Rect) -> bool,
+) -> Option<usize> {
+    let (x, y, w, pitch, start) = ingredient_layout(panel, def, true);
+    (start..def.needs.len())
+        .take(INGREDIENT_WINDOW)
+        .find(|&i| hit(l.rect(x, y + pitch * (i - start) as f32, w, pitch)))
+}
+fn ingredients(
+    l: &Layout,
+    c: &mut Canvas,
+    panel: Panel,
+    def: Definition,
+    book: bool,
+) -> Option<String> {
+    let mut hint = None;
+    let (x, y, w, pitch, start) = ingredient_layout(panel, def, book);
+    let count = def.needs.len();
+    let hovered = book
+        .then(|| ingredient_at(l, panel, def, |r| l.over(r)))
+        .flatten();
+    let focused = hovered.or(panel.ingredient_pin);
     for (i, need) in def
         .needs
         .iter()
@@ -78,7 +98,7 @@ fn ingredients(
     {
         let top = y + pitch * i as f32;
         let r = l.rect(x, top, w, pitch);
-        if book && l.over(r) {
+        if book && focused == Some(start + i) {
             fill(c, r, HIGHLIGHT);
             let item = if panel.recipe == Recipe::SweetSourFish
                 && need.options.contains(&Item::AgedRiceVinegar)
@@ -824,6 +844,16 @@ pub(super) fn draw_book(
         false,
     );
     let source = ingredients(l, c, panel, def, true);
+    if source.is_some() {
+        caption(
+            c,
+            l.rect(551., 140., 122., 22.),
+            "材料来源",
+            GREEN,
+            0.94,
+            true,
+        );
+    }
     fill(c, l.rect(686., 146., 1., 208.), RULE);
     caption(
         c,
@@ -957,6 +987,32 @@ pub(super) fn draw_book(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_click_targets_follow_the_visible_ingredient_rows() {
+        for size in [(960, 540), (1280, 720), (1920, 1080)] {
+            let mut l = Layout::kitchen(size, true);
+            let mut panel = Panel::new(engine_core::BlockPosition([0; 3]), None);
+            panel.book = true;
+            for recipe in kitchen::advanced() {
+                panel.recipe = recipe;
+                let def = recipe.definition();
+                for i in 0..def.needs.len() {
+                    panel.ingredient_scroll = i.saturating_sub(INGREDIENT_WINDOW - 1);
+                    let (x, y, w, pitch, start) = ingredient_layout(panel, def, true);
+                    let r = l.rect(x, y + (i - start) as f32 * pitch, w, pitch);
+                    l.cursor = Some(PhysicalPosition::new(
+                        f64::from(r[0] + r[2] / 2.),
+                        f64::from(r[1] + r[3] / 2.),
+                    ));
+                    assert_eq!(
+                        ingredient_at(&l, panel, def, |r| l.over(r)),
+                        Some(i),
+                        "{size:?} {recipe:?}"
+                    );
+                }
+            }
+        }
+    }
     #[test]
     fn cooling_stays_in_basics_even_when_it_shares_a_shelf_with_cheese() {
         let entries = basics(Chapter::Basics, "汤冻");

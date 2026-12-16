@@ -58,6 +58,7 @@ pub(crate) struct Panel {
     pub book: bool,
     pub book_return: Option<(Recipe, bool, u8)>,
     pub ingredient_scroll: usize,
+    pub ingredient_pin: Option<usize>,
     pub discard_job: Option<BlockPosition>,
     pub discard_part: Option<kitchen::PreparationView>,
     pub practice_menu: bool,
@@ -91,6 +92,7 @@ impl Panel {
             return false;
         };
         self.book = false;
+        self.ingredient_pin = None;
         self.recipe = recipe;
         self.prepared = prepared;
         self.portions = portions;
@@ -122,6 +124,7 @@ impl Panel {
         self.recipe_page = 0;
         self.entry = 0;
         self.ingredient_scroll = 0;
+        self.ingredient_pin = None;
         if ch.dishes()
             && !matching(ch, "").any(|r| r == self.recipe)
             && let Some(r) = matching(ch, "").next()
@@ -149,6 +152,7 @@ impl Panel {
             book: false,
             book_return: None,
             ingredient_scroll: 0,
+            ingredient_pin: None,
             discard_job: None,
             discard_part: None,
             practice_menu: false,
@@ -166,6 +170,7 @@ pub(crate) enum Click {
     Dining(kitchen::DiningAction),
     DiningTab(usize),
     Recipe(Recipe),
+    Ingredient(usize),
     Site(BlockPosition),
     TabScroll(usize),
     RecipePage(usize),
@@ -1773,6 +1778,12 @@ pub(crate) fn click(
     }
     if panel.book || panel.pinned {
         let def = definition_of(panel.recipe, panel.prepared);
+        if panel.book
+            && !right
+            && let Some(i) = book::ingredient_at(&l, panel, def, hit)
+        {
+            return Some(Click::Ingredient(i));
+        }
         for row in 0..def.lanes.len() {
             if hit(book::note_row(&l, def, row, panel.book)) {
                 return Some(Click::Action(Action::Mark {

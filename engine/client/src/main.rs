@@ -5397,7 +5397,11 @@ impl ApplicationHandler for App {
                 match action {
                     Some(Click::ConfirmJob(at)) => panel.discard_job = Some(at),
                     Some(Click::ConfirmDiscard(part)) => panel.discard_part = Some(part),
+                    Some(Click::Ingredient(i)) => {
+                        panel.ingredient_pin = (panel.ingredient_pin != Some(i)).then_some(i);
+                    }
                     Some(Click::Recipe(recipe)) => {
+                        panel.ingredient_pin = None;
                         panel.recipe = recipe;
                         panel.prepared = false;
                         panel.ingredient_scroll = 0;
@@ -5454,6 +5458,7 @@ impl ApplicationHandler for App {
                         }
                     }
                     Some(Click::Prepared) => {
+                        panel.ingredient_pin = None;
                         panel.prepared = !panel.prepared;
                         panel.planning_challenge = false;
                     }
