@@ -486,6 +486,26 @@ fn reference(l: &Layout, c: &mut Canvas, p: Panel, filter: &str, search: bool, g
             entries[i].product()
         }
     };
+    let entry_label = |i: usize| {
+        if records {
+            return name(product(i));
+        }
+        use kitchen::PrepRecipe::*;
+        match entries[i] {
+            FullyRisen => "充分发面团 · 续发",
+            NaturallyRisen => "充分发面团 · 自然",
+            FirstStarter => "酵种 · 初制",
+            RenewStarter => "酵种 · 续养",
+            BurgerSauce => "汉堡酱 · 清香米醋",
+            BurgerSauceAged => "汉堡酱 · 醇厚米醋",
+            ChickenJelly => "汤冻 · 鸡汤",
+            BeefJelly => "汤冻 · 牛肉汤",
+            PorkJelly => "汤冻 · 猪肉汤",
+            MuttonJelly => "汤冻 · 羊肉汤",
+            SoupJelly => "汤冻 · 肉汤",
+            _ => name(product(i)),
+        }
+    };
     for (j, i) in (first..end).enumerate() {
         let y = 103. + j as f32 * 31.;
         if i == selected {
@@ -495,7 +515,7 @@ fn reference(l: &Layout, c: &mut Canvas, p: Panel, filter: &str, search: bool, g
         caption(
             c,
             l.rect(207., y, 175., 27.),
-            name(product(i)),
+            entry_label(i),
             if i == selected { WHITE } else { INK },
             1.03,
             false,
@@ -531,7 +551,7 @@ fn reference(l: &Layout, c: &mut Canvas, p: Panel, filter: &str, search: bool, g
         title(c, 92., "未找到相符的条目");
         return;
     }
-    title(c, 75., name(product(selected)));
+    title(c, 75., entry_label(selected));
     if records {
         let rec = progress.dish(Recipe::ALL[selected]);
         line(

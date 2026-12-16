@@ -130,9 +130,11 @@ pub(super) fn casework(
 ) {
     let mut s = Surface(l, c);
     // A shallow rail connects the selected recipe to the physical devices.
-    s.frame([284., 11., 603., 59.], JADE, false);
-    s.corner(299., 26.);
-    s.frame([284., 70., 603., 73.], DARK, false);
+    if !solo {
+        s.frame([284., 11., 603., 59.], JADE, false);
+        s.corner(299., 26.);
+        s.frame([284., 70., 603., 73.], DARK, false);
+    }
     s.frame([284., 145., 375., 253.], PALE, false);
     s.block(295., 157., 353., 23., JADE);
     s.block(295., 180., 353., 2., DEEP);
@@ -158,9 +160,10 @@ pub(super) fn casework(
         }
     }
     if let Some(t) = notice.filter(|s| !s.is_empty()) {
-        s.block(297., 615., 575., 25., EDGE);
-        s.block(300., 618., 569., 19., DEEP);
-        caption(c, l.rect(309., 617., 554., 21.), t, CREAM, 1., false);
+        let w = if solo { 350. } else { 575. };
+        s.block(297., 615., w, 25., EDGE);
+        s.block(300., 618., w - 6., 19., DEEP);
+        caption(c, l.rect(309., 617., w - 21., 21.), t, CREAM, 1., false);
     }
 }
 
@@ -198,7 +201,7 @@ pub(super) fn surface(
         Some(TofuPress) => image!("press"),
         _ => image!("table"),
     };
-    let [x, y, w, h] = l.rect(311., 185., 185., 130.);
+    let [x, y, w, h] = l.rect(304., 187., 216., 151.);
     // PNGs are sRGB. HUD vertex colours are linear.
     static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
     let rgb = LUT.get_or_init(|| {
@@ -309,9 +312,9 @@ pub(super) fn board(l: &Layout, c: &mut Canvas, view: BoardView) {
         c.slot_hover_front(r);
     }
     if let Some(piece) = view.piece.or(view.available) {
-        big_icon(c, l.rect(356., 220., 52., 52.), piece.item);
+        big_icon(c, l.rect(364., 232., 52., 52.), piece.item);
         if view.ready || view.piece.is_none() {
-            fill_mark(l, c, 398., 262., view.piece.is_none());
+            fill_mark(l, c, 404., 273., view.piece.is_none());
         }
     }
 }
@@ -380,18 +383,11 @@ pub(super) fn cutting_line(
     } else {
         format!("{} ／ {} 拍", r.hits, beats.len())
     };
+    caption(c, l.choice(195., 28.), r.style.label(), INK, 1.27, false);
+    caption(c, l.choice(224., 23.), &label, DEEP, 1., false);
     caption(
         c,
-        l.rect(515., 195., 116., 28.),
-        r.style.label(),
-        INK,
-        1.27,
-        false,
-    );
-    caption(c, l.rect(515., 224., 116., 23.), &label, DEEP, 1., false);
-    caption(
-        c,
-        l.rect(480., 157., 151., 23.),
+        l.rect(463., 157., 144., 23.),
         &format!("切配  {progress}/3"),
         CREAM,
         1.,
@@ -443,7 +439,7 @@ pub(super) fn hearth(l: &Layout, c: &mut Canvas, site: Worksite, heat: &HeatView
         };
         for i in 0..3 {
             let flicker = ((tick / 4 + 3 * i) % 5) as f32;
-            flame(&mut s, 392. + i as f32 * 10., 292., base + flicker);
+            flame(&mut s, 402. + i as f32 * 10., 313., base + flicker);
         }
     }
     let mut items: Vec<(Item, u16)> = Vec::new();
@@ -466,7 +462,7 @@ pub(super) fn hearth(l: &Layout, c: &mut Canvas, site: Worksite, heat: &HeatView
         18.
     };
     let cols = if n > 4 { 4 } else { n };
-    let first = 407. - cols as f32 * (w + 2.) * 0.5;
+    let first = 412. - cols as f32 * (w + 2.) * 0.5;
     let top = if pan {
         244. - w
     } else if n > 4 {

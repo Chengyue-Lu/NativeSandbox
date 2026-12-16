@@ -362,7 +362,7 @@ fn kitchen_panels(root: &Path, out: &Path) -> Result<(), String> {
         "table",
         "stove",
     ] {
-        let path = format!("textures/chef/redraw/stations/{stem}.png");
+        let path = format!("textures/chef/redraw/stations_v2/{stem}.png");
         let path = root.join(path);
         println!("cargo:rerun-if-changed={}", path.display());
         let pixels = decode_asset(

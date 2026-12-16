@@ -12,7 +12,7 @@ pub(super) struct Choice {
     item: Option<Item>,
 }
 pub(super) fn product(l: &Layout) -> Rect {
-    l.rect(381., 230., 45., 45.)
+    l.rect(390., 233., 45., 45.)
 }
 pub(super) fn knife_actions(l: &Layout, b: BoardView, at: BlockPosition) -> Vec<Choice> {
     let Some(stack) = b
@@ -85,10 +85,12 @@ pub(super) fn choices(
                     rows.push(("全部擀皮".into(), site, prep(A::Roll { all: true })));
                 }
             }
-            if slots.iter().any(|v| {
-                v.portion
-                    .is_some_and(|part| part.state == kitchen::PreparationState::Sheet)
-            }) && q.is_none_or(|w| w.sheets == 0 && w.waiting == 0)
+            if slots.len() == 1
+                && slots.iter().any(|v| {
+                    v.portion
+                        .is_some_and(|part| part.state == kitchen::PreparationState::Sheet)
+                })
+                && q.is_none_or(|w| w.sheets == 0 && w.waiting == 0)
             {
                 rows.push(("切面".into(), site, prep(A::CutNoodles)));
             }
@@ -217,7 +219,7 @@ pub(super) fn choices(
                     _ => match rule.site {
                         Worksite::Steam => "上屉",
                         Worksite::Stew => "入锅",
-                        Worksite::Pan => "放上煎盘",
+                        Worksite::Pan => "入盘",
                         Worksite::Oven => "入炉",
                         Worksite::Rolling => "包制",
                         _ => match rule.steps[0].beat {
@@ -248,7 +250,7 @@ pub(super) fn choices(
         .take(PER_PAGE)
         .enumerate()
         .map(|(i, (title, item, click))| Choice {
-            r: l.rect(502., 192. + i as f32 * 38., 136., 34.),
+            r: l.choice(195. + i as f32 * 37., 32.),
             click,
             title,
             item: Some(item),
@@ -256,7 +258,7 @@ pub(super) fn choices(
         .collect();
     if page > 0 {
         visible.push(Choice {
-            r: l.rect(493., 343., 58., 23.),
+            r: l.rect(531., 345., 51., 23.),
             click: Click::WorkPage(page - 1),
             title: "上一页".into(),
             item: None,
@@ -264,7 +266,7 @@ pub(super) fn choices(
     }
     if page < last {
         visible.push(Choice {
-            r: l.rect(556., 343., 58., 23.),
+            r: l.rect(586., 345., 51., 23.),
             click: Click::WorkPage(page + 1),
             title: "下一页".into(),
             item: None,
@@ -309,7 +311,7 @@ pub(super) fn draw(
                     b.progress * 100.
                 )
             };
-            caption(c, l.rect(327., 333., 154., 28.), &status, INK, 1.1, true);
+            caption(c, l.rect(322., 342., 171., 28.), &status, INK, 1.1, true);
         } else if let Some(w) = p.rolling_board(at).filter(|w| w.waiting + w.sheets > 0) {
             caption(
                 c,
@@ -326,10 +328,10 @@ pub(super) fn draw(
             let [x, y, w, h] = row.r;
             let active = l.over(row.r);
             l.bevel(c, row.r, if active { SELECTED } else { PAPER }, false);
-            icon(c, [x + 4. * l.s, y + 2. * l.s, 30. * l.s, 30. * l.s], item);
+            icon(c, [x + 4. * l.s, y + 3. * l.s, 26. * l.s, 26. * l.s], item);
             caption(
                 c,
-                [x + 36. * l.s, y, w - 39. * l.s, h],
+                [x + 33. * l.s, y, w - 36. * l.s, h],
                 &row.title,
                 if active { WHITE } else { INK },
                 1.,
@@ -394,7 +396,7 @@ pub(super) fn station(
     } else {
         format!("{} / {}", job.index(), total)
     };
-    caption(c, l.rect(502., 157., 132., 23.), &status, WHITE, 1., true);
+    caption(c, l.rect(482., 157., 125., 23.), &status, WHITE, 1., true);
     if let Some(stack) = job.serving() {
         case::served(l, c, stack.item);
         l.button(c, outlet(l), &format!("取走{}", name(stack.item)), true);
@@ -435,7 +437,7 @@ pub(super) fn station(
             heat: job.heat(),
         };
         case::hearth(l, c, r.site, &heat, tick);
-        caption(c, l.rect(510., 195., 128., 24.), r.name, INK, 1.03, false);
+        caption(c, l.choice(195., 24.), r.name, INK, 1.03, false);
         let label = match job.heat() {
             Some(Beat::HeatLow) => "小火",
             Some(Beat::HeatMedium) => "中火",
@@ -444,7 +446,7 @@ pub(super) fn station(
             Some(Beat::Bake) => "烘烤中",
             _ => "未点火",
         };
-        caption(c, l.rect(510., 221., 128., 21.), label, INK, 1., false);
+        caption(c, l.choice(221., 21.), label, INK, 1., false);
     } else {
         caption(c, l.rect(313., 190., 304., 23.), r.name, INK, 1.07, false);
         case::ingredients(l, c, job.items());

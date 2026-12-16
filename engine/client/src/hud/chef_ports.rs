@@ -90,7 +90,7 @@ fn position(l: &Layout, form: Inlet<'_>, slots: &[SlotView]) -> Vec<Cell> {
                 .into_iter()
                 .map(|p| {
                     if p.kind == Kind::Fuel {
-                        return cell(l.rect(391., 267., 30., 30.), p);
+                        return cell(l.rect(397., 288., 30., 30.), p);
                     }
                     let x = 311. + col as f32 * 37.;
                     col += 1;
@@ -112,24 +112,24 @@ fn position(l: &Layout, form: Inlet<'_>, slots: &[SlotView]) -> Vec<Cell> {
             ports
                 .into_iter()
                 .map(|p| match p.kind {
-                    Kind::Fuel => cell(l.rect(391., 267., 30., 30.), p),
+                    Kind::Fuel => cell(l.rect(397., 288., 30., 30.), p),
                     Kind::Tool | Kind::Vessel => {
                         let tag = p.kind.label().to_string();
                         let x = if p.kind == Kind::Tool { 405. } else { 315. };
                         Cell {
-                            rect: l.rect(x, 321., 36., 36.),
-                            caption: Some(l.rect(x + 37., 322., 43., 33.)),
+                            rect: l.rect(x, 342., 36., 36.),
+                            caption: Some(l.rect(x + 37., 343., 43., 33.)),
                             port: p,
                             text: tag,
                         }
                     }
                     _ => {
-                        let x = 407. - main as f32 * 19. + col as f32 * 38.;
+                        let x = 413. - main as f32 * 19. + col as f32 * 38.;
                         col += 1;
-                        let y = if matches!(form, Inlet::Idle(Some(Fixture::Grill))) {
-                            209.
+                        let y = if matches!(form, Inlet::Idle(Some(Fixture::Oven))) {
+                            240.
                         } else {
-                            215.
+                            222.
                         };
                         cell(l.rect(x, y, 35., 35.), p)
                     }
@@ -158,7 +158,7 @@ fn position(l: &Layout, form: Inlet<'_>, slots: &[SlotView]) -> Vec<Cell> {
                             36.,
                         )
                     } else {
-                        (394. - count as f32 * 25. + i as f32 * 50., 241., 41.)
+                        (417. - count as f32 * 25. + i as f32 * 50., 249., 39.)
                     };
                     i += 1;
                     labelled(l, p, x, y, w, tag)
@@ -429,5 +429,61 @@ pub(super) fn drag(l: &Layout, c: &mut Canvas, panel: Panel, game: &Game) {
             ],
             s.stack.item,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_matching_prep_input_fits_beside_the_action_column() {
+        for size in [(960, 540), (1280, 720), (1920, 1080)] {
+            for solo in [false, true] {
+                let l = Layout::for_panel(size, solo, false);
+                let column = l.choice(195., 32.);
+                let art = l.rect(304., 187., 216., 151.);
+                assert!(art[0] + art[2] < column[0]);
+                for recipe in kitchen::PrepRecipe::all() {
+                    let site = Inlet::Idle(Some(recipe.fixture()));
+                    let mut slots = vec![];
+                    let items = recipe
+                        .ingredients()
+                        .flat_map(|(item, n)| std::iter::repeat_n(item, n as usize))
+                        .chain(recipe.tools().iter().copied())
+                        .chain(recipe.needs_fire().then_some(Item::Charcoal));
+                    for item in items {
+                        let v = SlotView {
+                            stack: Stack::new(item, 1),
+                            portion: None,
+                        };
+                        let cells = position(&l, site, &slots);
+                        assert!(
+                            cells.iter().any(|c| site.accepts(&slots, &c.port, &v)),
+                            "{recipe:?}, {item:?}"
+                        );
+                        slots.push(v);
+                        let filled = position(&l, site, &slots);
+                        for (i, c) in filled.iter().enumerate() {
+                            let [x, y, w, h] = c.rect;
+                            assert!(
+                                x + w < column[0] && y + h < l.rect(0., 398., 0., 0.)[1],
+                                "{recipe:?} {:?}",
+                                c.rect
+                            );
+                            for d in &filled[..i] {
+                                let [a, b, u, v] = d.rect;
+                                assert!(
+                                    x + w <= a || a + u <= x || y + h <= b || b + v <= y,
+                                    "{recipe:?}: {:?} {:?}",
+                                    c.rect,
+                                    d.rect
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
