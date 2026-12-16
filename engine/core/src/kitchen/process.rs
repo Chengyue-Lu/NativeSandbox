@@ -12,6 +12,8 @@ pub enum Input {
     Cut(&'static [Item], CutStyle),
     WrapMeat,
     BeefSlices,
+    TomatoPieces,
+    OptionalChili,
 }
 impl Input {
     pub fn accepts_part(self, state: State, item: Item, origin: Option<Item>) -> bool {
@@ -23,6 +25,11 @@ impl Input {
             Self::Stock(_) => false,
             Self::Ready(kind) => state == kind,
             Self::Cut(items, style) => state == State::Cut(style) && items.contains(&item),
+            Self::TomatoPieces => {
+                item == Item::Tomato
+                    && matches!(state, State::Cut(CutStyle::Dice | CutStyle::Slice))
+            }
+            Self::OptionalChili => item == Item::Chili && state == State::Cut(CutStyle::Slice),
             Self::BeefSlices => state == State::Cut(CutStyle::Slice) && item == Item::RoastedMeat,
             Self::WrapMeat => matches!(
                 (item, state),
@@ -271,6 +278,36 @@ processes! {
     HeatStock:"复热牛汤",Stew,[raw(&[BeefStock],2)],[step(HeatMedium,0,&[]),step(Take,18000,&[])]=>Intermediate(State::HotBeefStock);
     BeefNoodles:"合汤摆肉、淋辣椒油",Table,[Ready(State::BoiledNoodles),Ready(State::HotBeefStock),Input::BeefSlices,SALT,ONION,spice(&[ChiliOil],false)],
         [LAYER,PLATE]=>Dish(Recipe::LanzhouBeefNoodles);
+    EggMeatCongee:"加肉煨粥、下皮蛋",Stew,[Ready(State::RicePorridge)],
+        [step(HeatLow,0,&[]),step(Add,0,inputs![Chopped(&[LeanPork],Slice)]),step(Add,6000,inputs![Chopped(&[CenturyEgg],Slice)]),step(Serve,4000,inputs![ONION,SALT])]=>Dish(Recipe::CenturyEggPorkCongee);
+    Claypot:"焖饭铺料煎锅巴",Stew,[raw(&[Rice],1),raw(&[BoiledWaterCup],2)],
+        [step(HeatMedium,0,&[]),step(Add,12000,inputs![raw(&[CookedHam],1),raw(&[TenderBeanPod],1)]),step(HeatLow,6000,inputs![OIL]),step(Serve,9000,inputs![SOY])]=>Dish(Recipe::ClaypotRice);
+    BraiseChicken:"焖鸡、开盖收汁",Stew,[Chopped(&[RawChicken],Dice),raw(&[ChickenStock],2),spice(&[Ginger],true),spice(&[SoyBeanPaste],false),spice(&[RiceWine],false)],
+        [step(HeatLow,0,&[]),step(Add,12000,inputs![Chopped(&[Potato],Dice),Chopped(&[WhiteMushroom],Slice)]),step(HeatMedium,9000,&[]),step(Serve,3000,&[])]=>Dish(Recipe::YellowBraisedChicken);
+    BraiseBeef:"番茄底汁焖肉",Stew,[Input::TomatoPieces,raw(&[Onion],1)],
+        [step(HeatMedium,0,&[]),step(HeatLow,6000,inputs![Chopped(&[BeefBrisket],Dice),raw(&[BeefStock],2),spice(&[RiceWine],true)]),
+         step(Add,22000,inputs![Input::TomatoPieces]),step(Serve,6000,inputs![SALT])]=>Dish(Recipe::TomatoBeefBrisket);
+    GlazePork:"化糖、焖肉收汁",Stew,[spice(&[RawSugar],false),OIL],
+        [step(HeatMedium,0,&[]),step(Add,6000,inputs![Chopped(&[PorkBelly],Dice)]),
+         step(HeatLow,3000,inputs![raw(&[BoiledWaterCup],2),SOY,spice(&[RiceWine],false),spice(&[Ginger],true),spice(&[StarAnise],true)]),
+         step(HeatMedium,24000,&[]),step(Serve,6000,&[])]=>Dish(Recipe::RedBraisedPork);
+    SourFish:"煮酸汤下鱼片",Stew,[raw(&[FermentedCabbage],1),raw(super::menu::FISH_BROTH,2),spice(&[Ginger],true),spice(&[Garlic],true),spice(&[Chili],true)],
+        [step(HeatMedium,0,&[]),step(Add,13000,inputs![Chopped(&[FishMeat],Slice)]),step(Serve,5000,inputs![SALT])]=>Dish(Recipe::PickledCabbageFish);
+    SteamWhole:"上汽、蒸整鱼",Steam,[Chopped(&[CleanedWholeFish],Slice),raw(&[BoiledWaterCup],2),SALT,spice(&[Ginger],true),spice(&[RiceWine],true)],
+        [step(HeatHigh,0,&[]),step(Steam,3000,&[]),step(Take,16000,&[])]=>Intermediate(State::SteamedWholeFish);
+    DressFish:"出屉淋葱油",Table,[Ready(State::SteamedWholeFish),spice(&[ScallionOil],false)],
+        [MIX,PLATE]=>Dish(Recipe::SteamedFish);
+    Caramel:"熬糖倒盅",Stew,[spice(&[RawSugar],false),WATER],
+        [step(HeatMedium,0,&[]),step(Take,8000,&[])]=>Intermediate(State::CaramelCup);
+    FillCustard:"拌蛋奶入盅",Table,[Ready(State::CaramelCup),raw(&[Egg],1),raw(&[MilkCup],1),spice(&[RawSugar],false)],
+        [MIX,LAYER]=>Intermediate(State::FilledCustard);
+    SteamCustard:"上汽、蒸布丁",Steam,[Ready(State::FilledCustard),raw(&[BoiledWaterCup],2)],
+        [step(HeatHigh,0,&[]),step(Steam,3000,&[]),step(Take,18000,&[])]=>Intermediate(State::SteamedCustard);
+    InvertCustard:"倒扣装盘",Table,[Ready(State::SteamedCustard)],[LAYER,PLATE]=>Dish(Recipe::CaramelPudding);
+    FryTofu:"煎豆腐勾芡盖焖",Pan,[Chopped(&[Tofu],Slice),OIL],
+        [step(HeatMedium,0,&[]),step(Turn,0,&[]),step(Add,0,inputs![Chopped(&[WhiteMushroom],Slice),Input::OptionalChili,raw(&[BoiledWaterCup],1),raw(&[PotatoStarch],1),SOY]),step(Serve,8000,&[])]=>Dish(Recipe::HomestyleTofu);
+    TofuBroth:"煮菇下豆腐",Stew,[raw(super::menu::STOCK,2)],
+        [step(HeatMedium,0,&[]),step(Add,6000,inputs![Chopped(&[WhiteMushroom],Slice)]),step(HeatLow,6000,inputs![Chopped(&[Tofu],Dice)]),step(Serve,8000,inputs![SALT,ONION])]=>Dish(Recipe::TofuSoup);
     StackBurger:"叠放、压制汉堡",Table,[Ready(State::ToastedBread),Chopped(&[Cabbage],Shred),Ready(State::SearedPatty),spice(&[BurgerSauce],false)],
         [LAYER,LAYER,LAYER,LAYER,SHAPE,PLATE]=>Dish(Recipe::Burger);
 }
@@ -292,10 +329,24 @@ impl Process {
             Table | Rolling => super::Technique::Assembly,
         }
     }
+    pub fn initial_vessel(self, load: &[Input]) -> Option<Item> {
+        match self {
+            Self::WhiskEgg | Self::BeatEgg
+                if !load
+                    .iter()
+                    .any(|i| matches!(i, Input::Ready(State::PlainEgg))) =>
+            {
+                Some(Bowl)
+            }
+            Self::Caramel => Some(Ramekin),
+            _ => None,
+        }
+    }
     pub const fn total_heat_ms(self) -> u32 {
         match self {
             Self::Sear => 31500,
             Self::Glaze => 10000,
+            Self::FryTofu => 14000,
             _ => 0,
         }
     }

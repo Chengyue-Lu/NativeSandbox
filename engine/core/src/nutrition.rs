@@ -279,7 +279,17 @@ pub(crate) fn profile(item: Item) -> Option<Meal> {
         | Item::SweetSourRibs
         | Item::PanFriedBuns
         | Item::CenturyEggTofu
-        | Item::LanzhouBeefNoodles => meal(Mixed, 11, 11, [9, 6, 5, 6], 2, "吃了名菜"),
+        | Item::LanzhouBeefNoodles
+        | Item::CenturyEggPorkCongee
+        | Item::ClaypotRice
+        | Item::YellowBraisedChicken
+        | Item::TomatoBeefBrisket
+        | Item::RedBraisedPork
+        | Item::PickledCabbageFish
+        | Item::SteamedFish
+        | Item::CaramelPudding
+        | Item::HomestyleTofu
+        | Item::TofuSoup => meal(Mixed, 11, 11, [9, 6, 5, 6], 2, "吃了名菜"),
         Item::CookedHam | Item::AgedCheese => meal(Animal, 5, 6, [6, 4, 1, 4], 0, "吃了加工食品"),
         Item::Tofu | Item::CenturyEgg | Item::FermentedCabbage => {
             meal(Mixed, 4, 4, [4, 2, 3, 3], 1, "吃了备料")

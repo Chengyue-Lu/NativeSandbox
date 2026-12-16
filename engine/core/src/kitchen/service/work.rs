@@ -140,13 +140,17 @@ impl StationJob {
         self.process.rule().steps.get(self.next as usize)
     }
     pub fn remaining_ms(&self) -> u32 {
-        self.remaining_ticks
-            .max(if self.current().is_some_and(|s| s.beat == Beat::Take) {
+        self.remaining_ticks.max(
+            if self.current().is_some_and(|s| {
+                s.beat == Beat::Take
+                    || (s.beat == Beat::Add
+                        && matches!(self.process, Process::Glaze | Process::FryTofu))
+            }) {
                 self.heat_left
             } else {
                 0
-            })
-            * 50
+            },
+        ) * 50
     }
     pub fn heat_left_ms(&self) -> u32 {
         self.heat_left * 50
@@ -321,12 +325,7 @@ impl Room {
                 progress.check_recipe(recipe)?;
             }
             let load=rule.load_for(|state|trays.at(at).iter().any(|slot|matches!(slot,tray::Ingredient::Part(p) if p.accepted_by(owner,crate::kitchen::Input::Ready(state),&inv.food))));
-            // The bowl travels with a whisked egg. Only a raw egg needs a new one.
-            let vessel = (matches!(process, Process::WhiskEgg | Process::BeatEgg)
-                && !load.iter().any(|i| {
-                    matches!(i, crate::kitchen::Input::Ready(PreparationState::PlainEgg))
-                }))
-            .then_some(Item::Bowl);
+            let vessel = process.initial_vessel(&load);
             let mut debit = pantry.draw(
                 owner,
                 &mut self.spice_choices,
@@ -467,7 +466,9 @@ impl Room {
                 }
                 let fuel = usize::from(rule.hot() && job.next == 0 && job.setting.is_none());
                 let vessel = match rule.result {
-                    Output::Dish(recipe) if beat == Beat::Serve && job.vessel.is_none() => {
+                    Output::Dish(recipe)
+                        if beat == Beat::Serve && job.vessel != recipe.definition().vessel =>
+                    {
                         recipe.definition().vessel
                     }
                     _ => None,
@@ -489,6 +490,13 @@ impl Room {
                         false,
                     )?;
                     self.returns.append(&mut debit.returns);
+                    // Only exchange mould and serving plate once all inputs
+                    // have been obtained. A failed serve leaves the mould in use.
+                    if vessel.is_some()
+                        && let Some(previous) = job.vessel.take()
+                    {
+                        self.returns.push(Stack::new(previous, 1));
+                    }
                     job.add(debit, &mut inv.food);
                 }
                 job.mistake |= accuracy == run::Accuracy::In;

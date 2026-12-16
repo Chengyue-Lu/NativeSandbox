@@ -74,6 +74,13 @@ fn ingredients(l: &Layout, c: &mut Canvas, panel: Panel, def: Definition, book: 
         }
         let label = if let Some(origin) = need.origin_label() {
             origin.to_owned()
+        } else if need.options.len() >= 4 && need.options.contains(&Item::ChickenStock) {
+            if need.options.contains(&Item::FishSoup) {
+                "鱼汤或高汤"
+            } else {
+                "任一种高汤"
+            }
+            .to_string()
         } else if book {
             need.options
                 .iter()

@@ -291,22 +291,32 @@ fn chosen_vinegar_spends_one_measure_only_at_dipping_sauce_after_poaching_and_cu
     assert_eq!(amount(&game, Item::LightRiceVinegar), 8);
 }
 
-fn prepare_cut(game: &mut Game, table: BlockPosition, board: BlockPosition, lane: usize) {
+fn prepare_cut(
+    game: &mut Game,
+    table: BlockPosition,
+    board: BlockPosition,
+    lane: usize,
+    variation: Variant,
+) {
     operation(
         game,
         table,
         Cook::LoadCut { at: board, lane },
         "食材已放到切配板",
     );
-    let style = game
+    let view = game
         .survival()
         .unwrap()
         .chef_room(table)
         .unwrap()
         .board(board)
-        .unwrap()
-        .expected
         .unwrap();
+    let style =
+        if matches!(variation, Variant::BothDiced) && view.piece.unwrap().item == Item::Tomato {
+            kitchen::CutStyle::Dice
+        } else {
+            view.expected.unwrap()
+        };
     operation(
         game,
         table,
@@ -596,25 +606,25 @@ fn supply_order(game: &mut Game, at: BlockPosition, recipe: Recipe) {
                 | Item::BurgerSauce
                 | Item::Bread
         );
-        let sample = matches!(
+        let is_representative = matches!(
             recipe,
-            Recipe::EightTreasureCongee
-                | Recipe::PanFriedBuns
-                | Recipe::SweetSourRibs
-                | Recipe::LanzhouBeefNoodles
-                | Recipe::CenturyEggTofu
+            Recipe::HainanChickenRice | Recipe::Burger | Recipe::SushiPlatter
         );
-        if sample
-            && matches!(
-                item,
-                Item::RoastedMeat
-                    | Item::DriedFruit
-                    | Item::HalfRisenDough
-                    | Item::BeefStock
-                    | Item::Tofu
-                    | Item::PorkRibs
-            )
-            || !sample && produced && definition.perfect_ms.is_some()
+        let prepared = matches!(
+            item,
+            Item::DriedFruit
+                | Item::HalfRisenDough
+                | Item::Tofu
+                | Item::PorkRibs
+                | Item::LeanPork
+                | Item::PorkBelly
+                | Item::BeefBrisket
+                | Item::CleanedWholeFish
+        ) || recipe == Recipe::LanzhouBeefNoodles
+            && matches!(item, Item::BeefStock | Item::RoastedMeat)
+            || recipe == Recipe::PickledCabbageFish && item == Item::FishMeat;
+        if is_representative && produced
+            || !is_representative && definition.perfect_ms.is_some() && prepared
         {
             assert!(count(game, item) >= amount, "missing prepared {item:?}");
         } else {
@@ -678,7 +688,14 @@ pub(super) fn cook_order(
     mode: Mode,
     start_after: [u64; 4],
 ) {
-    play_challenge(game, at, recipe, mode, start_after, false);
+    play_challenge(game, at, recipe, mode, start_after, Variant::AsWritten);
+}
+#[derive(Clone, Copy)]
+enum Variant {
+    AsWritten,
+    CombineVinegar,
+    BothDiced,
+    LateFinish(u16),
 }
 fn play_challenge(
     game: &mut Game,
@@ -686,7 +703,7 @@ fn play_challenge(
     recipe: Recipe,
     mode: Mode,
     start_after: [u64; 4],
-    combine_vinegar: bool,
+    variation: Variant,
 ) {
     if recipe == Recipe::Burger
         && mode == Mode::Challenge
@@ -756,7 +773,7 @@ fn play_challenge(
                     advance(game, 1);
                 }
             } else if !v.ready {
-                prepare_cut(game, at, pos, i);
+                prepare_cut(game, at, pos, i, variation);
             }
             if game
                 .survival()
@@ -786,8 +803,13 @@ fn play_challenge(
                 "已放入本工序用料",
             );
         }
+        if prompt.beat == Beat::Serve
+            && let Variant::LateFinish(ticks) = variation
+        {
+            advance(game, ticks);
+        }
         let gesture = match prompt.beat {
-            Beat::Mix if combine_vinegar => Gesture::MixAllVinegar,
+            Beat::Mix if matches!(variation, Variant::CombineVinegar) => Gesture::MixAllVinegar,
             Beat::Cut => Gesture::Key,
             Beat::Press => Gesture::Press { held_ms: 1250 },
             Beat::Arrange => {

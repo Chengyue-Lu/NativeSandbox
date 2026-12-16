@@ -79,6 +79,11 @@ preparations! {
     BeefMince, Board, 60, [Beef*1], [MincedBeef*1], [];
     PorkMince, Board, 60, [Pork*1], [MincedPork*1], [];
     PorkRibs, Board, 60, [Pork*1], [PorkRibs*1], [];
+    LeanPork, Board, 60, [Pork*1], [LeanPork*1], [];
+    PorkBelly, Board, 60, [Pork*1], [PorkBelly*1], [];
+    BeefBrisket, Board, 60, [Beef*1], [BeefBrisket*1], [];
+    CleanFish, Board, 60, [Fish*1], [CleanedWholeFish*1], [];
+    FilletFish, Board, 60, [Fish*1], [FishMeat*2], [];
     BreadCrumbs, Board, 60, [Bread*1], [BreadCrumbs*2], [];
     BeefPatty, Rolling, 60, [MincedBeef*1], [BeefPatty*1], [];
     DirectDough, Bowl, 120, [FineFlour*2,BoiledWaterCup*1], [DirectDough*2], [];
@@ -131,6 +136,11 @@ pub enum Operation {
     Joint,
     Mince,
     Trim,
+    LeanPork,
+    PorkBelly,
+    BeefBrisket,
+    CleanFish,
+    FilletFish,
     Crumb,
     Press,
     Mix,
@@ -153,6 +163,11 @@ impl Operation {
             Self::Joint => "分切",
             Self::Mince => "剁馅",
             Self::Trim => "剔骨",
+            Self::LeanPork => "取瘦肉",
+            Self::PorkBelly => "取五花",
+            Self::BeefBrisket => "取牛腩",
+            Self::CleanFish => "净整鱼",
+            Self::FilletFish => "片鱼肉",
             Self::Crumb => "切碎",
             Self::Press => "压制",
             Self::Mix => "搅拌",
@@ -178,6 +193,11 @@ impl Recipe {
             ChickenLeg => Operation::Joint,
             BeefMince | PorkMince => Operation::Mince,
             PorkRibs => Operation::Trim,
+            LeanPork => Operation::LeanPork,
+            PorkBelly => Operation::PorkBelly,
+            BeefBrisket => Operation::BeefBrisket,
+            CleanFish => Operation::CleanFish,
+            FilletFish => Operation::FilletFish,
             BreadCrumbs => Operation::Crumb,
             BeefPatty | Tofu | PotatoStarch => Operation::Press,
             DirectDough | BurgerSauce | BurgerSauceAged => Operation::Mix,

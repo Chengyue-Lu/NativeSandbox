@@ -968,6 +968,7 @@ pub(crate) fn draw(
             &l,
             &mut canvas,
             clock,
+            None,
             game.tick() * 50,
             controls,
             player
@@ -1004,6 +1005,7 @@ pub(crate) fn draw(
                 &l,
                 &mut canvas,
                 clock,
+                board.piece.map(|s| s.item),
                 game.tick() * 50,
                 controls,
                 progress.proficiency(Technique::Cutting),
@@ -1046,14 +1048,16 @@ pub(crate) fn draw(
                     game.tick(),
                     None,
                     Some(heat_button(&l)),
-                    match (definition.product, prompt.beat) {
-                        (Item::EightTreasureCongee, Beat::Add) => Some("下两种果干"),
-                        (Item::EightTreasureCongee, Beat::Mix) => Some("搅糖"),
-                        (Item::SweetSourRibs, Beat::HeatLow) => Some("合汁转小火"),
-                        (Item::PanFriedBuns, Beat::Add) => Some("加水盖焖"),
-                        (Item::PanFriedBuns, Beat::HeatMedium) => Some("开盖转中火"),
-                        _ => None,
-                    },
+                    r.lane_progress(heat.lane)
+                        .and_then(|(n, _)| lane.steps.get(n as usize)?.action)
+                        .or(match (definition.product, prompt.beat) {
+                            (Item::EightTreasureCongee, Beat::Add) => Some("下两种果干"),
+                            (Item::EightTreasureCongee, Beat::Mix) => Some("搅糖"),
+                            (Item::SweetSourRibs, Beat::HeatLow) => Some("合汁转小火"),
+                            (Item::PanFriedBuns, Beat::Add) => Some("加水盖焖"),
+                            (Item::PanFriedBuns, Beat::HeatMedium) => Some("开盖转中火"),
+                            _ => None,
+                        }),
                 );
             }
             station::upcoming(
@@ -1108,19 +1112,21 @@ pub(crate) fn draw(
             game.tick(),
             None,
             vinegar.then(|| vinegar_button(&l, false)),
-            match (definition.product, prompt.beat) {
-                (Item::SweetSourRibs, Beat::Mix) => Some("调汁留一份醋"),
-                (Item::SweetSourRibs, Beat::Add) => Some("拌入余醋"),
-                (Item::LanzhouBeefNoodles, Beat::Press) => Some("拉面"),
-                (Item::PanFriedBuns, Beat::Press)
-                    if definition.lanes[lane].site == kitchen::Worksite::Rolling =>
-                {
-                    Some("擀皮")
-                }
-                (Item::PanFriedBuns, Beat::Press) => Some("收褶封口"),
-                (Item::CenturyEggTofu, Beat::Add) => Some("浇汁"),
-                _ => None,
-            },
+            definition.lanes[lane].steps[status.0 as usize].action.or(
+                match (definition.product, prompt.beat) {
+                    (Item::SweetSourRibs, Beat::Mix) => Some("调汁留一份醋"),
+                    (Item::SweetSourRibs, Beat::Add) => Some("拌入余醋"),
+                    (Item::LanzhouBeefNoodles, Beat::Press) => Some("拉面"),
+                    (Item::PanFriedBuns, Beat::Press)
+                        if definition.lanes[lane].site == kitchen::Worksite::Rolling =>
+                    {
+                        Some("擀皮")
+                    }
+                    (Item::PanFriedBuns, Beat::Press) => Some("收褶封口"),
+                    (Item::CenturyEggTofu, Beat::Add) => Some("浇汁"),
+                    _ => None,
+                },
+            ),
         );
         if let Some(halves) = room.and_then(kitchen::Room::sauce_halves) {
             l.list(
@@ -1468,20 +1474,32 @@ fn draw_cut_board(l: &Layout, c: &mut Canvas, board: BoardView, fluent: bool) {
     if let Some(piece) = board.piece {
         if board.ready {
             book::caption(c, l.choice(209., 24.), name(piece.item), INK, 1.15, false);
-            l.list(c, 532., 239., board.style.expect("finished cut").label());
+            l.list(
+                c,
+                532.,
+                239.,
+                board.cut_label(board.style.expect("finished cut")),
+            );
             return;
         }
         for (index, style) in CutStyle::ALL.into_iter().enumerate() {
             l.button(
                 c,
                 cut_style_button(l, index),
-                style.label(),
+                board.cut_label(style),
                 board.style == Some(style),
             );
         }
-        let matched = board.style == board.expected && board.style.is_some();
+        let matched = board.style.is_some_and(|style| board.permits(style));
         if let Some(style) = board.expected.filter(|_| !matched) {
-            book::caption(c, l.choice(309., 22.), style.label(), INK, 1., false);
+            book::caption(
+                c,
+                l.choice(309., 22.),
+                board.cut_label(style),
+                INK,
+                1.,
+                false,
+            );
         }
         if matched {
             l.button(
@@ -1860,10 +1878,11 @@ pub(crate) fn click(
                     if !manual {
                         return None;
                     }
-                    if board && stack.is_some_and(|s| s.item == Item::Ginger) {
+                    if board && stack.is_some_and(|s| matches!(s.item, Item::Ginger | Item::Chili))
+                    {
                         return Some(Click::Action(Action::Board {
                             at: input_at,
-                            source: kitchen::BoardSource::Ginger(slot),
+                            source: kitchen::BoardSource::Seasoning(slot),
                         }));
                     }
                     return Some(Click::Action(Action::ChooseSeasoning {
@@ -2180,7 +2199,7 @@ pub(crate) fn click(
                 return Some(Click::Action(Action::SelectCut { at, lane, style }));
             }
         }
-        if board.style.is_none() || board.style != board.expected {
+        if !board.style.is_some_and(|style| board.permits(style)) {
             return None;
         }
         let fluent = !challenge && game.survival()?.chef_progress().fluent(Technique::Cutting);

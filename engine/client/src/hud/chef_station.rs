@@ -109,7 +109,11 @@ pub(super) fn upcoming(
             Beat::Add if def.product == Item::EightTreasureCongee => "下果干".into(),
             Beat::Mix if def.product == Item::EightTreasureCongee => "搅糖".into(),
             Beat::Add if def.product == Item::PanFriedBuns => "盖焖".into(),
-            b => b.label().to_string(),
+            b => s
+                .action
+                .filter(|a| a.chars().count() <= 4)
+                .unwrap_or_else(|| b.label())
+                .to_string(),
         };
         center(
             c,

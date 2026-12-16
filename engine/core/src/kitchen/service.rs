@@ -59,7 +59,7 @@ pub enum Area {
 pub enum BoardSource {
     Drawer(usize),
     Chicken(usize),
-    Ginger(usize),
+    Seasoning(usize),
     Bag(usize),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -538,6 +538,16 @@ pub struct BoardView {
     pub ready: bool,
     pub blocked: bool,
 }
+impl BoardView {
+    pub fn permits(&self, style: CutStyle) -> bool {
+        self.expected == Some(style)
+            || self.piece.is_some_and(|s| s.item == Item::Tomato)
+                && matches!(style, CutStyle::Dice | CutStyle::Slice)
+    }
+    pub fn cut_label(&self, style: CutStyle) -> &'static str {
+        style.for_item(self.piece.or(self.available).map(|s| s.item))
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct HeatAssignment {
@@ -632,6 +642,15 @@ impl Order {
                     .collect()
             })
             .unwrap_or_default();
+        let first_active = self
+            .run
+            .lane_progress(lane)
+            .and_then(|(next, _)| {
+                self.run.definition().lanes[lane].steps[..usize::from(next)]
+                    .iter()
+                    .rposition(|s| s.beat == Beat::Take)
+            })
+            .map_or(0, |n| n + 1);
         Some(HeatView {
             required,
             lane,
@@ -639,7 +658,9 @@ impl Order {
             active: self
                 .heat
                 .iter()
-                .filter(|heat| heat.lane == lane)
+                .filter(|heat| {
+                    heat.lane == lane && heat.started && usize::from(heat.step) >= first_active
+                })
                 .flat_map(|load| {
                     load.pieces
                         .iter()
@@ -1695,18 +1716,23 @@ impl Service {
                             return Err("需要手动完成切配");
                         }
                         let expected = order.next_cut(lane).ok_or("没有待切食材")?.1;
+                        let view = order.board_view(at).ok_or("需要切配板")?;
                         let cell = order
                             .board
                             .as_mut()
                             .filter(|v| !v.ready && v.lane == lane && v.rhythm.is_none())
                             .ok_or("切配板没有空闲食材")?;
-                        if cell.style != Some(expected) {
-                            return Err("请选择本步需要的切法");
-                        }
+                        let chosen = cell
+                            .style
+                            .filter(|&v| view.permits(v))
+                            .ok_or("请选择本步需要的切法")?;
                         if !inv.food.fresh_enough(order.tray[cell.tray_slot]) {
                             return Err("食材已变质，请清理");
                         }
-                        cell.rhythm = Some(CutRhythm::new(expected, now, assisted));
+                        if chosen != expected {
+                            order.run.mark_mistake();
+                        }
+                        cell.rhythm = Some(CutRhythm::new(chosen, now, assisted));
                         order.run.mark_cut_start(lane, now);
                         Ok("切配开始")
                     }
@@ -1960,6 +1986,7 @@ impl Service {
                     }
                     RunResult::Complete(quality, time_ms) => {
                         let (recipe, mode) = room.finish(&mut inv.food, quality);
+                        room.return_to_kitchen(&mut inv.food, bins, staging);
                         self.progress.record_served(recipe, mode, quality, time_ms);
                         return Ok("料理出餐");
                     }

@@ -114,6 +114,14 @@ pub enum CutStyle {
 }
 
 impl CutStyle {
+    pub fn for_item(self, item: Option<Item>) -> &'static str {
+        match (item, self) {
+            (Some(Item::Tomato), Self::Dice) => "切碎",
+            (Some(Item::Tomato), Self::Slice) => "切块",
+            (Some(Item::CleanedWholeFish), Self::Slice) => "划刀",
+            _ => self.label(),
+        }
+    }
     pub const ALL: [Self; 3] = [Self::Slice, Self::Shred, Self::Dice];
 
     pub const fn label(self) -> &'static str {
@@ -148,6 +156,9 @@ pub struct Step {
     pub new_phase: bool,
     pub(crate) cut: Option<CutSpec>,
     pub(crate) loads: &'static [Need],
+    /// Wait for a particular handoff, without serialising the whole lane.
+    pub(crate) after: Option<(u8, u8)>,
+    pub action: Option<&'static str>,
 }
 
 /// Food states, never recipe or work-order IDs. New producers and consumers
@@ -182,6 +193,10 @@ pub enum PreparationState {
     PulledNoodles,
     BoiledNoodles,
     HotBeefStock,
+    SteamedWholeFish,
+    CaramelCup,
+    FilledCustard,
+    SteamedCustard,
 }
 impl PreparationState {
     pub fn label(self) -> &'static str {
@@ -213,6 +228,10 @@ impl PreparationState {
             Self::PulledNoodles => "拉面生条",
             Self::BoiledNoodles => "捞出面条",
             Self::HotBeefStock => "热牛汤",
+            Self::SteamedWholeFish => "出屉整鱼",
+            Self::CaramelCup => "挂焦糖的烤盅",
+            Self::FilledCustard => "蛋奶布丁生坯",
+            Self::SteamedCustard => "待倒扣布丁",
         }
     }
 }
@@ -223,6 +242,8 @@ const fn act(beat: Beat) -> Step {
         new_phase: false,
         cut: None,
         loads: &[],
+        after: None,
+        action: None,
     }
 }
 
@@ -233,6 +254,8 @@ const fn timed(beat: Beat, at_ms: u32) -> Step {
         new_phase: false,
         cut: None,
         loads: &[],
+        after: None,
+        action: None,
     }
 }
 
@@ -243,6 +266,8 @@ const fn heat(beat: Beat, at_ms: Option<u32>) -> Step {
         new_phase: true,
         cut: None,
         loads: &[],
+        after: None,
+        action: None,
     }
 }
 
@@ -367,6 +392,16 @@ pub enum Recipe {
     PanFriedBuns,
     CenturyEggTofu,
     LanzhouBeefNoodles,
+    CenturyEggPorkCongee,
+    ClaypotRice,
+    YellowBraisedChicken,
+    TomatoBeefBrisket,
+    RedBraisedPork,
+    PickledCabbageFish,
+    SteamedFish,
+    CaramelPudding,
+    HomestyleTofu,
+    TofuSoup,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -377,6 +412,8 @@ pub enum Finish {
     ToastAndPatty,
     TofuPlating,
     StockAndNoodles,
+    WithinPhase(u32),
+    FinishAfterTake(u32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -394,6 +431,20 @@ const SALT: &[Item] = &[Item::FineSalt];
 const OIL: &[Item] = &[Item::PeanutOil, Item::RenderedAnimalOil];
 const VEGETABLE: &[Item] = &[Item::Cabbage, Item::Cucumber];
 const VINEGAR: &[Item] = &[Item::LightRiceVinegar, Item::AgedRiceVinegar];
+pub(super) const STOCK: &[Item] = &[
+    Item::ChickenStock,
+    Item::BeefStock,
+    Item::PorkStock,
+    Item::MuttonStock,
+];
+pub(super) const FISH_BROTH: &[Item] = &[
+    Item::FishSoup,
+    Item::ChickenStock,
+    Item::BeefStock,
+    Item::PorkStock,
+    Item::MuttonStock,
+];
+mod simmer;
 const FRUIT: &[Item] = &[Item::Apple, Item::Strawberry, Item::Watermelon];
 
 impl Recipe {
@@ -418,11 +469,21 @@ impl Recipe {
         Self::PanFriedBuns,
         Self::CenturyEggTofu,
         Self::LanzhouBeefNoodles,
+        Self::CenturyEggPorkCongee,
+        Self::ClaypotRice,
+        Self::YellowBraisedChicken,
+        Self::TomatoBeefBrisket,
+        Self::RedBraisedPork,
+        Self::PickledCabbageFish,
+        Self::SteamedFish,
+        Self::CaramelPudding,
+        Self::HomestyleTofu,
+        Self::TofuSoup,
     ];
 
     pub const fn product_line(self) -> Option<Item> {
         match self {
-            Self::CenturyEggTofu => Some(Item::Tofu),
+            Self::CenturyEggTofu | Self::HomestyleTofu | Self::TofuSoup => Some(Item::Tofu),
             Self::LanzhouBeefNoodles => Some(Item::HandmadeNoodles),
             _ => None,
         }
@@ -441,6 +502,16 @@ impl Recipe {
         use Worksite::{Board, Oven, Pan, Rolling, Stew, Table};
 
         match self {
+            Self::CenturyEggPorkCongee => simmer::PORK_CONGEE,
+            Self::ClaypotRice => simmer::CLAYPOT,
+            Self::YellowBraisedChicken => simmer::CHICKEN,
+            Self::TomatoBeefBrisket => simmer::BRISKET,
+            Self::RedBraisedPork => simmer::BELLY,
+            Self::PickledCabbageFish => simmer::PICKLED,
+            Self::SteamedFish => simmer::FISH,
+            Self::CaramelPudding => simmer::PUDDING,
+            Self::HomestyleTofu => simmer::TOFU,
+            Self::TofuSoup => simmer::SOUP,
             Self::GrainBeanBowl => {
                 const {
                     daily(
@@ -1083,6 +1154,13 @@ pub fn can_cut_raw(item: Item) -> bool {
             | Item::Strawberry
             | Item::Watermelon
             | Item::PorkRibs
+            | Item::LeanPork
+            | Item::PorkBelly
+            | Item::BeefBrisket
+            | Item::CleanedWholeFish
+            | Item::RawChicken
+            | Item::WhiteMushroom
+            | Item::Tomato
             | Item::Tofu
             | Item::CenturyEgg
             | Item::Pork

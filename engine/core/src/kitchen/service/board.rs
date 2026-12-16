@@ -78,6 +78,7 @@ impl BoardJob {
     fn required(&self) -> Option<CutStyle> {
         match (self.source, self.inputs[0].item) {
             (_, Item::Ginger) => Some(CutStyle::Shred),
+            (_, Item::Chili | Item::CleanedWholeFish) => Some(CutStyle::Slice),
             _ => None,
         }
     }
@@ -159,20 +160,27 @@ impl Room {
                 let part = parts::discard(self.anchor, pantry.bins, pantry.staging, slot)?;
                 (part.inputs, Some(part.state))
             }
-            BoardSource::Ginger(slot) => {
-                let rack = pantry.spice.ok_or("请点选调料架上的姜")?;
-                let need = crate::kitchen::Input::Stock(crate::kitchen::Need {
-                    origin: None,
-                    options: &[Item::Ginger],
-                    count: 1,
-                    optional: false,
-                    measure: Measure::Seasoning,
-                });
+            BoardSource::Seasoning(slot) => {
+                let rack = pantry.spice.ok_or("缺少调料架")?;
+                let item = pantry
+                    .bins
+                    .iter()
+                    .find(|bin| bin.position == rack)
+                    .and_then(|bin| bin.slots().get(slot))
+                    .and_then(|s| s.map(|s| s.item))
+                    .ok_or("调料格已空")?;
+                let options: &'static [Item] = match item {
+                    Item::Ginger => &[Item::Ginger],
+                    Item::Chili => &[Item::Chili],
+                    _ => return Err("该调料不能切配"),
+                };
+                let need =
+                    crate::kitchen::Input::Stock(crate::kitchen::menu::spice(options, 1, false));
                 let mut chosen = vec![SpiceChoice {
                     at,
                     rack,
                     slot,
-                    item: Item::Ginger,
+                    item,
                 }];
                 let debit = pantry.draw(
                     self.anchor,

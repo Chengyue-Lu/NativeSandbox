@@ -29,7 +29,7 @@ pub(super) fn knife_actions(l: &Layout, b: BoardView, at: BlockPosition) -> Vec<
         .filter(|r| r.matches(&slots))
         .enumerate()
         .map(|(i, r)| Choice {
-            r: l.rect(314. + i as f32 * 90., 340., 84., 28.),
+            r: l.rect(309. + i as f32 * 82., 340., 78., 28.),
             title: r.operation().label().to_owned(),
             item: None,
             click: Click::Prep(at, kitchen::PrepAction::Operate(r.operation())),
@@ -192,6 +192,7 @@ pub(super) fn choices(
             });
             if let Some(icon) = available {
                 let missing = portions.iter().find(|&&input| match input {
+                    Input::OptionalChili => false,
                     Input::Stock(n) if n.optional => false,
                     Input::Stock(n) if n.measure == kitchen::Measure::Seasoning => {
                         !chosen.iter().any(|s| n.options.contains(&s.item))
@@ -219,6 +220,12 @@ pub(super) fn choices(
                     Process::SweetSour => "调糖醋汁",
                     Process::Dressing => "调葱油醋汁",
                     Process::Glaze => "翻煎",
+                    Process::EggMeatCongee => "下肉片",
+                    Process::FishPorridge => "生滚",
+                    Process::Caramel => "熬糖",
+                    Process::GlazePork => "化糖",
+                    Process::HeatStock => "热牛汤",
+                    Process::TofuBroth => "煮菇汤",
                     Process::Mash => "捣泥",
                     Process::WhiskEgg => "打散",
                     Process::BeatEgg => "调蛋液",
@@ -375,6 +382,8 @@ fn ingredient(input: Input) -> String {
         ),
         Input::Ready(state) => state.label().into(),
         Input::Cut(items, style) => format!("{}{}", name(items[0]), style.label()),
+        Input::TomatoPieces => "番茄料".into(),
+        Input::OptionalChili => "椒片（可省）".into(),
         Input::BeefSlices => "熟牛肉片".into(),
         Input::WrapMeat => "熟肉片或鸡丝".into(),
     }
@@ -515,6 +524,19 @@ pub(super) fn station(
             c,
             key,
             match (job.process(), b) {
+                (Process::Claypot, Beat::Add) => "铺火腿豆荚",
+                (Process::Claypot, Beat::HeatLow) => "淋油转小火",
+                (Process::GlazePork, Beat::Add) => "下肉裹糖",
+                (Process::BraiseChicken, Beat::Add) => "下薯块菇片",
+                (Process::BraiseBeef, Beat::Add) => "补番茄",
+                (Process::SourFish, Beat::Add) => "下鱼片",
+                (Process::EggMeatCongee, Beat::Add) if job.index() == 1 => "下肉片",
+                (Process::EggMeatCongee, Beat::Add) => "下皮蛋",
+                (Process::FryTofu, Beat::Add) => "加汁盖焖",
+                (Process::SteamWhole | Process::SteamCustard, Beat::HeatHigh) => "烧水上汽",
+                (Process::Caramel, Beat::Take) => "倒入烤盅",
+                (Process::TofuBroth, Beat::Add) => "下菇片",
+                (Process::TofuBroth, Beat::HeatLow) => "豆腐转小火",
                 (Process::Congee, Beat::Add) => "下两种果干",
                 (Process::Congee, Beat::Mix) => "搅糖",
                 (Process::FryBun, Beat::Add) => "加水盖焖",

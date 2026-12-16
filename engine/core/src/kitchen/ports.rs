@@ -104,6 +104,15 @@ impl Port {
         match self.filter {
             Accept::Specific(MincedBeef) => "肉末",
             Accept::Specific(DirectDough) => "面团",
+            Accept::Food(Input::TomatoPieces) => "番茄料",
+            Accept::Food(Input::OptionalChili) => "椒片",
+            Accept::Food(Input::Cut([WhiteMushroom], _)) => "菇片",
+            Accept::Food(Input::Cut([LeanPork], _)) => "瘦肉片",
+            Accept::Food(Input::Cut([CleanedWholeFish], _)) => "划刀鱼",
+            Accept::Food(Input::Cut([RawChicken], _)) => "鸡块",
+            Accept::Food(Input::Cut([PorkBelly], _)) => "五花肉",
+            Accept::Food(Input::Cut([BeefBrisket], _)) => "牛腩块",
+            Accept::Food(Input::Cut([Tofu], Dice)) => "豆腐块",
             Accept::Food(Input::BeefSlices) => "牛肉片",
             Accept::Food(Input::Cut([PorkRibs], Dice)) => "肋排段",
             Accept::Food(Input::Cut([Tofu], Slice)) => "豆腐片",
@@ -250,9 +259,7 @@ fn day(p: Process, job: Option<&StationJob>, mixed: bool) -> Pattern {
         Output::Dish(r) if !matches!(p, Process::SteamEgg | Process::PreparedRice) => {
             r.definition().vessel
         }
-        _ if job.is_none() && (p == Process::WhiskEgg || p == Process::BeatEgg && !mixed) => {
-            Some(Item::Bowl)
-        }
+        _ if job.is_none() => p.initial_vessel(&rule.load_for(|_| mixed)),
         _ => None,
     };
     if let Some(d) = dish {
@@ -480,6 +487,8 @@ mod tests {
             Accept::Specific(item) => (item, None),
             Accept::Food(Input::Stock(n)) => (n.options[0], None),
             Accept::Food(Input::Cut(items, cut)) => (items[0], Some(State::Cut(cut))),
+            Accept::Food(Input::TomatoPieces) => (Item::Tomato, Some(State::Cut(CutStyle::Dice))),
+            Accept::Food(Input::OptionalChili) => (Item::Chili, Some(State::Cut(CutStyle::Slice))),
             Accept::Food(Input::BeefSlices | Input::WrapMeat) => {
                 (Item::RoastedMeat, Some(State::Cut(CutStyle::Slice)))
             }
@@ -605,7 +614,7 @@ mod tests {
     }
     #[test]
     fn every_prep_has_a_visible_cell_per_material_including_tools_and_fuel() {
-        let mut covered = 0;
+        let mut covered = Vec::new();
         for &fixture in Fixture::ALL {
             for recipe in PrepRecipe::for_station(fixture) {
                 let mut pieces = vec![];
@@ -650,10 +659,12 @@ mod tests {
                     let keys = slots.iter().map(Key::view).collect::<Vec<_>>();
                     assert!(Inlet::Idle(Some(fixture)).allows(&keys), "{recipe:?}");
                 }
-                covered += 1;
+                assert!(!covered.contains(&recipe), "duplicate {recipe:?}");
+                covered.push(recipe);
             }
         }
-        assert_eq!(covered, 47);
+        assert_eq!(covered.len(), PrepRecipe::all().count());
+        assert!(PrepRecipe::all().all(|r| covered.contains(&r)));
     }
     #[test]
     fn board_is_one_well_oven_is_one_food_and_one_fuel() {

@@ -381,6 +381,7 @@ impl Run {
         self.definition().lanes.get(lane)?.steps[..executed]
             .iter()
             .rev()
+            .take_while(|step| step.beat != Beat::Take)
             .map(|step| step.beat)
             .find(|beat| {
                 matches!(
@@ -413,7 +414,10 @@ impl Run {
             due_ms: step
                 .at_ms
                 .and_then(|at| state.phase.map(|start| start + u64::from(at))),
-            needs_other_lane: self.done() & before != before,
+            needs_other_lane: self.done() & before != before
+                || step
+                    .after
+                    .is_some_and(|(other, n)| self.lane[usize::from(other)].next < n),
         })
     }
 
@@ -581,6 +585,23 @@ impl Run {
         };
         let recipe_gold = match definition.finish {
             Finish::Standard => true,
+            Finish::WithinPhase(limit) => self.lane[index]
+                .phase
+                .is_some_and(|t| now.saturating_sub(t) <= u64::from(limit)),
+            Finish::FinishAfterTake(limit) => {
+                definition
+                    .lanes
+                    .iter()
+                    .zip(&self.lane)
+                    .any(|(lane, state)| {
+                        lane.steps
+                            .last()
+                            .is_some_and(|step| step.beat == Beat::Take)
+                            && state
+                                .completed_at
+                                .is_some_and(|t| now.saturating_sub(t) <= u64::from(limit))
+                    })
+            }
             Finish::TofuPlating => self.fresh_vinegar && self.zones.count_ones() == 2,
             Finish::StockAndNoodles => combined(2, 3) <= 4000,
             Finish::ChickenAndRice => combined(0, 1) <= 6000,

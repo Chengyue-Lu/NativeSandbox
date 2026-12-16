@@ -340,6 +340,7 @@ pub(super) fn cutting_line(
     l: &Layout,
     c: &mut Canvas,
     r: kitchen::CutRhythm,
+    ingredient: Option<Item>,
     now: u64,
     controls: Bindings,
     progress: u8,
@@ -380,7 +381,14 @@ pub(super) fn cutting_line(
     } else {
         format!("{} ／ {} 拍", r.hits, beats.len())
     };
-    caption(c, l.choice(195., 28.), r.style.label(), INK, 1.27, false);
+    caption(
+        c,
+        l.choice(195., 28.),
+        r.style.for_item(ingredient),
+        INK,
+        1.27,
+        false,
+    );
     caption(c, l.choice(224., 23.), &label, DEEP, 1., false);
     caption(
         c,
@@ -628,6 +636,15 @@ pub(super) fn part(
     let [x, y, w, h] = r;
     icon(c, [x + 2. * l.s, y, w * 0.77, h * 0.78], part.item);
     let tag = match part.state {
+        kitchen::PreparationState::Cut(CutStyle::Slice) if part.item == Item::Tomato => "块",
+        kitchen::PreparationState::Cut(CutStyle::Dice) if part.item == Item::Tomato => "碎",
+        kitchen::PreparationState::Cut(CutStyle::Slice) if part.item == Item::CleanedWholeFish => {
+            "划"
+        }
+        kitchen::PreparationState::CaramelCup => "糖",
+        kitchen::PreparationState::FilledCustard => "盅",
+        kitchen::PreparationState::SteamedCustard => "蒸",
+        kitchen::PreparationState::SteamedWholeFish => "熟",
         kitchen::PreparationState::Cut(CutStyle::Slice) => "片",
         kitchen::PreparationState::Cut(CutStyle::Shred) => "丝",
         kitchen::PreparationState::Cut(CutStyle::Dice) => "丁",
@@ -649,7 +666,7 @@ pub(super) fn part(
     );
     if l.over(r) || discard {
         let heading = if let kitchen::PreparationState::Cut(c) = part.state {
-            format!("{} · {}", name(part.item), c.label())
+            format!("{} · {}", name(part.item), c.for_item(Some(part.item)))
         } else {
             part.state.label().into()
         };

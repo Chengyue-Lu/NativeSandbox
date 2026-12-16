@@ -83,7 +83,7 @@ pub(super) fn run_task(g: &mut Game, table: BlockPosition, p: P) -> BlockPositio
 }
 pub(super) fn load_cut(g: &mut Game, table: BlockPosition, board: BlockPosition, item: Item) {
     let source = match item {
-        Item::Ginger => BoardSource::Ginger(
+        Item::Ginger | Item::Chili => BoardSource::Seasoning(
             g.survival()
                 .unwrap()
                 .chef_spice_rack(g.world(), table)
@@ -256,6 +256,55 @@ pub(crate) fn daily(g: &mut Game, table: BlockPosition, r: Recipe) -> BlockPosit
             cut(g, table, Item::BoiledEgg, Slice);
             cut(g, table, Item::Cucumber, Shred);
             P::Sushi
+        }
+        Recipe::CenturyEggPorkCongee => {
+            run_task(g, table, P::PorridgeBase);
+            cut(g, table, Item::LeanPork, Slice);
+            cut(g, table, Item::CenturyEgg, Slice);
+            P::EggMeatCongee
+        }
+        Recipe::ClaypotRice => P::Claypot,
+        Recipe::YellowBraisedChicken => {
+            cut(g, table, Item::RawChicken, Dice);
+            cut(g, table, Item::Potato, Dice);
+            cut(g, table, Item::WhiteMushroom, Slice);
+            P::BraiseChicken
+        }
+        Recipe::TomatoBeefBrisket => {
+            cut(g, table, Item::BeefBrisket, Dice);
+            cut(g, table, Item::Tomato, Dice);
+            cut(g, table, Item::Tomato, Slice);
+            P::BraiseBeef
+        }
+        Recipe::RedBraisedPork => {
+            cut(g, table, Item::PorkBelly, Dice);
+            P::GlazePork
+        }
+        Recipe::PickledCabbageFish => {
+            cut(g, table, Item::FishMeat, Slice);
+            P::SourFish
+        }
+        Recipe::SteamedFish => {
+            cut(g, table, Item::CleanedWholeFish, Slice);
+            run_task(g, table, P::SteamWhole);
+            P::DressFish
+        }
+        Recipe::CaramelPudding => {
+            run_task(g, table, P::Caramel);
+            run_task(g, table, P::FillCustard);
+            run_task(g, table, P::SteamCustard);
+            P::InvertCustard
+        }
+        Recipe::HomestyleTofu => {
+            cut(g, table, Item::Tofu, Slice);
+            cut(g, table, Item::Chili, Slice);
+            cut(g, table, Item::WhiteMushroom, Slice);
+            P::FryTofu
+        }
+        Recipe::TofuSoup => {
+            cut(g, table, Item::WhiteMushroom, Slice);
+            cut(g, table, Item::Tofu, Dice);
+            P::TofuBroth
         }
         Recipe::EightTreasureCongee => P::Congee,
         Recipe::CenturyEggTofu => {

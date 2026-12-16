@@ -1,4 +1,4 @@
-//! Five advanced recipes. Reuse one prepared pantry for two independent
+//! Advanced recipes. Reuse one prepared pantry for two independent
 //! replays so a diary entry can never be a prerequisite for daily service.
 use super::*;
 use kitchen::PrepRecipe as Prep;
@@ -44,7 +44,36 @@ fn stocked(r: Recipe) -> (Game, BlockPosition) {
     }
     let work = BlockPosition([4, 1, 4]);
     let worktop = BlockPosition([4, 2, 4]);
+    if matches!(r, Recipe::SteamedFish | Recipe::CaramelPudding) {
+        place(
+            &mut g,
+            pot.checked_offset([0, 1, 0]).unwrap(),
+            Item::KitchenSteamer,
+        );
+    }
     match r {
+        Recipe::CenturyEggPorkCongee
+        | Recipe::RedBraisedPork
+        | Recipe::TomatoBeefBrisket
+        | Recipe::SteamedFish
+        | Recipe::PickledCabbageFish => {
+            let (item, prep) = match r {
+                Recipe::CenturyEggPorkCongee => (Item::Pork, Prep::LeanPork),
+                Recipe::RedBraisedPork => (Item::Pork, Prep::PorkBelly),
+                Recipe::TomatoBeefBrisket => (Item::Beef, Prep::BeefBrisket),
+                Recipe::SteamedFish => (Item::Fish, Prep::CleanFish),
+                _ => (Item::Fish, Prep::FilletFish),
+            };
+            give(&mut g, item, 1);
+            prepare(&mut g, board, prep);
+            complete_preparation(&mut g, board);
+            assert_eq!(count(&g, item), 0);
+            assert_eq!(
+                count(&g, prep.product()),
+                if prep == Prep::FilletFish { 2 } else { 1 }
+            );
+        }
+        Recipe::ClaypotRice | Recipe::YellowBraisedChicken | Recipe::CaramelPudding => {}
         Recipe::EightTreasureCongee => {
             place(&mut g, work, Item::DryingRack);
             for item in [Item::Apple, Item::Strawberry] {
@@ -74,7 +103,7 @@ fn stocked(r: Recipe) -> (Game, BlockPosition) {
                 action(&mut g, SurvivalAction::Load(empty), "Dried goods collected");
             }
         }
-        Recipe::CenturyEggTofu => {
+        Recipe::CenturyEggTofu | Recipe::HomestyleTofu | Recipe::TofuSoup => {
             place(&mut g, work, Item::KitchenCounter);
             place(&mut g, worktop, Item::KitchenTofuPress);
             give(&mut g, Item::TofuCurds, 2);
@@ -121,13 +150,22 @@ fn stocked(r: Recipe) -> (Game, BlockPosition) {
         .check_recipe(r)
         .unwrap();
     supply_order(&mut g, t, r);
+    // A fresh stove run uses fuel to reheat the saved rice base or steam a filled cup.
+    if matches!(r, Recipe::CaramelPudding | Recipe::CenturyEggPorkCongee) {
+        put_pantry(&mut g, t, Item::Charcoal);
+    }
     (g, t)
 }
 fn check(r: Recipe) {
     let (mut g, t) = stocked(r);
     if matches!(
         r,
-        Recipe::SweetSourRibs | Recipe::LanzhouBeefNoodles | Recipe::CenturyEggTofu
+        Recipe::SweetSourRibs
+            | Recipe::LanzhouBeefNoodles
+            | Recipe::CenturyEggTofu
+            | Recipe::TomatoBeefBrisket
+            | Recipe::CenturyEggPorkCongee
+            | Recipe::SteamedFish
     ) {
         let mut alt = Game::restore(g.snapshot()).unwrap();
         if r == Recipe::CenturyEggTofu {
@@ -141,7 +179,13 @@ fn check(r: Recipe) {
             r,
             Mode::Challenge,
             [0; 4],
-            r == Recipe::SweetSourRibs,
+            match r {
+                Recipe::SweetSourRibs => Variant::CombineVinegar,
+                Recipe::TomatoBeefBrisket => Variant::BothDiced,
+                Recipe::CenturyEggPorkCongee => Variant::LateFinish(4),
+                Recipe::SteamedFish => Variant::LateFinish(62),
+                _ => Variant::AsWritten,
+            },
         );
         assert_eq!(
             alt.survival()
@@ -178,6 +222,9 @@ fn check(r: Recipe) {
             .dish(r)
             .first_perfect
     );
+    if r == Recipe::CaramelPudding {
+        assert_eq!(staged(&daily_game, t, Item::Ramekin), 1);
+    }
     let dir = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR").map(std::path::PathBuf::from);
     if let Some(path) = &dir {
         std::fs::create_dir_all(path).unwrap();
@@ -217,6 +264,9 @@ fn check(r: Recipe) {
         .unwrap();
     assert_eq!(result.item, expected);
     assert_eq!(result.kitchen_quality(), Some(Quality::Perfect), "{r:?}");
+    if r == Recipe::CaramelPudding {
+        assert_eq!(staged(&g, t, Item::Ramekin), 1);
+    }
     operation(&mut g, t, Cook::Collect, "");
     assert!(
         g.survival()
@@ -263,4 +313,305 @@ fn light_vinegar_and_tofu() {
 #[test]
 fn two_pots() {
     check(Recipe::LanzhouBeefNoodles)
+}
+
+fn staged(g: &Game, t: BlockPosition, item: Item) -> usize {
+    g.survival()
+        .unwrap()
+        .chef_staging_slots(g.world(), t)
+        .iter()
+        .flatten()
+        .filter(|s| s.item == item)
+        .map(|s| usize::from(s.count))
+        .sum()
+}
+
+#[test]
+fn century_egg_pork_congee() {
+    check(Recipe::CenturyEggPorkCongee);
+}
+
+#[test]
+fn claypot_rice() {
+    check(Recipe::ClaypotRice);
+}
+
+#[test]
+fn yellow_braised_chicken() {
+    check(Recipe::YellowBraisedChicken);
+}
+
+#[test]
+fn tomato_beef_brisket() {
+    check(Recipe::TomatoBeefBrisket);
+}
+
+#[test]
+fn red_braised_pork() {
+    check(Recipe::RedBraisedPork);
+}
+
+#[test]
+fn pickled_cabbage_fish() {
+    check(Recipe::PickledCabbageFish);
+}
+
+#[test]
+fn steamed_fish() {
+    check(Recipe::SteamedFish);
+}
+
+#[test]
+fn caramel_pudding() {
+    check(Recipe::CaramelPudding);
+}
+
+#[test]
+fn homestyle_tofu() {
+    check(Recipe::HomestyleTofu);
+}
+
+#[test]
+fn tofu_soup() {
+    check(Recipe::TofuSoup);
+}
+
+#[test]
+fn cancelled_pudding_returns_utensils_once_but_not_food() {
+    let (mut g, t) = stocked(Recipe::CaramelPudding);
+    begin(&mut g, t, Recipe::CaramelPudding, Mode::Challenge);
+    assert_eq!(staged(&g, t, Item::Ramekin), 0);
+    operation(&mut g, t, Cook::Cancel, "");
+    advance(&mut g, 21);
+    for (item, n) in [
+        (Item::Ramekin, 1),
+        (Item::DinnerPlate, 1),
+        (Item::Cup, 4),
+        (Item::Egg, 0),
+        (Item::MilkCup, 0),
+    ] {
+        assert_eq!(staged(&g, t, item), n, "{item:?}");
+    }
+}
+#[test]
+fn pudding_mould_travels_with_food_until_plating_even_if_storage_fills() {
+    use kitchen::HandSlot as H;
+    let (mut g, t) = stocked(Recipe::CaramelPudding);
+    for p in [P::Caramel, P::FillCustard, P::SteamCustard] {
+        run_task(&mut g, t, p);
+        assert_eq!(staged(&g, t, Item::Ramekin), 0);
+        g = Game::restore(g.snapshot()).unwrap();
+    }
+    load(&mut g, t, t, P::InvertCustard);
+    station_step(
+        &mut g,
+        t,
+        t,
+        W::Perform(
+            Beat::Arrange,
+            Gesture::Drop {
+                zone: 1,
+                point: [500, 500],
+            },
+        ),
+        "完成一步",
+    );
+    let slot_of_plate = g
+        .survival()
+        .unwrap()
+        .chef_staging_slots(g.world(), t)
+        .iter()
+        .position(|v| v.is_some_and(|s| s.item == Item::DinnerPlate))
+        .unwrap();
+    operation(
+        &mut g,
+        t,
+        Cook::Place {
+            at: t,
+            source: kitchen::Source::Drawer(slot_of_plate),
+        },
+        "已放入工位",
+    );
+    let empty: Vec<_> = g
+        .survival()
+        .unwrap()
+        .chef_staging_slots(g.world(), t)
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| s.is_none().then_some(i))
+        .collect();
+    give(&mut g, Item::Tomato, empty.len() as u16);
+    let from = slot(&g, Item::Tomato);
+    operation(
+        &mut g,
+        t,
+        Cook::Touch {
+            slot: H::Bag(from),
+            right: false,
+        },
+        "",
+    );
+    for i in empty {
+        operation(
+            &mut g,
+            t,
+            Cook::Touch {
+                slot: H::Drawer(i),
+                right: true,
+            },
+            "",
+        );
+    }
+    operation(
+        &mut g,
+        t,
+        work(t, W::Perform(Beat::Serve, Gesture::Key)),
+        "料理出餐",
+    );
+    assert_eq!(
+        g.survival()
+            .unwrap()
+            .chef_room(t)
+            .unwrap()
+            .pending_returns(),
+        1
+    );
+    g = Game::restore(g.snapshot()).unwrap();
+    operation(&mut g, t, Cook::ClaimReturns, "");
+    operation(&mut g, t, Cook::ClaimReturns, "");
+    assert_eq!(count(&g, Item::Ramekin), 1);
+    collect(&mut g, t, t);
+    assert_eq!(count(&g, Item::CaramelPudding), 1);
+}
+#[test]
+fn two_fillets_from_a_single_fish_can_feed_two_distinct_dishes_after_reload() {
+    use kitchen::CutStyle::{Shred, Slice};
+    let (mut g, t) = stocked(Recipe::PickledCabbageFish);
+    let spare = slot(&g, Item::FishMeat);
+    operation(
+        &mut g,
+        t,
+        Cook::Put {
+            bag_slot: spare,
+            area: Area::Staging,
+        },
+        "",
+    );
+    for _ in 0..2 {
+        cut(&mut g, t, Item::FishMeat, Slice);
+    }
+    g = Game::restore(g.snapshot()).unwrap();
+    let fish = |g: &Game| {
+        g.survival()
+            .unwrap()
+            .chef_preparations(g.world(), t)
+            .iter()
+            .filter(|v| v.item == Item::FishMeat)
+            .count()
+    };
+    assert_eq!(fish(&g), 2);
+    let at = run_task(&mut g, t, P::SourFish);
+    collect(&mut g, t, at);
+    assert_eq!(fish(&g), 1);
+    for item in [
+        Item::Rice,
+        Item::BoiledWaterCup,
+        Item::BoiledWaterCup,
+        Item::BoiledWaterCup,
+        Item::Bowl,
+        Item::Charcoal,
+    ] {
+        put_pantry(&mut g, t, item);
+    }
+    cut(&mut g, t, Item::Ginger, Shred);
+    load(&mut g, t, at, P::PorridgeBase);
+    finish_task(&mut g, t, at);
+    operation(
+        &mut g,
+        t,
+        work(at, W::Continue(P::FishPorridge)),
+        "沿用原锅食材",
+    );
+    finish_task(&mut g, t, at);
+    collect(&mut g, t, at);
+    assert_eq!(fish(&g), 0);
+    assert_eq!(count(&g, Item::PickledCabbageFish), 1);
+    assert_eq!(count(&g, Item::FreshFishPorridge), 1);
+}
+
+#[test]
+fn daily_tofu_can_omit_pepper_and_saves_its_entire_spice_slot() {
+    let (mut g, t) = stocked(Recipe::HomestyleTofu);
+    let chili = |g: &Game| {
+        g.survival()
+            .unwrap()
+            .chef_spice_rack(g.world(), t)
+            .unwrap()
+            .slots()
+            .iter()
+            .flatten()
+            .find(|s| s.item == Item::Chili)
+            .copied()
+            .unwrap()
+    };
+    let before = chili(&g);
+    for item in [Item::Tofu, Item::WhiteMushroom] {
+        cut(&mut g, t, item, kitchen::CutStyle::Slice);
+    }
+    let at = run_task(&mut g, t, P::FryTofu);
+    collect(&mut g, t, at);
+    assert_eq!(count(&g, Item::HomestyleTofu), 1);
+    assert_eq!(chili(&g), before);
+}
+#[test]
+fn uncooked_to_cooked_handoff_waits_for_the_correct_board_step() {
+    let r = Recipe::YellowBraisedChicken;
+    let (mut g, t) = stocked(r);
+    begin(&mut g, t, r, Mode::Challenge);
+    let board = device(&g, t, kitchen::Fixture::Board);
+    let pot = device(&g, t, kitchen::Fixture::Stew);
+    let blocked = |g: &Game| {
+        g.survival()
+            .unwrap()
+            .chef_room(t)
+            .unwrap()
+            .heat(pot)
+            .unwrap()
+            .blocked
+    };
+    assert!(blocked(&g));
+    prepare_cut(&mut g, t, board, 0, Variant::AsWritten);
+    strike_cut(&mut g, t, board, 0);
+    operation(
+        &mut g,
+        t,
+        Cook::TakeCut { at: board, lane: 0 },
+        "已收起切配件",
+    );
+    assert!(!blocked(&g));
+    operation(
+        &mut g,
+        t,
+        Cook::LoadHeat { at: pot, lane: 1 },
+        "已放入本工序用料",
+    );
+    operation(
+        &mut g,
+        t,
+        Cook::Operate {
+            lane: 1,
+            at: pot,
+            beat: Beat::HeatLow,
+            gesture: Gesture::Key,
+            sub_tick_ms: 0,
+        },
+        "完成一步",
+    );
+    assert!(blocked(&g));
+    operation(
+        &mut g,
+        t,
+        Cook::LoadHeat { at: pot, lane: 1 },
+        "当前工序还不能向这个热工位投料",
+    );
 }

@@ -118,13 +118,16 @@ impl Pantry<'_> {
         let mut parts = Vec::new();
         for &input in due {
             let Input::Stock(need) = input else {
-                let slot = row
-                    .iter()
-                    .position(|v| match v {
-                        tray::Ingredient::Part(p) => p.accepted_by(owner, input, food),
-                        _ => false,
-                    })
-                    .ok_or("请把所需半成品放到当前工位")?;
+                let slot = row.iter().position(|v| match v {
+                    tray::Ingredient::Part(p) => p.accepted_by(owner, input, food),
+                    _ => false,
+                });
+                let Some(slot) = slot else {
+                    if matches!(input, Input::OptionalChili) {
+                        continue;
+                    }
+                    return Err("请把所需半成品放到当前工位");
+                };
                 let tray::Ingredient::Part(part) = row.remove(slot) else {
                     unreachable!()
                 };
@@ -384,6 +387,9 @@ impl Order {
         self.ingredients = debit.nutrients;
         self.vessel = debit.vessel;
         self.returns = debit.returns;
+        // Secondary cookware stays locked until completion or cancellation.
+        self.returns
+            .extend(self.tray.iter().copied().filter(|s| super::vessel(s.item)));
         Ok(())
     }
     pub(super) fn set_board(&mut self, lane: usize) -> Result<(), &'static str> {

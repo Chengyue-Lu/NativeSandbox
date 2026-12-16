@@ -104,6 +104,7 @@ pub(super) fn placements(
     let mut portions = vec![];
     for &input in needs {
         match input {
+            Input::OptionalChili if !parts.iter().any(|p| p.item == Item::Chili) => continue,
             Input::Stock(n) if n.optional && !challenge => continue,
             Input::Stock(n) if n.measure == Measure::Seasoning => {
                 let rack = player.chef_spice_rack(g.world(), t).expect("rack");
@@ -216,11 +217,7 @@ pub(super) fn station_step(
     let mut actions = match op {
         W::Load(process) | W::LoadManual(process) => {
             let needs = rule.load_for(|state| parts.iter().any(|p| p.state == state));
-            let bowl = (matches!(process, P::WhiskEgg | P::BeatEgg)
-                && !needs
-                    .iter()
-                    .any(|i| matches!(i, Input::Ready(kitchen::PreparationState::PlainEgg))))
-            .then_some(Item::Bowl);
+            let bowl = process.initial_vessel(&needs);
             placements(g, t, at, &needs, 0, bowl, false)
         }
         W::Perform(beat, _) => {
