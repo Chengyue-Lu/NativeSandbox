@@ -1665,8 +1665,18 @@ fn cabinet_only_stores_food_and_cooling_uses_a_separate_aging_rack() {
     );
     assert_eq!(count(&game, Item::MeatSoup), 1);
     let start = game.tick();
-    start_prep(&mut game, rack, kitchen::PrepRecipe::SoupJelly);
-    // The tick that applies Operate also advances the batch.
+    action(
+        &mut game,
+        shelf_input(
+            rack,
+            kitchen::ShelfAction::Load {
+                bag: bag_slot,
+                slot: Some(3),
+            },
+        ),
+        "",
+    );
+    // Loading the well advances the first tick.
     let ready = |g: &Game| g.survival().unwrap().chef_preparation(rack).unwrap().ready;
     advance(&mut game, 1198);
     assert_eq!(game.tick() - start, 1199);
@@ -1674,9 +1684,166 @@ fn cabinet_only_stores_food_and_cooling_uses_a_separate_aging_rack() {
     advance(&mut game, 1);
     assert_eq!(game.tick() - start, 1200);
     assert!(ready(&game));
-    complete_preparation(&mut game, rack);
+    action(
+        &mut game,
+        shelf_input(
+            rack,
+            kitchen::ShelfAction::Touch {
+                slot: 3,
+                quick: true,
+            },
+        ),
+        "",
+    );
     assert_eq!(count(&game, Item::StockJelly), 1);
     assert_eq!(count(&game, Item::Bowl), bowls + 1);
+}
+
+fn shelf_input(at: BlockPosition, input: kitchen::ShelfAction) -> SurvivalAction {
+    SurvivalAction::ChefPrep {
+        at,
+        action: kitchen::PrepAction::Shelf(input),
+    }
+}
+
+#[test]
+fn shelf_keeps_six_independent_clocks_and_reuses_the_middle_well_after_reload() {
+    use kitchen::ShelfAction::*;
+    let mut g = camp();
+    let at = BlockPosition([7, 1, 8]);
+    place(&mut g, at, Item::KitchenAgingRack);
+    aim_down(&mut g, at);
+    let shelf = |g: &Game| g.survival().unwrap().chef_shelf(at);
+    let take = |slot| shelf_input(at, Touch { slot, quick: true });
+    let load = |g: &Game, item, slot| {
+        shelf_input(
+            at,
+            Load {
+                bag: super::slot(g, item),
+                slot,
+            },
+        )
+    };
+    give(&mut g, Item::FreshCheese, 2);
+    give(&mut g, Item::MeatSoup, 1);
+    give(&mut g, Item::ChickenStock, 6);
+    let first = load(&g, Item::FreshCheese, Some(5));
+    action(&mut g, first, "");
+    advance(&mut g, 123);
+    let take_rack = inputs::take_tool(&g, at);
+    action(&mut g, take_rack, "厨具正在加工，请先完成或停止加工");
+    let soup = load(&g, Item::MeatSoup, Some(2));
+    action(&mut g, soup, "");
+    let second = load(&g, Item::FreshCheese, Some(0));
+    action(&mut g, second, "");
+    let fill = load(&g, Item::ChickenStock, None);
+    action(&mut g, fill, "");
+    assert_eq!(shelf(&g).iter().flatten().count(), 6);
+    assert_eq!(count(&g, Item::ChickenStock), 3);
+    action(&mut g, fill, "熟成架已满");
+    let blocked = load(&g, Item::ChickenStock, Some(2));
+    action(&mut g, blocked, "此格已有物品");
+    assert_eq!(count(&g, Item::ChickenStock), 3);
+    let before = shelf(&g).map(|cell| cell.unwrap().remaining_ticks);
+    assert!(before[5] < before[0] && before[0] > before[1] && before[2] < before[1]);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&g).unwrap();
+    let mut g = store.load().unwrap().unwrap();
+    assert_eq!(before, shelf(&g).map(|cell| cell.unwrap().remaining_ticks));
+    advance(&mut g, before[2] as u16);
+    assert_eq!(shelf(&g)[2].unwrap().stack.item, Item::StockJelly);
+    assert_eq!(shelf(&g)[1].unwrap().remaining_ticks, 2);
+    let bowls = count(&g, Item::Bowl);
+    action(&mut g, take(2), "");
+    assert_eq!(count(&g, Item::Bowl), bowls + 1);
+    assert!(shelf(&g)[2].is_none());
+    action(&mut g, fill, "");
+    assert_eq!(shelf(&g)[2].unwrap().remaining_ticks, 1199);
+    assert_eq!(shelf(&g)[4].unwrap().stack.item, Item::StockJelly);
+    assert_eq!(
+        shelf(&g)[5].unwrap().remaining_ticks,
+        before[5] - before[2] - 2
+    );
+    for slot in [1, 3, 4] {
+        action(&mut g, take(slot), "");
+    }
+    advance(&mut g, 1200);
+    action(&mut g, take(2), "");
+    assert_eq!(count(&g, Item::StockJelly), 5);
+    // Keep the player supplied during the two-day run.
+    while shelf(&g)[5].unwrap().remaining_ticks > 0 {
+        let p = g.survival().unwrap();
+        if p.hydration() <= 10 || p.food() <= 10. {
+            if count(&g, Item::CompressedBiscuit) == 0 {
+                give(&mut g, Item::CompressedBiscuit, 1);
+            }
+            let eat = SurvivalAction::Eat(slot(&g, Item::CompressedBiscuit));
+            action(&mut g, eat, "Compressed biscuit eaten");
+        }
+        let ticks = shelf(&g)[5].unwrap().remaining_ticks.min(400) as u16;
+        advance(&mut g, ticks);
+    }
+    assert_eq!(shelf(&g)[5].unwrap().stack.item, Item::AgedCheese);
+    assert_eq!(shelf(&g)[0].unwrap().stack.item, Item::FreshCheese);
+    action(&mut g, take(5), "");
+    advance(&mut g, 150);
+    action(&mut g, take(0), "");
+    assert_eq!(count(&g, Item::AgedCheese), 2);
+    assert!(shelf(&g).iter().all(Option::is_none));
+}
+
+#[test]
+fn shelf_hand_and_early_pickup_leave_only_the_correct_food_or_vessel() {
+    use kitchen::ShelfAction::*;
+    let mut g = camp();
+    let at = BlockPosition([7, 1, 8]);
+    place(&mut g, at, Item::KitchenAgingRack);
+    aim_down(&mut g, at);
+    give(&mut g, Item::MeatSoup, 2);
+    let bag = slot(&g, Item::MeatSoup);
+    let bowls = count(&g, Item::Bowl);
+    let hand = |g: &Game| {
+        g.survival()
+            .unwrap()
+            .chef_room(at)
+            .unwrap()
+            .cursor()
+            .map(|s| s.stack.item)
+    };
+    let touch = |slot| shelf_input(at, Touch { slot, quick: false });
+    operation(
+        &mut g,
+        at,
+        Cook::Touch {
+            slot: kitchen::HandSlot::Bag(bag),
+            right: false,
+        },
+        "",
+    );
+    action(&mut g, touch(1), "");
+    assert_eq!(hand(&g), Some(Item::MeatSoup));
+    action(&mut g, touch(1), "此格已有物品");
+    action(&mut g, touch(4), "");
+    assert_eq!(hand(&g), None);
+    action(&mut g, touch(1), "");
+    assert_eq!(hand(&g), Some(Item::MeatSoup));
+    operation(&mut g, at, Cook::Settle, "");
+    assert_eq!(count(&g, Item::MeatSoup), 1);
+    assert_eq!(count(&g, Item::Bowl), bowls);
+    advance(&mut g, 1200);
+    action(&mut g, touch(4), "");
+    assert_eq!(hand(&g), Some(Item::StockJelly));
+    operation(&mut g, at, Cook::Settle, "");
+    assert_eq!(
+        g.survival().unwrap().chef_shelf(at)[4].unwrap().stack.item,
+        Item::Bowl
+    );
+    action(&mut g, touch(4), "");
+    operation(&mut g, at, Cook::Settle, "");
+    assert_eq!(count(&g, Item::Bowl), bowls + 1);
+    assert_eq!(count(&g, Item::StockJelly), 1);
+    assert!(g.survival().unwrap().chef_preparation(at).is_none());
 }
 
 #[test]

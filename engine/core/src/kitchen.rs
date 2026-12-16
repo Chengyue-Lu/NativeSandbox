@@ -2,10 +2,10 @@ mod ports;
 pub use ports::{Inlet, Port, PortKind};
 mod prep;
 pub(crate) use prep::Preparations;
-pub use prep::RollingView;
 pub use prep::{
     Action as PrepAction, Operation as PrepOperation, Recipe as PrepRecipe, View as PrepView,
 };
+pub use prep::{RollingView, SHELF_SLOTS, ShelfAction, ShelfSlot, ShelfView};
 
 pub use menu::{PreparationState, can_cut_raw};
 pub use service::PreparationView;

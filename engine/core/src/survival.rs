@@ -4403,6 +4403,9 @@ impl Survival {
     pub fn chef_inputs(&self, at: BlockPosition) -> Vec<crate::kitchen::SlotView> {
         self.chef_prep.inputs.view(at, &self.inventory.food)
     }
+    pub fn chef_shelf(&self, at: BlockPosition) -> crate::kitchen::ShelfView {
+        self.chef_prep.shelf(at)
+    }
     pub fn chef_preparation(&self, at: BlockPosition) -> Option<crate::kitchen::PrepView> {
         self.chef_prep.at(at)
     }
@@ -5336,6 +5339,30 @@ impl Survival {
                 .sum::<f32>()
                 <= 49.0;
             let site = crate::kitchen::Fixture::at(world, at);
+            if let crate::kitchen::PrepAction::Shelf(input) = action {
+                if !nearby || site != Some(crate::kitchen::Fixture::AgingRack) {
+                    return (Outcome::SurvivalMessage("需要靠近熟成架"), None);
+                }
+                let result = self.chef_prep.shelf_action(
+                    at,
+                    input,
+                    self.chef.ensure_room(at),
+                    &mut self.inventory,
+                );
+                let message = match result {
+                    Ok(product) => {
+                        if let Some(item) = product {
+                            self.chef.progress.record_product_line(item);
+                        }
+                        ""
+                    }
+                    Err(reason) => reason,
+                };
+                return (Outcome::SurvivalMessage(message), None);
+            }
+            if site == Some(crate::kitchen::Fixture::AgingRack) {
+                return (Outcome::SurvivalMessage("请选择熟成架上的格位"), None);
+            }
             let ready_line = self
                 .chef_prep
                 .at(at)

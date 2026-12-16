@@ -1107,6 +1107,8 @@ pub(crate) fn draw(
         }
     } else if room.is_some_and(|r| r.served().is_none() && r.waiting_servings() > 0) {
         case::surface(&l, &mut canvas, None, None);
+    } else if selected.1 == Item::KitchenAgingRack {
+        case::surface(&l, &mut canvas, Some(kitchen::Fixture::AgingRack), None);
     } else if room.is_none_or(|r| r.served().is_none()) {
         local::draw(&l, &mut canvas, game, panel, selected.0, selected.1);
     } else if let Some(food) = room.and_then(kitchen::Room::served) {
@@ -1201,7 +1203,16 @@ pub(crate) fn draw(
         && room.is_none_or(|r| r.lesson().is_none())
         && player.is_some()
     {
-        ports::draw(&l, &mut canvas, game, panel, &mut hovered);
+        if selected.1 == Item::KitchenAgingRack {
+            ports::draw_shelf(
+                &l,
+                &mut canvas,
+                player.unwrap().chef_shelf(selected.0),
+                &mut hovered,
+            );
+        } else {
+            ports::draw(&l, &mut canvas, game, panel, &mut hovered);
+        }
     }
     if !panel.solo {
         draw_spices(
@@ -1609,6 +1620,9 @@ pub(crate) fn click(
         })
     {
         let station = panel.part.unwrap_or(panel.anchor);
+        if kitchen::Fixture::at(game.world(), station) == Some(kitchen::Fixture::AgingRack) {
+            return ports::shelf_click(&l, station, point, quick, press);
+        }
         if let Some(batch) = game.survival()?.chef_preparation(station)
             && batch.ready
             && hit(local::product(&l))

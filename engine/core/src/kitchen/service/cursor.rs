@@ -58,6 +58,13 @@ impl Room {
             },
         })
     }
+    pub(crate) fn use_hand_unit(&mut self) {
+        match self.hand.as_mut().map(|h| &mut h.item) {
+            Some(Ingredient::Raw(stack)) if stack.count > 1 => *stack = stack.food_suffix(1),
+            _ => self.hand = None,
+        }
+    }
+
     pub(crate) fn hold_sheet(&mut self, stack: Stack, at: BlockPosition, food: &mut FoodBook) {
         let part = Preparation::sheet(self.anchor, food.relocate(stack, Storage::Air(self.anchor)));
         self.hand = Some(Hand {

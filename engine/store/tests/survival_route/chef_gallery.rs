@@ -369,6 +369,9 @@ fn complete_kitchen_and_lit_individual_stations_round_trip() {
         (ChickenLeg, 3),
         (Rice, 3),
         (FilterCloth, 1),
+        (FreshCheese, 3),
+        (MeatSoup, 2),
+        (ChickenStock, 3),
     ] {
         give(&mut g, item, count);
     }

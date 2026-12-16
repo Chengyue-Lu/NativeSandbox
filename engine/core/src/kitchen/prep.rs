@@ -9,10 +9,13 @@ use crate::{
 
 use super::{Fixture, service::tray};
 mod rolling;
+mod shelf;
 pub use rolling::RollingView;
+pub use shelf::{SHELF_SLOTS, ShelfAction, ShelfSlot, ShelfView};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
+    Shelf(ShelfAction),
     Put { bag_slot: usize, all: bool },
     Take(usize),
     Roll { all: bool },
@@ -314,6 +317,8 @@ impl Recipe {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Batch {
     at: BlockPosition,
+    #[serde(default)]
+    slot: usize,
     recipe: Recipe,
     progress: u32,
     required: u32,
@@ -330,16 +335,28 @@ impl Batch {
         inventory: &mut Inventory,
         trays: &mut tray::Inputs,
     ) -> Result<Self, &'static str> {
-        let definition = recipe.definition();
         let mut staged = trays.at(at).to_vec();
+        let batch = Self::from_load(at, 0, recipe, &mut inventory.food, &mut staged)?;
+        trays.set(at, staged);
+        Ok(batch)
+    }
+
+    fn from_load(
+        at: BlockPosition,
+        slot: usize,
+        recipe: Recipe,
+        food: &mut FoodBook,
+        staged: &mut Vec<tray::Ingredient>,
+    ) -> Result<Self, &'static str> {
+        let definition = recipe.definition();
         let pull = |slots: &mut Vec<tray::Ingredient>, accepts: &dyn Fn(Stack) -> bool| {
-            tray::pull(slots, &inventory.food, accepts).ok_or("请将材料、工具和燃料放到工位")
+            tray::pull(slots, food, accepts).ok_or("请将材料、工具和燃料放到工位")
         };
         let mut inputs = Vec::new();
         let mut returns = Vec::new();
         for input in definition.inputs {
             for _ in 0..input.count {
-                let stack = pull(&mut staged, &|stack| stack.item == input.item)?;
+                let stack = pull(staged, &|stack| stack.item == input.item)?;
                 returns.extend(
                     crate::survival::meal_container(stack.item, true)
                         .or_else(|| match stack.item {
@@ -353,19 +370,19 @@ impl Batch {
             }
         }
         for &item in definition.retained {
-            returns.push(pull(&mut staged, &|stack| stack.item == item)?);
+            returns.push(pull(staged, &|stack| stack.item == item)?);
         }
         if recipe.needs_fire() {
-            pull(&mut staged, &|stack| {
+            pull(staged, &|stack| {
                 stack.item == Item::Charcoal || stack.item.is_raw_log()
             })?;
         }
-        trays.set(at, staged);
         for s in &mut inputs {
-            *s = inventory.food.relocate(*s, Storage::Working);
+            *s = food.relocate(*s, Storage::Working);
         }
         Ok(Self {
             at,
+            slot,
             recipe,
             progress: 0,
             required: definition.ticks * 4,
@@ -538,12 +555,14 @@ impl Preparations {
             && self.rollers.is_empty()
     }
 
+    // Batches are ordered by (physical device, slot). A gap in a shelf
+    // does not renumber the remaining batches.
+    fn first_at(&self, at: BlockPosition) -> usize {
+        self.batches.partition_point(|b| b.at < at)
+    }
+
     pub(crate) fn at(&self, at: BlockPosition) -> Option<View> {
-        let i = self
-            .batches
-            .binary_search_by_key(&at, |batch| batch.at)
-            .ok()?;
-        let batch = &self.batches[i];
+        let batch = self.batches.get(self.first_at(at)).filter(|b| b.at == at)?;
         Some(View {
             output: batch
                 .outputs
@@ -565,6 +584,10 @@ impl Preparations {
             .batches
             .binary_search_by_key(&at, |b| b.at)
             .map_err(|_| "没有加工结果")?;
+        self.pick_output(i, right)
+    }
+
+    fn pick_output(&mut self, i: usize, right: bool) -> Result<(Stack, Recipe), &'static str> {
         let batch = &mut self.batches[i];
         if !batch.done() {
             return Err("还在加工");
@@ -598,26 +621,19 @@ impl Preparations {
 
     pub(crate) fn release(&mut self, at: BlockPosition) -> Vec<Stack> {
         self.rollers.retain(|r| r.at != at);
-        let Ok(index) = self.batches.binary_search_by_key(&at, |batch| batch.at) else {
-            return Vec::new();
-        };
-        let batch = self.batches.remove(index);
-        if batch.done() {
-            batch.outputs.into_iter().chain(batch.returns).collect()
-        } else {
-            batch
-                .inputs
-                .into_iter()
-                .chain(
-                    batch
-                        .recipe
-                        .definition()
-                        .retained
-                        .iter()
-                        .map(|&item| Stack::new(item, 1)),
-                )
-                .collect()
+        let first = self.first_at(at);
+        let end = self.batches.partition_point(|b| b.at <= at);
+        let mut stacks = Vec::new();
+        for batch in self.batches.drain(first..end) {
+            if batch.done() {
+                stacks.extend(batch.outputs);
+                stacks.extend(batch.returns);
+            } else {
+                stacks.extend(batch.inputs);
+                stacks.extend(batch.recipe.tools().iter().map(|&item| Stack::new(item, 1)));
+            }
         }
+        stacks
     }
 
     pub(crate) fn do_action(
@@ -678,6 +694,7 @@ impl Preparations {
             | Action::CutNoodles
             | Action::TakeSheet
             | Action::StoreSheets
+            | Action::Shelf(_)
             | Action::Pickup { .. }
             | Action::Operate(_) => {
                 unreachable!()

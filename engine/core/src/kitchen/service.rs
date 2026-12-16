@@ -1456,13 +1456,19 @@ impl Service {
             slot: HandSlot::Inlet(site, _),
             ..
         } = action
-            && super::Fixture::at(world, site) == Some(super::Fixture::Grill)
-            && !connection
-                .devices
-                .iter()
-                .any(|d| d.at == site && d.grill == Some(super::GrillMount::Pan))
         {
-            return Err("请先装上煎盘或煮锅");
+            match super::Fixture::at(world, site) {
+                Some(super::Fixture::AgingRack) => return Err("请选择熟成架上的格位"),
+                Some(super::Fixture::Grill)
+                    if !connection
+                        .devices
+                        .iter()
+                        .any(|d| d.at == site && d.grill == Some(super::GrillMount::Pan)) =>
+                {
+                    return Err("请先装上煎盘或煮锅");
+                }
+                _ => {}
+            }
         }
         if matches!(action,Action::TakeCut{at,..}|Action::StartCut{at,..}|Action::SelectCut{at,..}|Action::Operate{at,..} if room.is_cutting(at))
         {

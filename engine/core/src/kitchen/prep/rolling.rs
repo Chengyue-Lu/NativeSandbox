@@ -178,6 +178,7 @@ impl Preparations {
             index,
             Batch {
                 at,
+                slot: 0,
                 recipe,
                 progress: 0,
                 required: recipe.ticks().saturating_sub(u32::from(ROLL_TICKS)).max(1) * 4,

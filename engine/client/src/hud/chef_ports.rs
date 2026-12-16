@@ -254,6 +254,104 @@ fn draw_cells(l: &Layout, c: &mut Canvas, slots: &[SlotView], cells: &[Cell], ho
         }
     }
 }
+// The two shelves share one physical set of hit boxes with the renderer.
+fn shelf_cell(l: &Layout, i: usize) -> Rect {
+    l.rect(
+        372. + 78. * (i % 3) as f32,
+        217. + 76. * (i / 3) as f32,
+        42.,
+        42.,
+    )
+}
+
+pub(super) fn draw_shelf(
+    l: &Layout,
+    c: &mut Canvas,
+    cells: kitchen::ShelfView,
+    hovered: &mut Hover,
+) {
+    for (i, value) in cells.into_iter().enumerate() {
+        let rect = shelf_cell(l, i);
+        l.stack(c, rect, value.map(|cell| cell.stack), false);
+        let Some(cell) = value else { continue };
+        if l.over(rect) {
+            *hovered = Some((cell.stack, super::super::InventorySlot::Container(i)));
+        }
+        let [x, y, w, h] = rect;
+        let ready = cell.remaining_ticks == 0;
+        let seconds = cell.remaining_ticks.div_ceil(20);
+        let text = if ready {
+            if cell.stack.item == Item::Bowl {
+                "返碗"
+            } else {
+                "可取"
+            }
+            .to_string()
+        } else {
+            format!("{:02}:{:02}", seconds / 60, seconds % 60)
+        };
+        let color = if ready {
+            SELECTED
+        } else {
+            [0.070, 0.050, 0.034, 1.]
+        };
+        c.rect(x - 5. * l.s, y + h, w + 10. * l.s, 17. * l.s, color);
+        let progress = 1. - cell.remaining_ticks as f32 / cell.recipe.ticks() as f32;
+        c.rect(
+            x - 5. * l.s,
+            y + h + 16. * l.s,
+            (w + 10. * l.s) * progress,
+            2. * l.s,
+            if ready {
+                [0.43, 0.86, 0.53, 1.]
+            } else {
+                [0.96, 0.60, 0.22, 1.]
+            },
+        );
+        let tw = c.text_width(&text);
+        caption(
+            c,
+            [x + (w - tw) * 0.5, y + h, w, 16. * l.s],
+            &text,
+            WHITE,
+            1.,
+            false,
+        );
+    }
+}
+
+pub(super) fn shelf_click(
+    l: &Layout,
+    at: BlockPosition,
+    point: PhysicalPosition<f64>,
+    quick: bool,
+    press: Press,
+) -> Option<Click> {
+    use kitchen::ShelfAction::{Load, Touch};
+    let action = |a| Some(Click::Prep(at, kitchen::PrepAction::Shelf(a)));
+    let source = (0..BAG_SIZE).find(|&i| inside(l.bag(i), press.origin));
+    if let Some(slot) = (0..kitchen::SHELF_SLOTS).find(|&i| inside(shelf_cell(l, i), point)) {
+        if inside(shelf_cell(l, slot), press.origin) {
+            return action(Touch { slot, quick });
+        }
+        return action(Load {
+            bag: source?,
+            slot: Some(slot),
+        });
+    }
+    let bag = source?;
+    if !inside(l.bag(bag), point) {
+        return None;
+    }
+    if quick {
+        return action(Load { bag, slot: None });
+    }
+    Some(Click::Action(Action::Touch {
+        slot: kitchen::HandSlot::Bag(bag),
+        right: press.button == MouseButton::Right,
+    }))
+}
+
 pub(super) fn draw(l: &Layout, c: &mut Canvas, game: &Game, panel: Panel, hovered: &mut Hover) {
     let Some((form, slots)) = group(game, panel) else {
         return;
@@ -437,6 +535,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shelf_picking_and_dragging_use_the_exact_visible_well() {
+        use kitchen::{PrepAction::Shelf, ShelfAction::*};
+        let at = BlockPosition([0; 3]);
+        let center =
+            |[x, y, w, h]: Rect| PhysicalPosition::new((x + w / 2.) as f64, (y + h / 2.) as f64);
+        for size in [(960, 540), (1280, 720), (1920, 1080)] {
+            let l = Layout::for_panel(size, true, false);
+            let press = |origin| Press {
+                origin,
+                button: MouseButton::Left,
+                when: Instant::now(),
+            };
+            let bag = center(l.bag(12));
+            for i in 0..kitchen::SHELF_SLOTS {
+                let pt = center(shelf_cell(&l, i));
+                assert!(
+                    matches!(shelf_click(&l,at,pt,false,press(pt)),Some(Click::Prep(_,Shelf(Touch{slot,quick:false}))) if slot==i)
+                );
+                assert!(
+                    matches!(shelf_click(&l,at,pt,false,press(bag)),Some(Click::Prep(_,Shelf(Load{slot:Some(slot),bag:12}))) if slot==i)
+                );
+                assert!(
+                    shelf_click(
+                        &l,
+                        at,
+                        pt,
+                        false,
+                        press(center(shelf_cell(&l, (i + 1) % kitchen::SHELF_SLOTS)))
+                    )
+                    .is_none()
+                );
+            }
+            assert!(matches!(
+                shelf_click(&l, at, bag, true, press(bag)),
+                Some(Click::Prep(
+                    _,
+                    Shelf(Load {
+                        slot: None,
+                        bag: 12
+                    })
+                ))
+            ));
+        }
+    }
+    #[test]
     fn every_matching_prep_input_fits_beside_the_action_column() {
         for size in [(960, 540), (1280, 720), (1920, 1080)] {
             for solo in [false, true] {
@@ -444,7 +587,9 @@ mod tests {
                 let column = l.choice(195., 32.);
                 let art = l.rect(304., 187., 216., 151.);
                 assert!(art[0] + art[2] < column[0]);
-                for recipe in kitchen::PrepRecipe::all() {
+                for recipe in
+                    kitchen::PrepRecipe::all().filter(|r| r.fixture() != Fixture::AgingRack)
+                {
                     let site = Inlet::Idle(Some(recipe.fixture()));
                     let mut slots = vec![];
                     let items = recipe

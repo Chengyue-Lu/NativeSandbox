@@ -201,7 +201,11 @@ pub(super) fn surface(
         Some(TofuPress) => image!("press"),
         _ => image!("table"),
     };
-    let [x, y, w, h] = l.rect(304., 187., 216., 151.);
+    let [x, y, w, h] = if site == Some(AgingRack) {
+        l.rect(311., 173., 320., 224.)
+    } else {
+        l.rect(304., 187., 216., 151.)
+    };
     // PNGs are sRGB. HUD vertex colours are linear.
     static LUT: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
     let rgb = LUT.get_or_init(|| {
