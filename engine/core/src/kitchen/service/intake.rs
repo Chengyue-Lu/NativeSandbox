@@ -200,7 +200,9 @@ impl Pantry<'_> {
                 Measure::Seasoning => {
                     let optional = need.optional && !challenge;
                     let specific = choices.iter().any(|c| {
-                        c.at == station && Some(c.rack) == spice && need.options.contains(&c.item)
+                        c.at == station
+                            && Some(c.rack) == spice
+                            && need.options.contains(&crate::glass::flavor(c.item))
                     });
                     if !auto && !specific {
                         if optional {
@@ -224,7 +226,8 @@ impl Pantry<'_> {
                     let n_inputs = tray.len();
                     let was_fresh_vinegar = fresh_vinegar;
                     let allowed = |stack: Stack| {
-                        need.options.contains(&stack.item) && food.fresh_enough(stack)
+                        need.options.contains(&crate::glass::flavor(stack.item))
+                            && food.fresh_enough(stack)
                     };
                     let at = rack.position;
                     // A chosen bottle must still occupy its slot. Never silently
@@ -257,7 +260,7 @@ impl Pantry<'_> {
                             return Err("完美挑战只接受新鲜调料");
                         }
                         if light_only
-                            && supply.item == Item::AgedRiceVinegar
+                            && crate::glass::flavor(supply.item) == Item::AgedRiceVinegar
                             && need.options.contains(&Item::LightRiceVinegar)
                         {
                             return Err("寿司完美挑战需要清香米醋");
@@ -274,7 +277,8 @@ impl Pantry<'_> {
                         imperfect |= food
                             .reading(supply)
                             .is_some_and(|reading| reading.stage != Stage::Fresh);
-                        fresh_vinegar |= supply.item == Item::LightRiceVinegar;
+                        fresh_vinegar |=
+                            crate::glass::flavor(supply.item) == Item::LightRiceVinegar;
                         let (portion, left, empty) =
                             crate::kitchen::split_measure(supply, &mut remaining);
                         if let Some(left) = left {
@@ -285,7 +289,12 @@ impl Pantry<'_> {
                             }
                         }
                         if empty {
-                            returns.push(Stack::new(Item::Cup, 1));
+                            let vessel = if crate::glass::seasoning(supply.item).is_some() {
+                                Item::GlassBottle
+                            } else {
+                                Item::Cup
+                            };
+                            returns.push(Stack::new(vessel, 1));
                         }
                         tray.push(portion);
                     }
@@ -422,6 +431,65 @@ impl Order {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bottled_vinegar_matches_the_same_dish_and_returns_glass_exactly_once() {
+        let inv = Inventory::default();
+        let owner = BlockPosition([0, 1, 0]);
+        let rack = BlockPosition([1, 1, 0]);
+        let mut bins = [crate::OutputBin::new_chef_storage(
+            rack,
+            crate::kitchen::Fixture::SpiceRack,
+            crate::HorizontalFacing::North,
+        )];
+        bins[0].slots_mut()[0] =
+            Some(Stack::new(Item::BottledLightVinegar, 1).with_seasoning_units(2));
+        let mut pantry = Pantry {
+            fires: &mut Fires::default(),
+            connection: &Connection {
+                centers: vec![owner],
+                ..Default::default()
+            },
+            bins: &mut bins,
+            staging: &StorageLinks::default(),
+            spice: Some(rack),
+        };
+        let due = [Input::Stock(crate::kitchen::Need {
+            origin: None,
+            options: &[Item::LightRiceVinegar],
+            count: 1,
+            measure: Measure::Seasoning,
+            optional: false,
+        })];
+        for last in [false, true] {
+            let mut choices = vec![SpiceChoice {
+                at: owner,
+                rack,
+                slot: 0,
+                item: Item::BottledLightVinegar,
+            }];
+            let debit = pantry
+                .draw(
+                    owner,
+                    &mut choices,
+                    Some((&mut tray::Inputs::default(), owner)),
+                    &inv.food,
+                    &due,
+                    Default::default(),
+                    false,
+                )
+                .unwrap();
+            assert!(debit.fresh_vinegar);
+            assert_eq!(debit.items[0].item, Item::LightRiceVinegar);
+            assert_eq!(debit.items[0].seasoning_units(), Some(1));
+            if last {
+                assert_eq!(debit.returns, [Stack::new(Item::GlassBottle, 1)]);
+            } else {
+                assert!(debit.returns.is_empty());
+            }
+            assert_eq!(pantry.bins[0].slots()[0].is_none(), last);
+        }
+    }
+
     #[test]
     fn a_usable_portion_is_rejected_before_challenge_but_works_in_daily_cooking() {
         let mut inv = Inventory::default();

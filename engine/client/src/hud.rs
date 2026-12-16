@@ -461,7 +461,7 @@ fn kiln_phase_label(status: &str) -> &str {
         "Setting the kiln shell" => "干烧中",
         "Kiln shell cooling" => "窑体冷却中",
         "Load fuel and light the batch" => "装燃料，从窑口点火",
-        "Ready for a dry vessel or bricks" => "可装干器坯或砖坯",
+        "Ready for a dry vessel or bricks" => "可装干器坯、砖坯或陶模",
         "Add fuel and relight" => "补燃料后重新点火",
         "Heating" => "升温中",
         "Holding residual heat" => "余温保温中",
@@ -1015,6 +1015,9 @@ impl PackLayout {
         let (x, y) = match slot {
             InventorySlot::Bag(i) if i < 9 => (left + i * pitch, hotbar_top),
             InventorySlot::Bag(i) => (left + (i - 9) % 9 * pitch, bag_top + (i - 9) / 9 * pitch),
+            InventorySlot::Container(i) if matches!(station, CraftingStation::Kiln(_)) => {
+                (29 + i * 65, 53)
+            }
             InventorySlot::Container(i) if machine => (42 + i * 73, 53),
             InventorySlot::Container(i) if storage => {
                 let columns = station.storage_columns();
@@ -4221,7 +4224,11 @@ impl Canvas {
         self.text(
             left,
             y + 76.0 * s,
-            "每炉可烧一件干器坯，或按实际装量烧成砖。",
+            if large {
+                "烧陶器、砖及陶模，也可鼓风灌注玻璃。"
+            } else {
+                "烧陶器、砖或一副四联干模。"
+            },
             soft,
         );
         for (index, line) in lookup::structure_lines(kiln.structure).iter().enumerate() {
@@ -4243,7 +4250,11 @@ impl Canvas {
         self.text(
             left,
             y + 257.0 * s,
-            "任务书可查流程，物品图鉴可查配方。",
+            if large {
+                "灌注时放一副干模或陶模，另装玻璃料坩埚。"
+            } else {
+                "四联干模快烧后可送入大陶窑。"
+            },
             soft,
         );
     }
@@ -4455,10 +4466,30 @@ impl Canvas {
                 label,
             );
             self.text(grid_x, y + 29.0 * s, kiln_phase_label(kiln.status), label);
+            for (i, name) in ["木炭", "引火物", "装料", "坩埚"].into_iter().enumerate() {
+                if i == 3 && kiln.chamber_capacity.is_none() {
+                    continue;
+                }
+                let [sx, sy, sw, sh] = layout.slot(station, InventorySlot::Container(i));
+                self.text(
+                    sx + (sw - self.text_width(name)) / 2.,
+                    sy + sh + 3. * s,
+                    name,
+                    label,
+                );
+            }
+            if let Some((loaded, cap)) = kiln.mold_load {
+                self.text(
+                    x + 155. * s,
+                    y + 12. * s,
+                    &format!("陶模 {loaded}/{cap} 副"),
+                    label,
+                );
+            }
             if let Some((loaded, capacity)) = kiln.brick_load {
                 self.text(
-                    x + 188.0 * s,
-                    y + 91.0 * s,
+                    x + 155.0 * s,
+                    y + 12.0 * s,
                     &format!("砖坯 {loaded}/{capacity}"),
                     label,
                 );
@@ -4471,7 +4502,16 @@ impl Canvas {
                 self.text(
                     grid_x,
                     y + 104.0 * s,
-                    &format!("窑室 {volume} 坯　{draft}"),
+                    &if kiln.mold_load.is_some() || kiln.contents[3].is_some() {
+                        let sets = kiln.draft_capacity.unwrap_or(natural) / 4;
+                        if kiln.contents[3].is_some() {
+                            "每副四件　灌注需持续鼓风".to_owned()
+                        } else {
+                            format!("空模快烧容量 {sets} 副　每副四腔")
+                        }
+                    } else {
+                        format!("窑室 {volume} 坯　{draft}")
+                    },
                     label,
                 );
             }
@@ -4777,9 +4817,15 @@ impl Canvas {
                 );
             }
         }
-        let hovered_slot = cursor.and_then(|pos| layout.slot_at(station, pos));
+        let visible_slot = |slot: &InventorySlot| {
+            *slot != InventorySlot::Container(3)
+                || kiln.as_ref().is_none_or(|k| k.chamber_capacity.is_some())
+        };
+        let hovered_slot = cursor
+            .and_then(|pos| layout.slot_at(station, pos))
+            .filter(visible_slot);
         let highlight = hovered_slot.map(|slot| layout.slot(station, slot));
-        for slot in PackLayout::slots(station) {
+        for slot in PackLayout::slots(station).filter(visible_slot) {
             self.well(
                 layout.slot_hit_rect(station, slot),
                 2.0 * s,
@@ -4791,7 +4837,7 @@ impl Canvas {
         }
         let mut hover = None;
         let icon_size = ItemIconSize::GuiSlot;
-        for slot in PackLayout::slots(station) {
+        for slot in PackLayout::slots(station).filter(visible_slot) {
             let rect = layout.slot(station, slot);
             let preview = drag.and_then(|drag| drag.slots.iter().find(|&&(at, _, _)| at == slot));
             let stack = if let Some(&(_, stack, _)) = preview {
@@ -6222,7 +6268,7 @@ mod icon_tests {
     }
 
     #[test]
-    fn furnace_and_kiln_use_the_same_slots_and_player_backpack_scale() {
+    fn furnace_and_four_slot_kiln_share_backpack_scale_and_hit_all_inputs() {
         let at = engine_core::BlockPosition([1, 1, 1]);
         let furnace = CraftingStation::Furnace(at);
         let kiln = CraftingStation::Kiln(at);
@@ -6232,9 +6278,23 @@ mod icon_tests {
         let kiln_layout = PackLayout::new(size, kiln);
         assert_eq!(player.scale, layout.scale);
         assert_eq!(player.scale, kiln_layout.scale);
+        assert_eq!(kiln.container_slots(), 4);
+        assert_eq!(furnace.container_slots(), 3);
+        for slot in PackLayout::slots(kiln) {
+            let rect @ [x, y, w, h] = kiln_layout.slot(kiln, slot);
+            if matches!(slot, InventorySlot::Bag(_)) {
+                assert_eq!(rect, layout.slot(furnace, slot));
+            }
+            assert_eq!(
+                kiln_layout.slot_at(
+                    kiln,
+                    PhysicalPosition::new(f64::from(x + w * 0.5), f64::from(y + h * 0.5))
+                ),
+                Some(slot)
+            );
+        }
         for slot in PackLayout::slots(furnace) {
-            let rect @ [x, y, w, h] = layout.slot(furnace, slot);
-            assert_eq!(rect, kiln_layout.slot(kiln, slot));
+            let [x, y, w, h] = layout.slot(furnace, slot);
             assert_eq!(w, 32.0 * player.scale);
             assert_eq!(
                 layout.slot_at(

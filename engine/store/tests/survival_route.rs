@@ -7089,6 +7089,38 @@ fn brick_molds_air_dry_or_heat_dry_and_return_typed_blanks_and_the_mold() {
             .unwrap()
             .farming_task_achieved(engine_core::FarmingTask::Dryer)
     );
+    // The same tray can dry a single four-cavity set, without granting
+    // the player an extra stone brick mold or demolding credit.
+    let mut glass = Game::restore(game.snapshot()).unwrap();
+    grant(&mut glass, Item::WetCupMold, 1);
+    let prior = count(&glass, Item::BrickMold);
+    load(&mut glass, Item::WetCupMold, "四联湿陶模已放入");
+    load(&mut glass, Item::Log, "柴火已放入");
+    load(&mut glass, Item::Bark, "引火物已放入");
+    load(&mut glass, Item::FireDrill, "烘干炉已点火");
+    advance(&mut glass, 200);
+    let cache = Scratch::new();
+    let mut glass_store = WorldStore::open(&cache.0).unwrap();
+    glass_store.save(&glass).unwrap();
+    let mut glass = glass_store.load().unwrap().unwrap();
+    advance(&mut glass, 1100);
+    let free = glass
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .rposition(Option::is_none)
+        .unwrap();
+    action(&mut glass, SurvivalAction::Load(free), "已领取干陶模");
+    assert_eq!(count(&glass, Item::DryCupMold), 1);
+    assert_eq!(count(&glass, Item::BrickMold), prior);
+    assert!(
+        !glass
+            .survival()
+            .unwrap()
+            .farming_task_achieved(engine_core::FarmingTask::Mold)
+    );
     load(&mut game, Item::BrickMold, "湿模已放入");
     load(&mut game, Item::Log, "柴火已放入");
     load(&mut game, Item::Bark, "引火物已放入");
@@ -11127,11 +11159,10 @@ fn grain_jar_dries_fires_and_keeps_only_dry_goods() {
     assert_eq!(count(&game, Item::Seeds), 1);
 }
 
-#[test]
-fn wheel_driven_bellows_increases_real_firing_capacity_and_pauses_after_heat_is_lost() {
+fn large_kiln_and_waterwheel() -> (Game, BlockPosition, BlockPosition, BlockPosition) {
     use engine_core::{
         HorizontalFacing, Player,
-        content::{ADVANCED_WORKBENCH, DIRT, FluidKind, SHORT_AXLE, WOODEN_BELLOWS},
+        content::{ADVANCED_WORKBENCH, DIRT, FluidKind, WOODEN_BELLOWS},
         farmstead::WATERWHEEL,
         large_kiln::Chamber,
     };
@@ -11268,6 +11299,160 @@ fn wheel_driven_bellows_increases_real_firing_capacity_and_pauses_after_heat_is_
     look(&mut game, front);
     advance(&mut game, 20);
 
+    (game, center, bellows, axle)
+}
+
+#[test]
+fn glass_bottle_batch_runs_from_refractory_mud_to_a_split_sqlite_pickup() {
+    use engine_core::content::{DRY_BOTTLE_MOLD, SHORT_AXLE};
+    let (mut game, center, _, axle) = large_kiln_and_waterwheel();
+    let table = BlockPosition([4, 1, 14]);
+    let original = game.player();
+    let mut scene = game.snapshot();
+    let (page, cell) = axle.split();
+    scene.sections.get_mut(&page).unwrap()[cell.offset()] = SHORT_AXLE;
+    let shade = BlockPosition([3, 1, 10]);
+    scene.sections.get_mut(&page).unwrap()[BlockPosition([3, 6, 10]).split().1.offset()] = STONE;
+    game = Game::restore(scene).unwrap();
+    for (item, count) in [
+        (Item::SievedClay, 3),
+        (Item::CrushedCeramic, 1),
+        (Item::WaterCup, 1),
+        (Item::SievedSand, 4),
+        (Item::PlantAsh, 1),
+        (Item::Quicklime, 1),
+        (Item::FiredBrick, 1),
+    ] {
+        let report = game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+        assert_eq!(report.outcomes, [Outcome::Control(Ok(item.label()))]);
+    }
+    let station = CraftingStation::AdvancedTable(table);
+    let entries = engine_core::guide::entries(true, None);
+    for output in [
+        Item::BrickMud,
+        Item::WetBottleMold,
+        Item::CastingCrucible,
+        Item::GlassCharge,
+    ] {
+        let rule = entries
+            .iter()
+            .find(|e| {
+                e.gets(output)
+                    && e.transfer_for(station).is_some()
+                    && (output != Item::BrickMud || e.uses(Item::CrushedCeramic))
+            })
+            .unwrap();
+        aim_at(&mut game, table.0);
+        let inv = |action| SurvivalAction::Inventory { station, action };
+        action(
+            &mut game,
+            inv(SlotAction::FillRecipe(rule.transfer_for(station).unwrap())),
+            "",
+        );
+        let take = inv(SlotAction::Quick(InventorySlot::Result));
+        action(&mut game, take, "Workbench order started");
+        advance(&mut game, rule.ticks.unwrap() + 1);
+        aim_at(&mut game, table.0);
+        action(&mut game, take, "Workbench output taken");
+    }
+    assert_eq!(count(&game, Item::BrickMud), 0);
+    assert_eq!(count(&game, Item::SievedSand), 0);
+    assert_eq!(count(&game, Item::CastingCrucible), 0);
+    let mut scene = game.snapshot();
+    scene.player.feet = [3.5, 2.1, 10.5];
+    scene.player.vertical_speed = 0.;
+    scene.player.horizontal_motion = [0.; 2];
+    scene.player.pitch = -1.5;
+    game = Game::restore(scene).unwrap();
+    let wet = slot(&game, Item::WetBottleMold);
+    action(&mut game, SurvivalAction::Place(wet), "Block placed");
+    aim_at(&mut game, shade.0);
+    advance(&mut game, 1220);
+    assert_eq!(game.world().block(shade), Some(DRY_BOTTLE_MOLD));
+    aim_at(&mut game, shade.0);
+    action(
+        &mut game,
+        SurvivalAction::Mine(BAG_SIZE - 1),
+        "Block mined - move close to pick up",
+    );
+    collect_ground(&mut game, shade.0, Item::DryBottleMold, 0);
+    let mut scene = game.snapshot();
+    scene.player = original;
+    game = Game::restore(scene).unwrap();
+    let station = CraftingStation::Kiln(center);
+    let inv = |action| SurvivalAction::Inventory { station, action };
+    for (item, msg) in [
+        (Item::DryBottleMold, "已装入陶模"),
+        (Item::GlassCharge, "玻璃料已装入"),
+        (Item::Charcoal, "Kiln fuel loaded"),
+        (Item::Bark, "Kiln tinder loaded"),
+    ] {
+        let idx = slot(&game, item);
+        action(
+            &mut game,
+            inv(SlotAction::Quick(InventorySlot::Bag(idx))),
+            msg,
+        );
+    }
+    let view = |game: &Game| {
+        game.survival()
+            .unwrap()
+            .kiln_at(center, game.world())
+            .unwrap()
+    };
+    assert_eq!(view(&game).contents[3].unwrap().item, Item::GlassCharge);
+    if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = WorldStore::open(&dir.join("Glass-kiln.sqlite3")).unwrap();
+        store.save(&game).unwrap();
+    }
+    let drill = slot(&game, Item::FireDrill);
+    action(&mut game, SurvivalAction::Load(drill), "Kiln lit");
+    advance(&mut game, 20 * 58);
+    assert_eq!(view(&game).target_temperature, Some(980));
+    assert_eq!(view(&game).contents[2].unwrap().item, Item::FiredBottleMold);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    advance(&mut game, 20 * 300);
+    assert_eq!(view(&game).contents[2].unwrap().count, 4);
+    action(
+        &mut game,
+        inv(SlotAction::Click(InventorySlot::Container(2), true)),
+        "已取出玻璃器皿",
+    );
+    assert_eq!(count(&game, Item::CastingCrucible), 0);
+    assert_eq!(view(&game).contents[2].unwrap().count, 2);
+    action(&mut game, SurvivalAction::CloseInventory, "");
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    action(
+        &mut game,
+        inv(SlotAction::Quick(InventorySlot::Container(2))),
+        "已取出玻璃器皿",
+    );
+    assert_eq!(count(&game, Item::GlassBottle), 4);
+    assert_eq!(count(&game, Item::CastingCrucible), 1);
+    assert!(view(&game).contents[2..].iter().all(Option::is_none));
+    assert_eq!(count(&game, Item::FiredBottleMold), 0);
+    assert_eq!(count(&game, Item::GlassCharge), 0);
+}
+
+#[test]
+fn wheel_driven_bellows_increases_real_firing_capacity_and_pauses_after_heat_is_lost() {
+    use engine_core::{
+        HorizontalFacing,
+        content::{SHORT_AXLE, WOODEN_BELLOWS},
+    };
+    let (mut game, center, bellows, axle) = large_kiln_and_waterwheel();
     let set_block = |game: &mut Game, at: BlockPosition, state| {
         let mut snapshot = game.snapshot();
         let (page, cell) = at.split();

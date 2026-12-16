@@ -164,11 +164,61 @@ pub(crate) struct Mold {
     pub batch: MoldBatch,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(untagged)]
+enum DryerLoad {
+    Bricks(MoldBatch),
+    Glass { wet: Item, elapsed: u16 },
+}
+impl DryerLoad {
+    fn dry(self) -> bool {
+        match self {
+            Self::Bricks(b) => b.dry(),
+            Self::Glass { elapsed, .. } => elapsed == crate::glass::DRY_SECONDS,
+        }
+    }
+    fn valid(self) -> bool {
+        match self {
+            Self::Bricks(b) => b.valid() && b.full(),
+            Self::Glass { wet, elapsed } => {
+                crate::glass::dry(wet).is_some() && elapsed <= crate::glass::DRY_SECONDS
+            }
+        }
+    }
+    fn dry_for(&mut self, t: u16) {
+        match self {
+            Self::Bricks(b) => b.dry_for(t),
+            Self::Glass { elapsed, .. } => *elapsed = (*elapsed + t).min(crate::glass::DRY_SECONDS),
+        }
+    }
+    fn product(self) -> Option<Stack> {
+        match self {
+            Self::Bricks(b) => b.product(),
+            Self::Glass { wet, .. } if self.dry() => Some(Stack::new(crate::glass::dry(wet)?, 1)),
+            _ => None,
+        }
+    }
+    fn contents(self) -> Stack {
+        match self {
+            Self::Bricks(b) => Stack::filled_mold(b),
+            Self::Glass { wet, .. } => self.product().unwrap_or(Stack::new(wet, 1)),
+        }
+    }
+    fn describe(self, view: &mut crate::inspection::BlockInspection) {
+        match self {
+            Self::Bricks(b) => b.describe(view),
+            Self::Glass { elapsed, .. } => view.progress(
+                Some("陶模干燥"),
+                Some(elapsed as f32 / crate::glass::DRY_SECONDS as f32),
+            ),
+        }
+    }
+}
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub(crate) struct Dryer {
     pub position: BlockPosition,
     front: [i32; 3],
-    mold: Option<MoldBatch>,
+    mold: Option<DryerLoad>,
     wood: Option<Item>,
     tinder: Option<Item>,
     remaining: u16,
@@ -239,7 +289,7 @@ impl Dryer {
 
     pub fn valid(&self, world: &World<DenseSection>) -> bool {
         HorizontalFacing::from_front(self.front).is_some()
-            && self.mold.is_none_or(|batch| batch.valid() && batch.full())
+            && self.mold.is_none_or(DryerLoad::valid)
             && self.remaining <= FUEL_SECONDS
             && self.temperature <= MAX_HEAT
             && self.draft_remainder < RATED_WHEEL_FLOW
@@ -291,8 +341,12 @@ impl Dryer {
                     .mold_batch()
                     .filter(|batch| batch.full() && !batch.dry())
                     .ok_or("需放入一副装满湿泥的石模")?;
-                self.mold = Some(batch);
+                self.mold = Some(DryerLoad::Bricks(batch));
                 Ok("湿模已放入")
+            }
+            wet if crate::glass::dry(wet).is_some() && self.mold.is_none() => {
+                self.mold = Some(DryerLoad::Glass { wet, elapsed: 0 });
+                Ok("四联湿陶模已放入")
             }
             wood if wood.is_raw_log() && self.wood.is_none() => {
                 self.wood = Some(stack.item);
@@ -334,7 +388,7 @@ impl Dryer {
     }
 
     pub fn dried_mold(&self) -> bool {
-        self.mold.is_some_and(MoldBatch::dry)
+        self.mold.is_some_and(DryerLoad::dry)
     }
 
     pub fn take_mold(&mut self) {
@@ -343,7 +397,7 @@ impl Dryer {
 
     pub fn contents(&self) -> impl Iterator<Item = Stack> {
         [
-            self.mold.map(Stack::filled_mold),
+            self.mold.map(DryerLoad::contents),
             self.wood.map(|item| Stack::new(item, 1)),
             self.tinder.map(|item| Stack::new(item, 1)),
         ]
@@ -373,6 +427,7 @@ impl Dryer {
             return;
         }
         view.text(match (self.mold, self.product().is_some(), self.active()) {
+            (Some(DryerLoad::Glass { .. }), true, _) => "空手领取干陶模",
             (_, true, _) => "空手领取干坯与空模",
             (_, _, true) if self.temperature < DRYER_HEAT => "升温中",
             (_, _, true) if airflow != 0 => "鼓风烘干中",

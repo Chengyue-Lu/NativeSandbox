@@ -21,6 +21,7 @@ mod fluid_state;
 pub mod food_freshness;
 pub mod forestry;
 mod game;
+pub mod glass;
 pub mod grain_sack;
 mod gravity;
 pub mod guide;

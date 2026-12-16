@@ -100,7 +100,6 @@ pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
     (Item::Paper, "paper", [238, 232, 207]),
     (Item::Book, "book", [158, 102, 54]),
     (Item::Bowl, "bowl", [142, 91, 52]),
-    (Item::GlassBottle, "glass_bottle", [180, 211, 223]),
     (Item::Bucket, "bucket", [171, 182, 192]),
     (Item::WaterBucket, "water_bucket", [69, 136, 200]),
     (Item::LavaBucket, "lava_bucket", [217, 89, 25]),
@@ -341,7 +340,35 @@ impl VitalIcon {
 }
 
 pub(crate) const BOWL_WOOD: u32 = VITAL_START + VITAL_ART.len() as u32;
-const BOUND_ICON_START: u32 = BOWL_WOOD + 1;
+pub(crate) const SERVING_PALETTE: u32 = BOWL_WOOD + 1;
+const HALF_BOTTLE_START: u32 = SERVING_PALETTE + 1;
+const BOTTLE_ICONS: [(Item, &[u8]); 6] = [
+    (
+        Item::BottledSoySauce,
+        visual_bytes!("textures/chef/glass_trial/half/bottled_soy_sauce.png"),
+    ),
+    (
+        Item::BottledLightVinegar,
+        visual_bytes!("textures/chef/glass_trial/half/bottled_light_vinegar.png"),
+    ),
+    (
+        Item::BottledAgedVinegar,
+        visual_bytes!("textures/chef/glass_trial/half/bottled_aged_vinegar.png"),
+    ),
+    (
+        Item::BottledRiceWine,
+        visual_bytes!("textures/chef/glass_trial/half/bottled_rice_wine.png"),
+    ),
+    (
+        Item::BottledPeanutOil,
+        visual_bytes!("textures/chef/glass_trial/half/bottled_peanut_oil.png"),
+    ),
+    (
+        Item::BottledAnimalOil,
+        visual_bytes!("textures/chef/glass_trial/half/bottled_animal_oil.png"),
+    ),
+];
+const BOUND_ICON_START: u32 = HALF_BOTTLE_START + BOTTLE_ICONS.len() as u32;
 const MEAL_SURFACE_START: u32 = BOUND_ICON_START
     + (crate::visual_assets::ICONS.len() + crate::visual_assets::LARGE_ICONS.len()) as u32;
 const FORMED_TEXTURE_START: u32 =
@@ -703,7 +730,7 @@ pub(crate) fn bound_icon_items() -> impl Iterator<Item = Item> {
 
 pub(crate) fn is_item_icon_layer(layer: u32) -> bool {
     (ITEM_START..CROP_START).contains(&layer)
-        || (BOUND_ICON_START..MEAL_SURFACE_START).contains(&layer)
+        || (HALF_BOTTLE_START..MEAL_SURFACE_START).contains(&layer)
 }
 
 pub(crate) fn default_large_icons() -> LargeIcons {
@@ -808,6 +835,13 @@ pub fn seed_layer(crop: CropKind) -> u32 {
 }
 
 pub fn stack_sprite(stack: Stack) -> Option<u32> {
+    if let Some(i) = BOTTLE_ICONS
+        .iter()
+        .position(|&(item, _)| item == stack.item)
+        && engine_core::glass::low_fill(stack)
+    {
+        return Some(HALF_BOTTLE_START + i as u32);
+    }
     stack
         .seed_line()
         .map(|line| seed_layer(line.crop))
@@ -1027,6 +1061,12 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             FROSTED_GLASS => [172, 209, 204],
             LAMP => [234, 177, 96],
             STONE_BOUND_CHEST => [117, 108, 94],
+            engine_core::content::WET_CUP_MOLD..=engine_core::content::DRY_BOTTLE_MOLD => {
+                [175, 123, 94]
+            }
+            engine_core::content::PLACED_GLASS..=engine_core::content::PLACED_GLASS_LAST => {
+                [157, 208, 210]
+            }
             _ if FluidKind::at(state) == Some(FluidKind::Water) => [66, 143, 174],
             SIGNAL_SWITCH => [107, 102, 128],
             SIGNAL_SWITCH_ON => [170, 132, 75],
@@ -1514,6 +1554,13 @@ fn install_opening_art(pixels: &mut [u8]) {
         visual_bytes!("textures/forestry/ripe_apple.png"),
     );
     install(BOWL_WOOD, visual_bytes!("textures/wooden_bowl_palette.png"));
+    install(
+        SERVING_PALETTE,
+        visual_bytes!("textures/chef/serving_studies/palette.png"),
+    );
+    for (i, (_, png)) in BOTTLE_ICONS.iter().enumerate() {
+        install(HALF_BOTTLE_START + i as u32, png);
+    }
     for (index, (_, bytes)) in STATUS_ART.iter().enumerate() {
         install(STATUS_START + index as u32, bytes);
     }

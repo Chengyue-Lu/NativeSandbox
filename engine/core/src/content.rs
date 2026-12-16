@@ -383,7 +383,13 @@ pub(crate) const CHEF_HERB_LAST: BlockState =
     CHEF_HERB_FIRST + crate::CropKind::CHEF_HERBS.len() as BlockState * 4 - 1;
 pub const CHEF_WARE_FIRST: BlockState = CHEF_HERB_LAST + 1;
 pub const CHEF_WARE_LAST: BlockState = CHEF_WARE_FIRST + 5;
-const _: () = assert!(LAST_BLOCK == CHEF_WARE_LAST);
+pub const WET_CUP_MOLD: BlockState = CHEF_WARE_LAST + 1;
+pub const DRY_CUP_MOLD: BlockState = WET_CUP_MOLD + 1;
+pub const WET_BOTTLE_MOLD: BlockState = WET_CUP_MOLD + 2;
+pub const DRY_BOTTLE_MOLD: BlockState = WET_CUP_MOLD + 3;
+pub const PLACED_GLASS: BlockState = DRY_BOTTLE_MOLD + 1;
+pub const PLACED_GLASS_LAST: BlockState = PLACED_GLASS + 4;
+const _: () = assert!(LAST_BLOCK == PLACED_GLASS_LAST);
 
 pub const fn is_chef_ware(state: BlockState) -> bool {
     state >= CHEF_WARE_FIRST && state <= CHEF_WARE_LAST
@@ -1401,6 +1407,15 @@ const NAMES: &[&str] = &[
     "sandbox:dry_baking_tray",
     "sandbox:wet_ramekin",
     "sandbox:dry_ramekin",
+    "sandbox:wet_cup_mold",
+    "sandbox:dry_cup_mold",
+    "sandbox:wet_bottle_mold",
+    "sandbox:dry_bottle_mold",
+    "sandbox:placed_glass_cup",
+    "sandbox:placed_glass_raw_water",
+    "sandbox:placed_glass_boiled_water",
+    "sandbox:placed_glass_milk",
+    "sandbox:placed_glass_bottle",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1523,6 +1538,9 @@ pub const fn placed_cup_item(state: BlockState) -> Option<Item> {
         PLACED_WATER_CUP => Some(Item::WaterCup),
         PLACED_BOILED_WATER_CUP => Some(Item::BoiledWaterCup),
         PLACED_MILK_CUP => Some(Item::MilkCup),
+        PLACED_GLASS..=PLACED_GLASS_LAST => {
+            Some(crate::glass::VESSELS[(state - PLACED_GLASS) as usize])
+        }
         _ => None,
     }
 }
@@ -1570,6 +1588,7 @@ pub fn is_clay_blank(state: BlockState) -> bool {
             | DRY_GRAIN_JAR
             | WET_BRICKS
             | DRY_BRICKS
+            | WET_CUP_MOLD..=DRY_BOTTLE_MOLD
     ) || is_chef_ware(state)
 }
 
@@ -1716,6 +1735,19 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
             [15.0 / 16.0, vertical_bounds(state)[1], 14.0 / 16.0],
         ],
         SIEVE_FRAME | SIEVE => [[0.0625, 0.0, 0.0625], [0.9375, 0.875, 0.9375]],
+        WET_CUP_MOLD..=DRY_BOTTLE_MOLD => [[0.0625, 0., 0.0625], [0.9375, 0.375, 0.9375]],
+        PLACED_GLASS..=PLACED_GLASS_LAST => [
+            [0.3125, 0., 0.3125],
+            [
+                0.6875,
+                if state == PLACED_GLASS_LAST {
+                    0.625
+                } else {
+                    0.4375
+                },
+                0.6875,
+            ],
+        ],
         PLACED_CUP..=PLACED_MILK_CUP => [
             [4.0 / 16.0, 0.0, 5.0 / 16.0],
             [14.0 / 16.0, 5.0 / 16.0, 11.0 / 16.0],
@@ -2430,6 +2462,24 @@ items! {
     PorkBelly => ("sandbox:pork_belly", Material),
     BeefBrisket => ("sandbox:beef_brisket", Material),
     CleanedWholeFish => ("sandbox:cleaned_whole_fish", Material),
+    GlassCup => ("sandbox:glass_cup", Container),
+    GlassRawWater => ("sandbox:glass_raw_water", Drink),
+    GlassBoiledWater => ("sandbox:glass_boiled_water", Drink),
+    GlassMilk => ("sandbox:glass_milk", Drink),
+    PlantAsh => ("sandbox:plant_ash", Material),
+    GlassCharge => ("sandbox:glass_charge", Material),
+    WetCupMold => ("sandbox:wet_cup_mold", Material),
+    DryCupMold => ("sandbox:dry_cup_mold", Material),
+    FiredCupMold => ("sandbox:fired_cup_mold", Material),
+    WetBottleMold => ("sandbox:wet_bottle_mold", Material),
+    DryBottleMold => ("sandbox:dry_bottle_mold", Material),
+    FiredBottleMold => ("sandbox:fired_bottle_mold", Material),
+    BottledSoySauce => ("sandbox:bottled_soy_sauce", Material),
+    BottledLightVinegar => ("sandbox:bottled_light_vinegar", Material),
+    BottledAgedVinegar => ("sandbox:bottled_aged_vinegar", Material),
+    BottledRiceWine => ("sandbox:bottled_rice_wine", Material),
+    BottledPeanutOil => ("sandbox:bottled_peanut_oil", Material),
+    BottledAnimalOil => ("sandbox:bottled_animal_oil", Material),
 }
 
 impl Item {
@@ -2719,6 +2769,24 @@ impl Item {
             Self::Book => "Book",
             Self::Bowl => "Bowl",
             Self::GlassBottle => "Glass bottle",
+            Self::GlassCup => "Glass cup",
+            Self::GlassRawWater => "Raw water in glass",
+            Self::GlassBoiledWater => "Boiled water in glass",
+            Self::GlassMilk => "Milk in glass",
+            Self::PlantAsh => "Plant ash",
+            Self::GlassCharge => "Glass batch crucible",
+            Self::WetCupMold => "Wet cup molds",
+            Self::DryCupMold => "Dry cup molds",
+            Self::FiredCupMold => "Fired cup molds",
+            Self::WetBottleMold => "Wet bottle molds",
+            Self::DryBottleMold => "Dry bottle molds",
+            Self::FiredBottleMold => "Fired bottle molds",
+            Self::BottledSoySauce => "Bottled soy sauce",
+            Self::BottledLightVinegar => "Bottled light rice vinegar",
+            Self::BottledAgedVinegar => "Bottled aged rice vinegar",
+            Self::BottledRiceWine => "Bottled rice wine",
+            Self::BottledPeanutOil => "Bottled peanut oil",
+            Self::BottledAnimalOil => "Bottled animal oil",
             Self::Bucket => "Bucket",
             Self::WaterBucket => "Water bucket",
             Self::Snowball => "Snowball",
@@ -3006,6 +3074,10 @@ impl Item {
             Self::WaterCup => Some(PLACED_WATER_CUP),
             Self::BoiledWaterCup => Some(PLACED_BOILED_WATER_CUP),
             Self::MilkCup => Some(PLACED_MILK_CUP),
+            item if crate::glass::VESSELS.contains(&item) => crate::glass::VESSELS
+                .iter()
+                .position(|&v| v == item)
+                .map(|i| PLACED_GLASS + i as BlockState),
             _ => None,
         }
     }
@@ -3075,6 +3147,10 @@ impl Item {
             Self::WetAdobe => Some(WET_ADOBE),
             Self::KilnCore => Some(KILN_CORE),
             Self::WetJar => Some(WET_JAR_BLOCK),
+            Self::WetCupMold => Some(WET_CUP_MOLD),
+            Self::WetBottleMold => Some(WET_BOTTLE_MOLD),
+            Self::DryCupMold => Some(DRY_CUP_MOLD),
+            Self::DryBottleMold => Some(DRY_BOTTLE_MOLD),
             Self::WetPot => Some(WET_POT_BLOCK),
             Self::DryJar => Some(DRY_JAR_BLOCK),
             Self::DryPot => Some(DRY_POT_BLOCK),
@@ -3178,7 +3254,10 @@ impl Item {
     }
 
     pub const fn is_water_cup(self) -> bool {
-        matches!(self, Self::WaterCup | Self::BoiledWaterCup)
+        matches!(
+            self,
+            Self::WaterCup | Self::BoiledWaterCup | Self::GlassRawWater | Self::GlassBoiledWater
+        )
     }
 
     pub const fn is_waterskin(self) -> bool {
@@ -3196,6 +3275,7 @@ impl Item {
     pub fn capacity(self) -> u16 {
         match self {
             Self::Bucket | Self::Snowball => 16,
+            item if crate::glass::seasoning(item).is_some() => 1,
             Self::WoodenBucket
             | Self::FeedTrough
             | Self::WaterTrough
@@ -3223,6 +3303,7 @@ impl Item {
     pub(crate) fn dries_in(self) -> Option<u16> {
         match self {
             Self::WetJar => Some(2400),
+            Self::WetCupMold | Self::WetBottleMold => Some(crate::glass::DRY_SECONDS * 20),
             Self::WetPot => Some(3600),
             Self::WetDinnerPlate => Some(1200),
             Self::WetBakingTray => Some(1800),
@@ -3920,7 +4001,8 @@ impl Stack {
     }
 
     pub(crate) fn is_bottled_seasoning(self) -> bool {
-        self.attributes.seasoning_bottle
+        crate::glass::seasoning(self.item).is_some()
+            || self.attributes.seasoning_bottle
             || (self.attributes.seasoning_units.is_none()
                 && matches!(
                     self.item,

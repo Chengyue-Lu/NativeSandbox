@@ -26,6 +26,9 @@ pub use parts::PreparationView;
 pub use work::{StationJob, WorkAction};
 
 pub fn seasoning_capacity(item: Item) -> Option<u8> {
+    if crate::glass::seasoning(item).is_some() {
+        return Some(crate::glass::BOTTLE_UNITS);
+    }
     use Item::*;
     Some(match item {
         PeanutOil | RenderedAnimalOil | FineSalt | SoySauce | AgedRiceVinegar
@@ -41,7 +44,13 @@ pub fn seasoning_capacity(item: Item) -> Option<u8> {
 pub fn vessel(item: Item) -> bool {
     matches!(
         item,
-        Item::Cup | Item::Bowl | Item::DinnerPlate | Item::BakingTray | Item::Ramekin
+        Item::Cup
+            | Item::GlassCup
+            | Item::GlassBottle
+            | Item::Bowl
+            | Item::DinnerPlate
+            | Item::BakingTray
+            | Item::Ramekin
     )
 }
 

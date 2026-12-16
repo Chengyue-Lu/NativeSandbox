@@ -171,7 +171,7 @@ struct Job {
     drying_contents: BTreeMap<BlockPosition, content::Item>,
     kitchen_surface_items: BTreeMap<BlockPosition, content::Stack>,
     kitchen_miniatures: BTreeMap<BlockPosition, engine_core::kitchen::ExhibitSlots>,
-    spice_shelves: BTreeMap<BlockPosition, [Option<content::Item>; 10]>,
+    spice_shelves: BTreeMap<BlockPosition, [Option<(content::Item, bool)>; 10]>,
     trough_contents: BTreeMap<BlockPosition, TroughContents>,
     mounted_items: Arc<MountedItemMeshes>,
 }
@@ -2210,7 +2210,7 @@ fn add_special_geometry(
                         block if content::is_cutting_board(block) => {
                             cutting_board_geometry(vertices, base, block, &job.mounted_items);
                         }
-                        content::PLACED_CUP..=content::PLACED_MILK_CUP => {
+                        block if content::placed_cup_item(block).is_some() => {
                             vertices.extend(placed_cup_model(special).iter().map(|vertex| {
                                 Vertex {
                                     position: std::array::from_fn(|i| vertex.position[i] + base[i]),
@@ -3925,6 +3925,19 @@ pub fn wooden_box_model() -> &'static [Vertex] {
 }
 
 fn clay_blank(vertices: &mut Vec<Vertex>, base: [f32; 3], block: BlockState) {
+    if (content::WET_CUP_MOLD..=content::DRY_BOTTLE_MOLD).contains(&block) {
+        let model = bound_model_or_box(
+            block,
+            crate::materials::face_layer(block, 0),
+            [0.0625, 0., 0.0625],
+            [0.9375, 0.375, 0.9375],
+        );
+        vertices.extend(model.into_iter().map(|mut v| {
+            v.position = std::array::from_fn(|i| v.position[i] + base[i]);
+            v
+        }));
+        return;
+    }
     if content::is_chef_ware(block) {
         let layer = crate::materials::face_layer(block, 0);
         let height = if block >= content::CHEF_WARE_FIRST + 4 {
@@ -5257,6 +5270,20 @@ pub(crate) fn structure_preview_model(blueprint: engine_core::MultiblockBlueprin
 }
 
 pub(crate) fn placed_cup_model(state: BlockState) -> &'static [Vertex] {
+    if (content::PLACED_GLASS..=content::PLACED_GLASS_LAST).contains(&state) {
+        static GLASS: OnceLock<[Vec<Vertex>; 5]> = OnceLock::new();
+        return &GLASS.get_or_init(|| {
+            std::array::from_fn(|i| {
+                let state = content::PLACED_GLASS + i as u32;
+                bound_model_or_box(
+                    state,
+                    crate::materials::face_layer(state, 0),
+                    [0.3125, 0., 0.3125],
+                    [0.6875, 0.4375, 0.6875],
+                )
+            })
+        })[(state - content::PLACED_GLASS) as usize];
+    }
     static MODELS: OnceLock<[Vec<Vertex>; 4]> = OnceLock::new();
     &MODELS.get_or_init(|| {
         std::array::from_fn(|index| {

@@ -356,8 +356,10 @@ pub(crate) fn profile(item: Item) -> Option<Meal> {
         Item::SoyPorridge => meal(Mixed, 6, 7, [5, 4, 1, 4], 3, "Soy porridge eaten"),
         Item::Cabbage => meal(Produce, 2, 1, [0, 0, 5, 1], 2, "Cabbage eaten"),
         Item::Potato => meal(Staples, 2, 2, [1, 0, 2, 1], 1, "Potato eaten"),
-        Item::WaterCup => meal(Water, 0, 0, [0; 4], 8, "Water drunk"),
-        Item::BoiledWaterCup => meal(Water, 0, 0, [0; 4], 8, "Boiled water drunk"),
+        Item::GlassRawWater | Item::WaterCup => meal(Water, 0, 0, [0; 4], 8, "Water drunk"),
+        Item::GlassBoiledWater | Item::BoiledWaterCup => {
+            meal(Water, 0, 0, [0; 4], 8, "Boiled water drunk")
+        }
         Item::BakedPotato => meal(Staples, 4, 4, [1, 0, 2, 1], 1, "Baked potato eaten"),
         Item::RoastedFish => meal(Animal, 2, 3, [3, 1, 0, 2], 1, "吃了烤鱼"),
         Item::RoastedMeat => meal(Animal, 5, 6, [6, 3, 0, 3], 0, "吃了烤肉"),
@@ -383,7 +385,7 @@ pub(crate) fn profile(item: Item) -> Option<Meal> {
         Item::SaltedPork => meal(Animal, 4, 4, [5, 3, 0, 3], 0, "吃了咸肉"),
         Item::PickledCabbage => meal(Mixed, 3, 3, [0, 0, 4, 2], 0, "吃了腌卷心菜"),
         Item::Apple => meal(Produce, 3, 2, [0, 0, 4, 1], 2, "Apple eaten"),
-        Item::MilkCup => meal(Animal, 2, 3, [3, 4, 1, 2], 5, "Milk drunk"),
+        Item::GlassMilk | Item::MilkCup => meal(Animal, 2, 3, [3, 4, 1, 2], 5, "Milk drunk"),
         Item::FreshCheese => meal(Animal, 4, 5, [4, 5, 1, 3], 0, "Fresh cheese eaten"),
         Item::Beef | Item::RawBeefSteak | Item::Mutton => {
             meal(Animal, 3, 3, [5, 2, 0, 4], 0, "Meat eaten")

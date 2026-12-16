@@ -2042,7 +2042,7 @@ impl Survival {
             }
             Some(stack) => {
                 let message = dryer.insert(stack)?;
-                if stack.item == Item::BrickMold {
+                if stack.item == Item::BrickMold || crate::glass::dry(stack.item).is_some() {
                     self.rules.apply(
                         world,
                         changed,
@@ -2059,7 +2059,8 @@ impl Survival {
                 let product = dryer.product().ok_or("烘干并冷却后可领取")?;
                 let mut inventory = self.inventory.clone();
                 if inventory.deposit(product) != 0
-                    || inventory.deposit(Stack::new(Item::BrickMold, 1)) != 0
+                    || (product.item == Item::DryBrick
+                        && inventory.deposit(Stack::new(Item::BrickMold, 1)) != 0)
                 {
                     return Err("背包没有空位");
                 }
@@ -2073,6 +2074,9 @@ impl Survival {
                         state: dryer.state(true),
                     }],
                 );
+                if product.item != Item::DryBrick {
+                    return Ok("已领取干陶模");
+                }
                 self.stone_age_progress
                     .first_demolded_bricks
                     .get_or_insert(hit.block);
@@ -2396,15 +2400,21 @@ impl Survival {
             .ok_or("Hold a wooden cup in the other hand")?;
         let mut water = vessel.water_portions();
         let (replacement, message) = match cup.item {
-            Item::WaterCup | Item::BoiledWaterCup => {
+            item if item.is_water_cup() => {
                 water.fill(
-                    cup.item,
+                    crate::glass::water(cup.item),
                     vessel.item.water_capacity().expect("waterskin capacity"),
                     false,
                 )?;
-                (Item::Cup, "Water poured into waterskin")
+                (
+                    crate::glass::empty_cup(cup.item),
+                    "Water poured into waterskin",
+                )
             }
-            Item::Cup => (water.draw()?, "Cup filled from waterskin"),
+            Item::Cup | Item::GlassCup => (
+                crate::glass::in_cup(cup.item, water.draw()?),
+                "Cup filled from waterskin",
+            ),
             _ => return Err("Use a wooden cup to transfer water"),
         };
         self.replace_held(cup_slot, Stack::new(replacement, 1))?;
@@ -2592,6 +2602,8 @@ impl Survival {
                 }
                 "Fired bricks taken"
             }
+            Item::GlassBottle | Item::GlassCup => "已取出玻璃器皿",
+            Item::FiredCupMold | Item::FiredBottleMold => "已取出四联陶模",
             Item::Quicklime => "已取出生石灰",
             Item::CopperToolTip => "已取出铜刀头并返还坩埚",
             _ => "Ceramic vessel taken",
@@ -2661,9 +2673,10 @@ impl Survival {
             if slot == 2
                 && let Some(finished) = trial.output_stack()
             {
-                if trial
-                    .returned_vessel()
-                    .is_some_and(|vessel| !inventory.deposit_whole(vessel))
+                if removed == finished.count
+                    && trial
+                        .returned_vessel()
+                        .is_some_and(|vessel| !inventory.deposit_whole(vessel))
                 {
                     return Err("Inventory is full");
                 }
@@ -2820,7 +2833,13 @@ impl Survival {
             let before = kiln.wall_states();
             let airflow = kiln.airflow(world, &self.irrigation);
             match kiln.advance(intact, rain, ambient, airflow) {
-                Some(KilnChange::FinishVessel) if !kiln.is_large() => {
+                Some(KilnChange::FinishVessel)
+                    if !kiln.is_large()
+                        && !matches!(
+                            kiln.output(),
+                            Some(Item::FiredCupMold | Item::FiredBottleMold)
+                        ) =>
+                {
                     self.stone_age_progress
                         .first_pottery
                         .get_or_insert(kiln.center);
@@ -3556,7 +3575,10 @@ impl Survival {
             .flatten();
         }
         let thermal_slots = match station {
-            CraftingStation::Furnace(at) => self.furnace(at).map(crate::Furnace::slots),
+            CraftingStation::Furnace(at) => self.furnace(at).map(|f| {
+                let [a, b, c] = f.slots();
+                [a, b, c, None]
+            }),
             CraftingStation::Kiln(at) => self.kiln_at_position(at).map(Kiln::slots),
             _ => None,
         };
@@ -4090,6 +4112,9 @@ impl Survival {
             let at = entry.position;
             let replacement = match world.block(at) {
                 Some(crate::content::PLACED_MILK_CUP) => crate::content::PLACED_CUP,
+                Some(state) if crate::content::placed_cup_item(state) == Some(Item::GlassMilk) => {
+                    crate::content::PLACED_GLASS
+                }
                 Some(state) if crate::content::cutting_board_input(state).is_some() => {
                     crate::content::CUTTING_BOARD
                 }
@@ -5922,7 +5947,9 @@ impl Survival {
                     });
                 })
             } else if kind == HeldUse::Interact
-                && self.held(slot).is_some_and(|stack| stack.item == Item::Cup)
+                && self
+                    .held(slot)
+                    .is_some_and(|stack| matches!(stack.item, Item::Cup | Item::GlassCup))
                 && let Some(position) = aim_player.water_target(world, Some(self))
             {
                 self.collect_living_water(world, changed, position, |mode| mode.fill_cup(slot))
@@ -7867,7 +7894,7 @@ impl Survival {
             (kind, Item::ButcherKnife) if stone_age && kind.carcass().is_some() => {
                 Some(AnimalUse::Slaughter)
             }
-            (AnimalKind::Cow, Item::Cup) => Some(AnimalUse::Milk),
+            (AnimalKind::Cow, Item::Cup | Item::GlassCup) => Some(AnimalUse::Milk),
             (AnimalKind::Sheep, Item::StoneKnife) if stone_age && animal.domesticated => {
                 Some(AnimalUse::Shear)
             }
@@ -7936,7 +7963,8 @@ impl Survival {
             AnimalUse::Milk => {
                 let mut trial = self.inventory.clone();
                 trial.take(slot, 1);
-                if trial.deposit(Stack::new(Item::MilkCup, 1)) != 0 {
+                let milk = crate::glass::in_cup(held.expect("milk vessel").item, Item::MilkCup);
+                if trial.deposit(Stack::new(milk, 1)) != 0 {
                     return Err("No room for milk");
                 }
                 if !self.wildlife.take_product(id, AnimalKind::Cow, tick) {
@@ -8633,9 +8661,13 @@ impl Survival {
             if self.held(slot).is_some() {
                 return Err("Use an empty hand to take the cup");
             }
-            if self.inventory.deposit(Stack::new(item, 1)) != 0 {
+            let original = self
+                .exposed_food_at(hit.block)
+                .unwrap_or_else(|| Stack::new(item, 1));
+            if self.inventory.deposit(original) != 0 {
                 return Err("Inventory is full");
             }
+            self.take_exposed_food(hit.block);
             self.rules.apply(
                 world,
                 changed,
@@ -10504,7 +10536,7 @@ impl Survival {
         }
         let reserve = self.nutrition.consume(meal);
         feed(&mut self.food, &mut self.saturation, meal.food, reserve);
-        if self.crafting.is_stone_age() && serving == Item::WaterCup {
+        if self.crafting.is_stone_age() && matches!(serving, Item::WaterCup | Item::GlassRawWater) {
             self.raw_drink(tick);
         }
         self.chef.effects.consume(held, false, false);
@@ -10521,7 +10553,7 @@ impl Survival {
     ) -> Result<&'static str, &'static str> {
         match self.held(slot) {
             Some(held) if held.item.is_water_cup() => {
-                self.replace_held(slot, Stack::new(Item::Cup, 1))?;
+                self.replace_held(slot, Stack::new(crate::glass::empty_cup(held.item), 1))?;
             }
             Some(held) if held.item.is_waterskin() && !held.water_portions().is_empty() => {
                 *self.held_mut(slot) = Some(held.with_water(crate::camp::WaterPortions::EMPTY));
@@ -10687,7 +10719,11 @@ impl Survival {
     }
 
     fn fill_cup(&mut self, slot: HeldSlot) -> Result<&'static str, &'static str> {
-        self.replace_held(slot, Stack::new(Item::WaterCup, 1))?;
+        let empty = self.held(slot).ok_or("需要空杯")?.item;
+        self.replace_held(
+            slot,
+            Stack::new(crate::glass::in_cup(empty, Item::WaterCup), 1),
+        )?;
         Ok("Cup filled")
     }
 
@@ -12326,6 +12362,7 @@ pub(crate) fn meal_container(item: Item, stone_age: bool) -> Option<Item> {
     }
     match item {
         Item::WaterCup | Item::BoiledWaterCup | Item::MilkCup => Some(Item::Cup),
+        Item::GlassRawWater | Item::GlassBoiledWater | Item::GlassMilk => Some(Item::GlassCup),
         Item::FruitPlate | Item::HomestyleMeal => Some(Item::Bowl),
         Item::Porridge
         | Item::MeatSoup

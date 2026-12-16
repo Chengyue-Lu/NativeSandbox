@@ -28,6 +28,23 @@ cargo build --release --locked -p engine-client
 
 试玩版的外部美术绑定按物品或方块 ID 对照共享 [资源清单](../MC_Pixel_Studio/assets/bindings.json)。物品界面优先使用独立图标，缺图标时使用模型的侧上投影。正式出包检查最终图集与模型，缺少可用表现时按物品 ID 报错，并在生成 ZIP 前停止。开发侧可用 `engine-client.exe --check-item-visuals` 复核。换图后正常重建即可。 [登记与格式](../MC_Pixel_Studio/assets/README.md#按-id-绑定游戏资源)
 
+### T1 玻璃与名菜实物复核
+
+四联模按副存储，四腔占用原窑内四个坯位。空模快烧、玻璃熔制共用窑的温度、鼓风、燃料和冷却。窑格 0、1、2 保留木炭、引火物、装料与成品，大陶窑另有格 3 放装料坩埚。只在最后一件成品取走时返空坩埚。瓶装调料按实物格选择和扣量，烹饪时用原味型匹配。配比和试值见[工序清单](../mc_native_plan_v0.2/gameplay/t1_changes.md#四联陶模与玻璃灌注)。
+
+六道菜的满份从工作室清单读取，半份与专用色板来自工作室 [serving_studies](../MC_Pixel_Studio/assets/T1_SERVING_STUDIES.md)。小笼包采用 c_study，水果蛋糕的顶饰层仍用厨房色板。引擎需与共享资产一起构建。
+
+~~~powershell
+$env:MC_PIXEL_CHECK_PROFILE = 'playtest'
+$env:CHEF_BATCH5_ACCEPTANCE_DIR = Join-Path (Get-Location).Path 'target/glass-review'
+cargo test --workspace --release --locked -- glass_ bottled_vinegar brick_molds_air_dry portion_models cake_shows
+cargo build -p engine-client --release --locked
+& ./target/release/engine-client.exe --check-item-visuals
+& ./target/release/engine-client.exe --stone-age --world ./target/glass-review/Six-half.sqlite3 --capture-frame ./target/glass-review/six-half.png
+~~~
+
+回放提供五个独立场景。Glass-kiln 为装料待点火的大窑，Glassware 为玻璃杯瓶，Glass-spices 为调料架，Six-full 和 Six-half 为上桌与首次食用后。测试用固定场地和指定材料，分别验证制模、取灰、烧制、停风、存读、分次取件、装瓶、调味返器和分餐。回放未覆盖从出生开始的连续生存过程。
+
 ### T1 石框储物箱复核
 
 生存和实验场共用石框箱的 36 格、朝向、箱盖和内容物。石框箱接替旧方块编号 24。状态与物品均登记为 `sandbox:stone_bound_chest`，原版箱不再占用物品或实验配方条目。旧配方号 6 留空。实验场漏斗直接收取原材料，西侧炉口自动出料仅用于启用铁冶炼的实验规则。背包、快捷栏、图鉴和准星共用世界模型的闭盖投影。

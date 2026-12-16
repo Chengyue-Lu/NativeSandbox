@@ -39,6 +39,72 @@ fn save_demo(g: &Game, name: &str, feet: [f32; 3], pitch: f32) {
     }
 }
 #[test]
+fn glass_era_six_servings_keep_real_portions_and_visible_glassware() {
+    let mut g = camp();
+    let foods = [
+        Item::SteamedFish,
+        Item::SoupDumplings,
+        Item::LanzhouBeefNoodles,
+        Item::SweetSourRibs,
+        Item::FruitCake,
+        Item::HainanChickenRice,
+    ];
+    for (i, item) in foods.into_iter().enumerate() {
+        let t = table(5 + i as i32, 8);
+        place(&mut g, t, Item::KitchenDiningTable);
+        serve(&mut g, t, item);
+        let stack = g.survival().unwrap().table_food_at(t).unwrap();
+        assert_eq!(stack.item, item);
+        assert!(!stack.half_serving());
+    }
+    let camera = [8., 1.57, 12.35];
+    save_demo(&g, "Six-full", camera, -0.46);
+    for (i, item) in foods.into_iter().enumerate() {
+        let mut scene = g.snapshot();
+        let mut v = serde_json::to_value(scene.survival.take().unwrap()).unwrap();
+        v["food"] = serde_json::json!(1);
+        v["saturation"] = serde_json::json!(0);
+        scene.survival = Some(serde_json::from_value(v).unwrap());
+        g = Game::restore(scene).unwrap();
+        let t = table(5 + i as i32, 8);
+        dine(&mut g, t, D::Eat, "已享用一份，桌上还剩一份");
+        let stack = g.survival().unwrap().table_food_at(t).unwrap();
+        assert_eq!(stack.item, item);
+        assert!(stack.half_serving());
+    }
+    save_demo(&g, "Six-half", camera, -0.46);
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&g).unwrap();
+    let mut g = store.load().unwrap().unwrap();
+    for (i, item) in foods.into_iter().enumerate() {
+        let food = g
+            .survival()
+            .unwrap()
+            .table_food_at(table(5 + i as i32, 8))
+            .unwrap();
+        assert!(food.half_serving() && food.item == item);
+    }
+    for (i, item) in engine_core::glass::VESSELS.into_iter().enumerate() {
+        let at = table(5 + i as i32, 11);
+        place(&mut g, at, item);
+        assert_eq!(g.world().block(at), item.placed_cup());
+    }
+    save_demo(&g, "Glassware", [7.5, 1., 14.6], -0.46);
+    for (i, item) in engine_core::glass::VESSELS.into_iter().enumerate() {
+        let at = table(5 + i as i32, 11);
+        aim_down(&mut g, at);
+        action(
+            &mut g,
+            SurvivalAction::Load(engine_core::content::BAG_SIZE - 1),
+            "Cup taken",
+        );
+        assert_eq!(count(&g, item), 1);
+        g = Game::restore(g.snapshot()).unwrap();
+    }
+}
+
+#[test]
 fn two_portions_can_travel_with_a_meal_and_refund_the_plate_once() {
     let mut g = camp();
     let t = table(8, 9);

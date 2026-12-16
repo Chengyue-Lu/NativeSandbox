@@ -25,6 +25,76 @@ fn mesh(item: Item) -> Option<&'static [Vertex]> {
         .find_map(|(id, vertices)| (*id == item).then_some(vertices.as_slice()))
 }
 
+// The serving palette is independent of the stove and table atlas.
+// A second mesh removes the actual food portion and retains the vessel.
+const PORTIONS: &[(Item, &[u8])] = &[
+    (
+        Item::SoupDumplings,
+        include_bytes!(concat!(
+            env!("MC_PIXEL_ASSETS"),
+            "/models/chef/serving_studies/soup_dumplings/c_study_half.json"
+        )),
+    ),
+    (
+        Item::SteamedFish,
+        include_bytes!(concat!(
+            env!("MC_PIXEL_ASSETS"),
+            "/models/chef/serving_studies/steamed_fish/half.json"
+        )),
+    ),
+    (
+        Item::LanzhouBeefNoodles,
+        include_bytes!(concat!(
+            env!("MC_PIXEL_ASSETS"),
+            "/models/chef/serving_studies/lanzhou_beef_noodles/half.json"
+        )),
+    ),
+    (
+        Item::SweetSourRibs,
+        include_bytes!(concat!(
+            env!("MC_PIXEL_ASSETS"),
+            "/models/chef/serving_studies/sweet_sour_ribs/half.json"
+        )),
+    ),
+    (
+        Item::HainanChickenRice,
+        include_bytes!(concat!(
+            env!("MC_PIXEL_ASSETS"),
+            "/models/chef/serving_studies/hainan_chicken_rice/half.json"
+        )),
+    ),
+    (
+        Item::FruitCake,
+        include_bytes!(concat!(
+            env!("MC_PIXEL_ASSETS"),
+            "/models/chef/serving_studies/fruit_cake/half.json"
+        )),
+    ),
+];
+fn portion(item: Item, half: bool) -> Option<&'static [Vertex]> {
+    static HALVES: OnceLock<Baked> = OnceLock::new();
+    if !half {
+        return mesh(item);
+    }
+    HALVES
+        .get_or_init(|| {
+            PORTIONS
+                .iter()
+                .map(|&(item, bytes)| (item, bake(bytes)))
+                .collect()
+        })
+        .iter()
+        .find_map(|(id, vertices)| (*id == item).then_some(vertices.as_slice()))
+        .or_else(|| mesh(item))
+}
+fn serving_layer(item: Item, normal: u32) -> u32 {
+    if PORTIONS.iter().any(|(id, _)| *id == item) {
+        crate::materials::SERVING_PALETTE
+    } else {
+        normal
+    }
+}
+
 pub(super) fn has_model(item: Item) -> bool {
     KITCHEN_MODELS.iter().any(|&(id, _)| id == item)
 }
@@ -32,7 +102,11 @@ pub(super) fn has_model(item: Item) -> bool {
 /// A carried fixture uses its own north-facing geometry, never the atlas as
 /// a flat texture. Loose parts and food share the mounted stove / dining palette.
 /// Return unseated geometry so the grip supplies the transform in either hand.
-pub(crate) fn portable(item: Item) -> Option<(&'static [Vertex], u32)> {
+pub(crate) fn portable(
+    item: Item,
+    half: bool,
+    layout: Option<[u8; 3]>,
+) -> Option<(&'static [Vertex], u32)> {
     use engine_core::{HorizontalFacing, content::KITCHEN_TABLE, kitchen::Fixture};
     let table_layer = || crate::materials::face_layer(KITCHEN_TABLE, 0);
     if item == Item::KitchenTable {
@@ -61,7 +135,11 @@ pub(crate) fn portable(item: Item) -> Option<(&'static [Vertex], u32)> {
         return None;
     }
     let palette = Fixture::Grill.state(HorizontalFacing::North);
-    Some((mesh(item)?, crate::materials::face_layer(palette, 0)))
+    let layer = crate::materials::face_layer(palette, 0);
+    if item == Item::FruitCake {
+        return Some((cake(half, layout), crate::materials::SERVING_PALETTE));
+    }
+    Some((portion(item, half)?, serving_layer(item, layer)))
 }
 
 macro_rules! asset {
@@ -111,36 +189,48 @@ fn sushi(out: &mut Vec<Vertex>, layer: u32, top: f32, zones: [u8; 3]) {
     }
 }
 
-// The middle drop zone is the filling. Keep it inside the cake, and
-// give each slice on a shared side its own row on the cheese surface.
-fn cake(out: &mut Vec<Vertex>, layer: u32, top: f32, zones: [u8; 3]) {
-    static PARTS: OnceLock<[Vec<Vertex>; 3]> = OnceLock::new();
-    let parts = PARTS.get_or_init(|| {
-        [
-            asset!("parts/fruit_cake_base"),
-            asset!("parts/cake_strawberry"),
-            asset!("parts/cake_apple"),
-        ]
-    });
-    seat(out, &parts[0], layer, 0., top);
-    for (i, zone) in zones.into_iter().enumerate() {
-        let dx = match zone {
-            0 => -3.,
-            2 => 3.,
-            _ => continue,
-        };
-        let dz = 3. * (i as f32 - 1.);
-        let slice = &parts[if i == 1 { 2 } else { 1 }];
-        out.extend(slice.iter().map(|v| Vertex {
-            position: [
-                v.position[0] + dx / 16.,
-                v.position[1] + top + 5. / 16.,
-                v.position[2] + dz / 16.,
-            ],
-            layer,
-            ..*v
-        }));
-    }
+// The middle zone is baked inside the filling. Only fruit above the
+// remaining slice stays visible when the left half is taken.
+fn cake(half: bool, layout: Option<[u8; 3]>) -> &'static [Vertex] {
+    static PARTS: OnceLock<[Vec<Vertex>; 2]> = OnceLock::new();
+    static VARIANTS: [OnceLock<Vec<Vertex>>; 54] = [const { OnceLock::new() }; 54];
+    let zones = layout.unwrap_or([0, 2, 1]).map(|x| x.min(2));
+    let key = zones
+        .iter()
+        .fold(usize::from(half), |k, &z| k * 3 + z as usize);
+    VARIANTS[key].get_or_init(|| {
+        let fruit_layer = crate::materials::face_layer(
+            engine_core::kitchen::Fixture::Grill.state(engine_core::HorizontalFacing::North),
+            0,
+        );
+        let parts =
+            PARTS.get_or_init(|| [asset!("parts/cake_strawberry"), asset!("parts/cake_apple")]);
+        let mut vertices = vec![];
+        seat(
+            &mut vertices,
+            portion(Item::FruitCake, half).expect("cake mesh"),
+            crate::materials::SERVING_PALETTE,
+            0.,
+            0.,
+        );
+        for (i, zone) in zones.into_iter().enumerate() {
+            if zone == 1 || (half && zone == 0) {
+                continue;
+            }
+            let dx = if zone == 0 { -2. } else { 2. };
+            let dz = 2. * (i as f32 - 1.);
+            vertices.extend(parts[usize::from(i == 1)].iter().map(|v| Vertex {
+                position: [
+                    v.position[0] + dx / 16.,
+                    v.position[1] + 6. / 16.,
+                    v.position[2] + dz / 16.,
+                ],
+                layer: fruit_layer,
+                ..*v
+            }));
+        }
+        vertices
+    })
 }
 
 pub(super) fn exhibit(
@@ -150,8 +240,14 @@ pub(super) fn exhibit(
     top: f32,
 ) {
     for (i, slot) in slots.into_iter().enumerate() {
-        let Some(model) = slot.and_then(|r| mesh(r.definition().product)) else {
+        let Some(item) = slot.map(|r| r.definition().product) else {
             continue;
+        };
+        let Some(model) = mesh(item) else { continue };
+        let model = if item == Item::FruitCake {
+            cake(false, None)
+        } else {
+            model
         };
         let x = 0.25 + 0.5 * (i % 2) as f32;
         let z = 0.25 + 0.5 * (i / 2) as f32;
@@ -159,7 +255,11 @@ pub(super) fn exhibit(
             let [u, y, w] = v.position;
             Vertex {
                 position: [x + (u - 0.5) * 0.46, top + y * 0.46, z + (w - 0.5) * 0.46],
-                layer,
+                layer: if item == Item::FruitCake {
+                    v.layer
+                } else {
+                    serving_layer(item, layer)
+                },
                 ..*v
             }
         }));
@@ -227,9 +327,25 @@ pub(super) fn append(
     top: f32,
     icons: &super::MountedItemMeshes,
 ) {
+    if stack.item == Item::FruitCake {
+        out.extend(
+            cake(stack.half_serving(), stack.plate_layout())
+                .iter()
+                .map(|v| Vertex {
+                    position: [v.position[0], top + v.position[1], v.position[2]],
+                    ..*v
+                }),
+        );
+        return;
+    }
+    if serving_layer(stack.item, layer) == crate::materials::SERVING_PALETTE
+        && let Some(model) = portion(stack.item, stack.half_serving())
+    {
+        seat(out, model, crate::materials::SERVING_PALETTE, 0., top);
+        return;
+    }
     let start = out.len();
     match (stack.item, stack.plate_layout()) {
-        (Item::FruitCake, Some(zones)) => cake(out, layer, top, zones),
         (Item::SushiPlatter, Some(zones)) => sushi(out, layer, top, zones),
         (item, _) => {
             if let Some(model) = mesh(item) {
@@ -305,7 +421,16 @@ mod tests {
                 &super::super::MountedItemMeshes::default(),
             );
             assert!(vertices.len() > 36 && vertices.len() % 3 == 0);
-            assert!(vertices.iter().all(|v| v.layer == 123));
+            assert!(vertices.iter().all(|v| {
+                v.layer == serving_layer(item, 123)
+                    || (item == Item::FruitCake
+                        && v.layer
+                            == crate::materials::face_layer(
+                                engine_core::kitchen::Fixture::Grill
+                                    .state(engine_core::HorizontalFacing::North),
+                                0,
+                            ))
+            }));
             let [min, max] = super::super::mesh_bounds(&vertices);
             assert!(min[1] >= 13. / 16. && max[1] <= 2. && min[1] < max[1]);
             match item {
@@ -324,22 +449,32 @@ mod tests {
     }
     #[test]
     fn cake_shows_only_the_selected_top_fruit_and_spaces_same_side_drops() {
-        let make = |zones| {
-            let mut v = vec![];
-            cake(&mut v, 12, 1., zones);
-            v
-        };
-        let plain = make([1; 3]);
-        let apple = make([1, 2, 1]);
-        let mixed = make([0, 2, 1]);
-        let same = make([0; 3]);
-        assert!(plain.len() < apple.len() && apple.len() < mixed.len() && mixed.len() < same.len());
-        assert_eq!(super::super::mesh_bounds(&plain)[1][1], 1. + 5. / 16.);
-        assert_eq!(super::super::mesh_bounds(&apple)[1][1], 1. + 6. / 16.);
-        assert_eq!(super::super::mesh_bounds(&mixed)[1][1], 1. + 7. / 16.);
-        for v in &same[plain.len()..] {
-            assert!((4. / 16. ..=6. / 16.).contains(&v.position[0]));
-            assert!((4. / 16. ..=12. / 16.).contains(&v.position[2]));
+        let bare = cake(false, Some([1; 3]));
+        let decorated = cake(false, Some([0, 2, 0]));
+        assert!(bare.len() < decorated.len());
+        assert_eq!(super::super::mesh_bounds(bare)[1][1], 6. / 16.);
+        for v in &decorated[bare.len()..] {
+            assert!((5. / 16. ..=11. / 16.).contains(&v.position[0]));
+            assert!((5. / 16. ..=11. / 16.).contains(&v.position[2]));
+            assert!(v.position[1] >= 6. / 16.);
+        }
+        assert_eq!(
+            cake(true, Some([0; 3])).len(),
+            cake(true, Some([1; 3])).len()
+        );
+        assert!(cake(true, Some([2; 3])).len() > cake(true, Some([1; 3])).len());
+    }
+    #[test]
+    fn portion_models_keep_the_footprint_and_vessel_bottom() {
+        for &(item, _) in PORTIONS {
+            let full = portion(item, false).unwrap();
+            let half = portion(item, true).unwrap();
+            assert_ne!(full.len(), half.len(), "{item:?}");
+            let [lo, hi] = super::super::mesh_bounds(full);
+            let [a, b] = super::super::mesh_bounds(half);
+            assert_eq!(lo, a, "{item:?}");
+            assert_eq!([hi[0], hi[2]], [b[0], b[2]], "{item:?}");
+            assert!(b[1] <= hi[1]);
         }
     }
     #[test]
@@ -363,16 +498,16 @@ mod tests {
 
 /// The empty wooden frame comes from the studio. Jars are snapped to its
 /// two front ledges in local -Z coordinates and rotated with the frame.
-pub(super) fn append_spices(out: &mut Vec<Vertex>, layer: u32, slots: &[Option<Item>; 10]) {
+pub(super) fn append_spices(out: &mut Vec<Vertex>, layer: u32, slots: &[Option<(Item, bool)>; 10]) {
     use Item::*;
     for (slot, &kind) in slots.iter().enumerate() {
-        let Some(item) = kind else { continue };
+        let Some((item, low)) = kind else { continue };
         // Model units are sixteenths. Uprights split a shelf into 3/4/3 wide
         // bays. Fit 2/1/2 jars behind the retaining lip, in UI order.
         let x = [13.22, 11.78, 8., 4.22, 2.78][slot % 5];
         let y = if slot < 5 { 6. } else { 2. };
         let z = 7.;
-        let color = match item {
+        let color = match engine_core::glass::flavor(item) {
             SpringOnion | SichuanPepper | ScallionOil => [5., 12.],
             Chili | DriedChili | TomatoSauce | ChiliOil => [1., 12.],
             SoySauce | AgedRiceVinegar | SoyBeanPaste | StarAnise => [9., 13.],
@@ -390,6 +525,18 @@ pub(super) fn append_spices(out: &mut Vec<Vertex>, layer: u32, slots: &[Option<I
                 |_, _, _| [(u + 0.5) / 16., (v + 0.5) / 16.],
             );
         };
+        if engine_core::glass::seasoning(item).is_some() {
+            piece(0.63, 0., 0.22, [11., 8.]);
+            let height = if low { 0.87 } else { 1.52 };
+            piece(0.63, 0.22, height, color);
+            if low {
+                piece(0.63, height, 1.52, [11., 8.]);
+            }
+            piece(0.54, 1.52, 1.76, [11., 8.]);
+            piece(0.33, 1.76, 2.27, [11., 8.]);
+            piece(0.38, 2.27, 2.68, [3., 4.]);
+            continue;
+        }
         piece(0.63, 0., 1.65, color);
         piece(0.43, 1.65, 2.08, [9., 9.]);
         piece(0.54, 2.08, 2.62, [3., 4.]);
@@ -411,7 +558,7 @@ mod spice_tests {
                 last_x = 16.;
             }
             slots.fill(None);
-            slots[i] = Some(Item::Ginger);
+            slots[i] = Some((Item::Ginger, false));
             model.clear();
             append_spices(&mut model, 5, &slots);
             assert!(!model.is_empty());
@@ -429,7 +576,7 @@ mod spice_tests {
         }
         let single = model.len();
         model.clear();
-        slots.fill(Some(Item::Ginger));
+        slots.fill(Some((Item::Ginger, false)));
         append_spices(&mut model, 5, &slots);
         assert_eq!(model.len(), single * 10);
     }

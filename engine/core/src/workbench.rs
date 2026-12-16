@@ -136,7 +136,8 @@ impl CraftingStation {
 
     pub fn container_slots(self) -> usize {
         match self {
-            Self::Furnace(_) | Self::Kiln(_) => 3,
+            Self::Furnace(_) => 3,
+            Self::Kiln(_) => 4,
             _ => self.storage_slots(),
         }
     }
@@ -502,7 +503,12 @@ pub(crate) fn work_ticks(item: Item) -> u16 {
         Item::WorkshopShelter => 120,
         item if item.is_peeled_log() => 40,
         item if WoodSpecies::for_sapling(item).is_some() => 60,
-        Item::CopperChisel | Item::SlakedLime | Item::ChargedCrucible => 80,
+        Item::CopperChisel
+        | Item::SlakedLime
+        | Item::ChargedCrucible
+        | Item::GlassCharge
+        | Item::WetBottleMold
+        | Item::WetCupMold => 80,
         Item::WetJar => 100,
         Item::WetPot | Item::WetLargeGrainJar | Item::FiberPaper | Item::WoodenPress => 160,
         Item::HandSpindle | Item::FilterCloth => 40,
@@ -1896,6 +1902,31 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             access: BenchAccess::Advanced,
         },
         ShapelessRecipe {
+            ingredients: &[Ingredient::RefractoryMud(4), One(SievedSand)],
+            output: Stack::new(WetCupMold, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                Ingredient::RefractoryMud(4),
+                One(SievedSand),
+                One(SievedSand),
+            ],
+            output: Stack::new(WetBottleMold, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
+            ingredients: &[
+                One(CastingCrucible),
+                One(SievedSand),
+                One(SievedSand),
+                One(PlantAsh),
+                One(Quicklime),
+            ],
+            output: Stack::new(GlassCharge, 1),
+            access: BenchAccess::Advanced,
+        },
+        ShapelessRecipe {
             ingredients: &[One(FiredBrick), One(SievedClay)],
             output: Stack::new(Item::CastingCrucible, 1),
             access: BenchAccess::Advanced,
@@ -2450,6 +2481,10 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 "这个水袋可装八杯水。小石刀保留并耗一点耐久。"
             } else if rule.output.item == Item::FilterCloth {
                 "持滤布右键装到空闲木榨。蹲下空手右键取回。"
+            } else if matches!(rule.output.item, Item::WetCupMold | Item::WetBottleMold) {
+                "一副四腔。只收耐热砖泥，细砂形成内芯。整副晾干或送入低温烘干炉。"
+            } else if rule.output.item == Item::GlassCharge {
+                "大陶窑灌注用。另备一副干模或成模，取完器皿返还空坩埚。"
             } else if rule.output.item == Item::CrushedCeramic {
                 "石锤保留并耗一点耐久。"
             } else if rule.output.item == Item::Lumber {
@@ -3426,6 +3461,15 @@ impl CraftingInventory {
         storage: Storage,
         rules: &ContainerRules<'_>,
     ) -> Result<(), &'static str> {
+        if matches!(
+            station,
+            CraftingStation::ChefStorage(_, crate::kitchen::Fixture::SpiceRack)
+        ) && let SlotAction::Click(InventorySlot::Container(i), false) = action
+            && let Some(cell) = container.as_deref_mut().and_then(|slots| slots.get_mut(i))
+            && crate::glass::decant(&mut self.cursor, cell, bag)?
+        {
+            return Ok(());
+        }
         let slot_storage = |slot| {
             if matches!(slot, InventorySlot::Container(_)) {
                 storage
@@ -4120,6 +4164,9 @@ mod tests {
         for item in [
             Item::GrainCabinet,
             Item::StoneBoundChest,
+            Item::WetCupMold,
+            Item::WetBottleMold,
+            Item::GlassCharge,
             Item::KitchenTable,
             Item::BrickDryerCore,
             Item::WoodenWaterwheel,

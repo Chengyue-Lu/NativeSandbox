@@ -19,7 +19,8 @@ const BATCHES_PER_PAGE: u64 = 128;
 
 pub(crate) fn limit(item: Item) -> Option<u64> {
     let days = match item {
-        Item::MilkCup
+        Item::GlassMilk
+        | Item::MilkCup
         | Item::FreshCheese
         | Item::SoySlurry
         | Item::PotatoSlurry

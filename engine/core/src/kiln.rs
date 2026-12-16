@@ -233,6 +233,12 @@ pub(crate) struct Kiln {
     tinder: Option<Item>,
     vessel: Option<Item>,
     #[serde(default)]
+    mold_sets: u8,
+    #[serde(default)]
+    glass_charge: bool,
+    #[serde(default)]
+    pieces_taken: u8,
+    #[serde(default)]
     bricks: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     brick_kind: Option<BrickKind>,
@@ -253,7 +259,8 @@ pub struct KilnView {
     pub chamber_capacity: Option<(u8, u8)>,
     pub draft_capacity: Option<u8>,
     pub structure: crate::MultiblockBlueprint,
-    pub contents: [Option<Stack>; 3],
+    pub contents: [Option<Stack>; 4],
+    pub mold_load: Option<(u8, u8)>,
     pub can_cancel_firing: bool,
 }
 
@@ -272,6 +279,9 @@ impl KilnView {
             if let Some(assisted) = self.draft_capacity {
                 view.text(format!("当前供风可烧 {assisted} 坯"));
             }
+        }
+        if let Some((current, maximum)) = self.mold_load {
+            view.text(format!("陶模 {current}/{maximum} 副"));
         }
         if let Some((current, maximum)) = self.brick_load {
             view.details
@@ -331,6 +341,9 @@ impl Kiln {
             burning: false,
             tinder: None,
             vessel: None,
+            mold_sets: 0,
+            glass_charge: false,
+            pieces_taken: 0,
             bricks: 0,
             brick_kind: None,
             refractory: false,
@@ -582,7 +595,71 @@ impl Kiln {
         self.burning = false;
     }
 
+    fn mold_capacity(&self, airflow: u8) -> u8 {
+        self.brick_capacity(airflow) / crate::glass::CAVITIES
+    }
+
+    fn mold_batch(&self) -> bool {
+        self.vessel.and_then(crate::glass::casts).is_some()
+    }
+    fn firing_molds(&self) -> bool {
+        self.vessel.and_then(crate::glass::bisque).is_some()
+    }
+    fn casting(&self) -> bool {
+        self.glass_charge && !self.firing_molds()
+    }
+    fn valid_molds(&self) -> bool {
+        (!self.glass_charge
+            || (self.is_large()
+                && self.mold_sets <= 1
+                && (self.vessel.is_none() || self.mold_batch())))
+            && (self.pieces_taken == 0
+                || (self.casting()
+                    && self.stage == Stage::Finished
+                    && self.pieces_taken < crate::glass::CAVITIES))
+            && if self.mold_batch() {
+                (1..=self.physical_brick_capacity() / crate::glass::CAVITIES)
+                    .contains(&self.mold_sets)
+                    && (self.firing_molds()
+                        || self.is_large() && (self.stage == Stage::Ready || self.glass_charge))
+                    && !(self.firing_molds()
+                        && self.glass_charge
+                        && matches!(self.stage, Stage::Finished | Stage::Cooling))
+            } else {
+                self.mold_sets == 0
+            }
+    }
+    fn load_molds(&mut self, item: Item, offered: u16, airflow: u8) -> Result<u16, &'static str> {
+        if self.stage != Stage::Ready
+            || self.repair.is_some()
+            || self.vessel.is_some_and(|v| v != item)
+        {
+            return Err("同一炉只装同种、同阶段的陶模");
+        }
+        let ready = crate::glass::bisque(item).is_none();
+        if ready && !self.is_large() {
+            return Err("烧成陶模需在大陶窑中灌注");
+        }
+        let cap = if ready || self.glass_charge {
+            1
+        } else {
+            self.mold_capacity(airflow)
+        };
+        let n = offered.min(u16::from(cap.saturating_sub(self.mold_sets)));
+        if n == 0 {
+            return Err("窑内没有多余模位");
+        }
+        self.vessel = Some(item);
+        self.mold_sets += n as u8;
+        Ok(n)
+    }
     fn fits_ceramic(&self, item: Item) -> bool {
+        if crate::glass::casts(item).is_some() {
+            return true;
+        }
+        if self.glass_charge {
+            return false;
+        }
         matches!(
             item,
             Item::DryJar
@@ -605,6 +682,7 @@ impl Kiln {
                 .0
                 .iter()
                 .all(|&coordinate| coordinate > i32::MIN && coordinate < i32::MAX)
+            && self.valid_molds()
             && u16::from(self.queued) <= CHARCOAL_LOAD
             && self.burn_left <= fuel_seconds(self.fuel == Some(Item::Charcoal))
             && self.temperature
@@ -646,6 +724,8 @@ impl Kiln {
 
     pub(crate) fn input_slot(item: Item) -> Option<usize> {
         match item {
+            Item::GlassCharge => Some(3),
+            item if crate::glass::casts(item).is_some() => Some(2),
             Item::Charcoal => Some(0),
             item if item.is_tinder() => Some(1),
             Item::DryJar
@@ -666,6 +746,22 @@ impl Kiln {
             return repair.insert(item);
         }
         match item {
+            Item::GlassCharge => {
+                if !self.is_large()
+                    || self.stage != Stage::Ready
+                    || self.glass_charge
+                    || self.mold_sets > 1
+                    || (self.vessel.is_some() && !self.mold_batch())
+                {
+                    return Err("大陶窑灌注每炉装一副陶模和一个装料坩埚");
+                }
+                self.glass_charge = true;
+                Ok("玻璃料已装入")
+            }
+            mold if crate::glass::casts(mold).is_some() => {
+                self.load_molds(mold, 1, 0)?;
+                Ok("已放入四联陶模")
+            }
             Item::Charcoal => {
                 let capacity = match self.stage {
                     Stage::SetReady => 1,
@@ -728,6 +824,10 @@ impl Kiln {
     }
 
     pub fn insert_stack(&mut self, item: Stack, airflow: u8) -> Result<&'static str, &'static str> {
+        if crate::glass::casts(item.item).is_some() {
+            self.load_molds(item.item, 1, airflow)?;
+            return Ok("已放入四联陶模");
+        }
         if item.item == Item::DryBrick {
             self.insert_bricks(item.brick_kind(), 1, airflow)?;
             Ok("Dry brick loaded")
@@ -742,6 +842,9 @@ impl Kiln {
         offered: u16,
         airflow: u8,
     ) -> Result<(u16, &'static str), &'static str> {
+        if crate::glass::casts(stack.item).is_some() {
+            return Ok((self.load_molds(stack.item, offered, airflow)?, "已装入陶模"));
+        }
         if stack.item == Item::DryBrick {
             let moved = self.insert_bricks(stack.brick_kind(), offered, airflow)?;
             return Ok((moved, "Dry brick loaded"));
@@ -763,7 +866,7 @@ impl Kiln {
         if self.stage != Stage::Ready || self.repair.is_some() {
             return Err("The kiln must be set and cool");
         }
-        if self.vessel.is_some_and(|item| item != Item::DryBrick) {
+        if self.glass_charge || self.vessel.is_some_and(|item| item != Item::DryBrick) {
             return Err("Keep vessels and bricks in separate batches");
         }
         if matches!(kind, Some(BrickKind::Paving)) && !self.is_large() {
@@ -792,7 +895,17 @@ impl Kiln {
             return Err("Load tinder before igniting");
         }
         let charcoal = self.fuel == Some(Item::Charcoal);
-        if self.bricks > self.brick_capacity(airflow) {
+        if self.glass_charge
+            && (!self.mold_batch() || airflow * 2 < crate::farmstead::RATED_WHEEL_FLOW)
+        {
+            return Err("玻璃灌注需要一副陶模和持续鼓风");
+        }
+        if self.mold_batch() && !self.glass_charge && !self.firing_molds() {
+            return Err("烧成陶模需要装玻璃料的坩埚");
+        }
+        if self.mold_sets > self.mold_capacity(airflow)
+            || self.bricks > self.brick_capacity(airflow)
+        {
             return Err("本炉装量需要更足的实际供风");
         }
         if matches!(self.stage, Stage::SetReady | Stage::Ready) && !charcoal {
@@ -804,7 +917,7 @@ impl Kiln {
         {
             return Err("铜坩埚需要持续供风");
         }
-        let required = batch_fuel(u16::from(self.bricks));
+        let required = batch_fuel(u16::from(self.bricks)).max(self.mold_sets.into());
         match self.stage {
             Stage::SetReady if self.queued == 1 => {
                 self.stage = Stage::Setting;
@@ -835,10 +948,22 @@ impl Kiln {
     }
 
     fn duration(&self) -> u16 {
+        if self.firing_molds() {
+            return crate::glass::BISQUE_SECONDS;
+        }
+        if self.casting() {
+            return crate::glass::CAST_SECONDS;
+        }
         firing_duration(self.vessel, self.refractory)
     }
 
     fn firing_temperature(&self) -> u16 {
+        if self.firing_molds() {
+            return crate::glass::BISQUE_HEAT;
+        }
+        if self.casting() {
+            return crate::glass::CAST_HEAT;
+        }
         if self.over_natural_capacity() {
             oversized_temperature(
                 self.fuel == Some(Item::Charcoal) || self.brick_kind == Some(BrickKind::Refractory),
@@ -903,7 +1028,7 @@ impl Kiln {
                     self.burn_left -= 1;
                     let boosted = (self.over_natural_capacity()
                         && self.bricks <= self.brick_capacity(airflow))
-                        || (self.vessel == Some(Item::ChargedCrucible)
+                        || ((self.vessel == Some(Item::ChargedCrucible) || self.casting())
                             && airflow * 2 >= crate::farmstead::RATED_WHEEL_FLOW);
                     let ceiling = natural_fire_limit(self.fuel == Some(Item::Charcoal))
                         + if boosted { FORCED_DRAFT_HEADROOM } else { 0 };
@@ -919,10 +1044,20 @@ impl Kiln {
                     self.burning = false;
                     self.cool(ambient);
                 }
-                if self.holding_heat() {
+                let supported = self.mold_sets <= self.mold_capacity(airflow)
+                    && (!self.casting() || airflow * 2 >= crate::farmstead::RATED_WHEEL_FLOW);
+                if self.holding_heat() && supported {
                     self.elapsed += 1;
                     if self.elapsed >= self.duration() {
                         self.elapsed = 0;
+                        // Bisque and melt share one fire. Crossing this boundary also
+                        // commits the dry molds, even if the next stage is cancelled.
+                        if self.glass_charge
+                            && let Some(fired) = self.vessel.and_then(crate::glass::bisque)
+                        {
+                            self.vessel = Some(fired);
+                            return None;
+                        }
                         self.stage = Stage::Cooling;
                         self.burn_left = 0;
                         self.burning = false;
@@ -1003,6 +1138,13 @@ impl Kiln {
     }
 
     fn batch_result(&self) -> Option<Item> {
+        if self.mold_batch() {
+            return self.vessel.and_then(if self.glass_charge {
+                crate::glass::casts
+            } else {
+                crate::glass::bisque
+            });
+        }
         self.vessel.map(|vessel| {
             if vessel == Item::DryBrick && self.brick_kind == Some(BrickKind::Paving) {
                 Item::PavingBrick
@@ -1012,9 +1154,16 @@ impl Kiln {
         })
     }
 
+    fn output_count(&self) -> u16 {
+        if self.glass_charge {
+            u16::from(crate::glass::CAVITIES - self.pieces_taken)
+        } else {
+            u16::from(self.bricks.max(self.mold_sets).max(1))
+        }
+    }
     pub fn output_stack(&self) -> Option<Stack> {
         self.output()
-            .map(|item| Stack::new(item, u16::from(self.bricks.max(1))))
+            .map(|item| Stack::new(item, self.output_count()))
     }
 
     pub fn reclaimable_fuel(&self) -> Option<Stack> {
@@ -1049,6 +1198,9 @@ impl Kiln {
                 self.tinder.map(|item| Stack::new(item, 1))
             }
             2 if self.stage == Stage::Ready => self.raw_charge(),
+            3 if self.stage == Stage::Ready && self.glass_charge => {
+                Some(Stack::new(Item::GlassCharge, 1))
+            }
             _ => None,
         }
     }
@@ -1060,6 +1212,7 @@ impl Kiln {
         {
             match slot {
                 0 => self.queued -= count as u8,
+                2 if self.mold_batch() => self.mold_sets -= count as u8,
                 2 => self.bricks -= count as u8,
                 _ => (),
             }
@@ -1080,6 +1233,7 @@ impl Kiln {
                 0 => self.take_queued_fuel(),
                 1 => self.tinder = None,
                 2 => self.clear_charge(),
+                3 => self.glass_charge = false,
                 _ => (),
             }
         }
@@ -1098,7 +1252,7 @@ impl Kiln {
 
     fn raw_charge(&self) -> Option<Stack> {
         let item = self.vessel?;
-        let count = u16::from(self.bricks.max(1));
+        let count = u16::from(self.bricks.max(self.mold_sets).max(1));
         Some(self.brick_kind.map_or_else(
             || Stack::new(item, count),
             |kind| Stack::dry_bricks(kind, count),
@@ -1106,14 +1260,15 @@ impl Kiln {
     }
 
     pub(crate) fn returned_vessel(&self) -> Option<Stack> {
-        (self.stage == Stage::Finished && self.vessel == Some(Item::ChargedCrucible))
-            .then_some(Stack::new(Item::CastingCrucible, 1))
+        (self.stage == Stage::Finished
+            && (self.glass_charge || self.vessel == Some(Item::ChargedCrucible)))
+        .then_some(Stack::new(Item::CastingCrucible, 1))
     }
 
     pub fn contents_on_teardown(&self) -> impl Iterator<Item = Stack> {
         let charge = if self.stage == Stage::Finished {
             self.batch_result()
-                .map(|item| Stack::new(item, u16::from(self.bricks.max(1))))
+                .map(|item| Stack::new(item, self.output_count()))
         } else {
             self.raw_charge()
         };
@@ -1129,7 +1284,10 @@ impl Kiln {
             .map(|item| Stack::new(item, 1));
         [
             charge,
-            self.returned_vessel(),
+            self.returned_vessel().or_else(|| {
+                self.glass_charge
+                    .then_some(Stack::new(Item::GlassCharge, 1))
+            }),
             self.queued_fuel(),
             self.tinder.map(|item| Stack::new(item, 1)),
             repair_fuel,
@@ -1140,6 +1298,7 @@ impl Kiln {
     }
 
     fn clear_charge(&mut self) {
+        self.mold_sets = 0;
         self.vessel = None;
         self.bricks = 0;
         self.brick_kind = None;
@@ -1147,7 +1306,11 @@ impl Kiln {
     }
 
     pub(crate) fn take_output_amount(&mut self, count: u16) {
-        if count < u16::from(self.bricks) {
+        if count < self.output_count() && self.glass_charge {
+            self.pieces_taken += count as u8;
+        } else if count < u16::from(self.mold_sets) {
+            self.mold_sets -= count as u8;
+        } else if count < u16::from(self.bricks) {
             self.bricks -= count as u8;
         } else {
             self.take_output();
@@ -1155,6 +1318,8 @@ impl Kiln {
     }
 
     pub fn take_output(&mut self) {
+        self.glass_charge = false;
+        self.pieces_taken = 0;
         self.clear_charge();
         self.stage = Stage::Ready;
         if self.queued == 0 {
@@ -1183,19 +1348,24 @@ impl Kiln {
         Ok("烧制已取消，可取回坯料")
     }
 
-    pub(crate) fn slots(&self) -> [Option<Stack>; 3] {
+    pub(crate) fn slots(&self) -> [Option<Stack>; 4] {
         let charge = self.output_stack().or_else(|| self.raw_charge());
         if let Some(repair) = &self.repair {
             [
                 repair.fuel.map(|item| Stack::new(item, 1)),
                 repair.tinder.map(|item| Stack::new(item, 1)),
                 charge,
+                None,
             ]
         } else {
             [
                 self.queued_fuel(),
                 self.tinder.map(|item| Stack::new(item, 1)),
                 charge,
+                self.glass_charge.then(|| {
+                    self.returned_vessel()
+                        .unwrap_or(Stack::new(Item::GlassCharge, 1))
+                }),
             ]
         }
     }
@@ -1267,6 +1437,7 @@ impl Kiln {
                 draft_capacity: None,
                 target_temperature: (repair.stage == RepairStage::Setting).then_some(220),
                 brick_load: None,
+                mold_load: None,
                 chamber_capacity: None,
                 structure: self.blueprint(),
                 progress,
@@ -1283,6 +1454,12 @@ impl Kiln {
                 Stage::Setting if !self.burning => "Relight the shell firing",
                 Stage::Setting => "Setting the kiln shell",
                 Stage::SetCooling => "Kiln shell cooling",
+                Stage::Ready if self.glass_charge && self.vessel.is_none() => "待装四联陶模",
+                Stage::Ready if self.mold_batch() && !self.firing_molds() && !self.glass_charge => {
+                    "待装玻璃料"
+                }
+                Stage::Ready if self.glass_charge => "玻璃灌注 · 待点火",
+                Stage::Ready if self.mold_batch() => "陶模快烧 · 待点火",
                 Stage::Ready if self.vessel.is_some() => "Load fuel and light the batch",
                 Stage::Ready => "Ready for a dry vessel or bricks",
                 Stage::Firing if !self.burning && self.holding_heat() => "Holding residual heat",
@@ -1295,7 +1472,17 @@ impl Kiln {
                 {
                     "供风不足"
                 }
+                Stage::Firing
+                    if self.mold_sets > self.mold_capacity(airflow)
+                        || self.casting() && airflow * 2 < crate::farmstead::RATED_WHEEL_FLOW =>
+                {
+                    "供风不足"
+                }
                 Stage::Firing if self.temperature < self.firing_temperature() => "Heating",
+                Stage::Firing if self.firing_molds() => "陶模快烧",
+                Stage::Firing if self.casting() => "熔制灌注",
+                Stage::Cooling if self.glass_charge => "玻璃缓冷",
+                Stage::Finished if self.glass_charge => "取完返还坩埚",
                 Stage::Firing if self.refractory => "High-temperature firing",
                 Stage::Firing => "Firing",
                 Stage::Cooling => "Batch cooling",
@@ -1324,7 +1511,18 @@ impl Kiln {
                 _ => None,
             },
             progress,
+            mold_load: self.mold_batch().then(|| {
+                (
+                    self.mold_sets,
+                    if self.glass_charge || !self.firing_molds() {
+                        1
+                    } else {
+                        self.mold_capacity(airflow)
+                    },
+                )
+            }),
             brick_load: (intact
+                && !self.glass_charge
                 && (self.bricks != 0 || (self.stage == Stage::Ready && self.vessel.is_none())))
             .then_some((self.bricks, self.brick_capacity(airflow).max(self.bricks))),
             chamber_capacity: self
@@ -1478,6 +1676,9 @@ mod tests {
             burning: false,
             tinder: None,
             vessel: None,
+            mold_sets: 0,
+            glass_charge: false,
+            pieces_taken: 0,
             bricks: 0,
             brick_kind: None,
             refractory: false,
@@ -1722,6 +1923,94 @@ mod tests {
     }
 
     #[test]
+    fn glass_bisque_respects_physical_room_and_fuel_per_set() {
+        let rated = crate::farmstead::RATED_WHEEL_FLOW;
+        for (room, flow, limit) in [
+            (None, 0, 1),
+            (Some(Chamber::One), 0, 2),
+            (Some(Chamber::Two), 0, 3),
+            (Some(Chamber::Two), rated, 4),
+        ] {
+            let mut k = Kiln::new(BlockPosition([6, 2, 6]), HorizontalFacing::North, room);
+            k.stage = Stage::Ready;
+            let molds = Stack::new(Item::DryBottleMold, 5);
+            assert_eq!(k.insert_amount(molds, 5, flow).unwrap().0, limit);
+            assert!(k.insert(Item::DryCupMold).is_err());
+            assert!(k.insert(Item::DryBrick).is_err());
+            if limit != 1 || room.is_none() {
+                assert!(k.insert(Item::GlassCharge).is_err());
+            }
+            k.insert(Item::DryGrass).unwrap();
+            for _ in 0..limit {
+                assert!(k.ignite(flow).is_err());
+                k.insert(Item::Charcoal).unwrap();
+            }
+            k.ignite(flow).unwrap();
+            for _ in 0..42 {
+                k.advance(true, false, 20, flow);
+            }
+            assert_eq!(k.stage, Stage::Cooling);
+            assert_eq!(k.output_stack(), None);
+            for _ in 0..180 {
+                k.advance(true, false, 20, flow);
+            }
+            assert_eq!(
+                k.output_stack(),
+                Some(Stack::new(Item::FiredBottleMold, limit))
+            );
+            assert_eq!(k.returned_vessel(), None);
+            assert!(k.valid());
+        }
+    }
+
+    #[test]
+    fn glass_casting_never_duplicates_its_crucible_or_demolds_a_hot_batch() {
+        let rated = crate::farmstead::RATED_WHEEL_FLOW;
+        for (_, dry, fired, product) in crate::glass::MOLDS {
+            for input in [dry, fired] {
+                let mut k = Kiln::new(
+                    BlockPosition([6, 2, 6]),
+                    HorizontalFacing::North,
+                    Some(Chamber::One),
+                );
+                k.insert(Item::GlassCharge).unwrap();
+                assert!(k.insert(Item::DryBrick).is_err());
+                assert!(k.insert(Item::DryJar).is_err());
+                k.insert(Item::DryGrass).unwrap();
+                k.insert(Item::Charcoal).unwrap();
+                assert!(k.ignite(rated).is_err());
+                k.insert(input).unwrap();
+                assert!(k.ignite(0).is_err());
+                k.ignite(rated).unwrap();
+                assert!(k.reclaimable_input(3).is_none());
+                for _ in 0..60 {
+                    k.advance(true, false, 20, rated);
+                }
+                assert_eq!(k.vessel, Some(fired));
+                assert!(k.valid());
+                let progress = k.elapsed;
+                for _ in 0..16 {
+                    k.advance(true, false, 20, 0);
+                }
+                assert_eq!(k.elapsed, progress);
+                for _ in 0..300 {
+                    k.advance(true, false, 20, rated);
+                }
+                assert_eq!(k.output_stack(), Some(Stack::new(product, 4)));
+                k.take_output_amount(1);
+                assert_eq!(
+                    k.contents_on_teardown().collect::<Vec<_>>(),
+                    [Stack::new(product, 3), Stack::new(Item::CastingCrucible, 1)]
+                );
+                assert!(k.valid());
+                k.take_output_amount(3);
+                assert_eq!(k.contents_on_teardown().count(), 0);
+                assert!(!k.glass_charge && k.valid());
+            }
+        }
+    }
+
+    #[test]
     fn trial_minerals_require_their_heat_and_copper_returns_its_crucible() {
         let center = BlockPosition([6, 2, 6]);
         let rated = crate::farmstead::RATED_WHEEL_FLOW;
@@ -1816,6 +2105,9 @@ mod tests {
             burning: false,
             tinder: None,
             vessel: None,
+            mold_sets: 0,
+            glass_charge: false,
+            pieces_taken: 0,
             bricks: 0,
             brick_kind: None,
             refractory: false,

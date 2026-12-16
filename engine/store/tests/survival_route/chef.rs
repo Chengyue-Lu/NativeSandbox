@@ -137,7 +137,7 @@ pub(super) fn take_spice(game: &mut Game, at: BlockPosition, item: Item) {
     assert!(count(game, item) > 0);
 }
 
-fn transfer_spice(game: &mut Game, at: BlockPosition, source: InventorySlot) {
+fn open_spice_rack(game: &mut Game, at: BlockPosition) -> (BlockPosition, engine_core::Player) {
     let rack = game
         .survival()
         .unwrap()
@@ -164,6 +164,63 @@ fn transfer_spice(game: &mut Game, at: BlockPosition, source: InventorySlot) {
         .outcomes,
         [Outcome::ChestOpened(rack)]
     );
+    (rack, previous)
+}
+
+#[test]
+fn glass_bottling_consumes_only_real_rack_stock_and_returns_each_cup() {
+    let mut game = camp();
+    let (table, _) = kitchen(&mut game);
+    install_spice_rack(&mut game, table);
+    give(&mut game, Item::GlassBottle, 1);
+    give(&mut game, Item::PeanutOil, 2);
+    fill_spice_rack(&mut game, table, Item::PeanutOil);
+    let (rack, _) = open_spice_rack(&mut game, table);
+    let station = CraftingStation::ChefStorage(rack, kitchen::Fixture::SpiceRack);
+    let click = |s| SurvivalAction::Inventory {
+        station,
+        action: SlotAction::Click(s, false),
+    };
+    let idx = slot(&game, Item::GlassBottle);
+    let before = count(&game, Item::Cup);
+    action(&mut game, click(InventorySlot::Bag(idx)), "");
+    action(&mut game, click(InventorySlot::Container(0)), "");
+    assert_eq!(count(&game, Item::Cup), before + 2);
+    let poured = game.survival().unwrap().crafting().cursor().unwrap();
+    assert_eq!(poured.item, Item::BottledPeanutOil);
+    assert_eq!(poured.seasoning_units(), Some(16));
+    action(&mut game, click(InventorySlot::Container(0)), "");
+    action(&mut game, SurvivalAction::CloseChest(rack), "");
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    assert_eq!(
+        game.survival().unwrap().output_bin(rack).unwrap().slots()[0],
+        Some(poured)
+    );
+    for item in [
+        Item::BottledLightVinegar,
+        Item::BottledSoySauce,
+        Item::BottledAgedVinegar,
+        Item::BottledRiceWine,
+        Item::BottledAnimalOil,
+    ] {
+        give(&mut game, item, 1);
+        fill_spice_rack(&mut game, table, item);
+    }
+    if let Some(dir) = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        WorldStore::open(&dir.join("Glass-spices.sqlite3"))
+            .unwrap()
+            .save(&game)
+            .unwrap();
+    }
+}
+
+fn transfer_spice(game: &mut Game, at: BlockPosition, source: InventorySlot) {
+    let (rack, previous) = open_spice_rack(game, at);
     action(
         game,
         SurvivalAction::Inventory {

@@ -53,6 +53,7 @@ const CAMP_FUEL: &[Item] = &{
 pub(crate) const WATER_CUPS: &[Item] = &[Item::WaterCup, Item::BoiledWaterCup];
 const DIRECT_DISHES: &[(Item, Item, u16)] = &[
     (Item::WaterCup, Item::BoiledWaterCup, CUP_BOIL_SECONDS),
+    (Item::DryGrass, Item::PlantAsh, 12),
     (Item::Potato, Item::BakedPotato, ROAST_SECONDS),
     (Item::Fish, Item::RoastedFish, ROAST_SECONDS),
     (Item::FishMeat, Item::RoastedFish, ROAST_SECONDS),
@@ -132,10 +133,9 @@ pub fn pot_surface_items() -> impl Iterator<Item = Item> {
 }
 
 pub(crate) fn is_hot_meal(item: Item) -> bool {
-    DIRECT_DISHES
-        .iter()
-        .any(|&(input, output, _)| input != Item::WaterCup && output == item)
-        || (!dish_taken_by_hand(item) && POT_DISHES.iter().any(|&(_, output)| output == item))
+    DIRECT_DISHES.iter().any(|&(input, output, _)| {
+        !matches!(input, Item::WaterCup | Item::DryGrass) && output == item
+    }) || (!dish_taken_by_hand(item) && POT_DISHES.iter().any(|&(_, output)| output == item))
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -516,6 +516,7 @@ pub enum CampRackDisplay {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CampCompletion {
+    Ash,
     CupWater,
     PotWater,
     Food,
@@ -939,6 +940,8 @@ impl Campfire {
                 cook.food_batch = None;
                 return Some(if cook.input == Item::WaterCup {
                     CampCompletion::CupWater
+                } else if cook.input == Item::DryGrass {
+                    CampCompletion::Ash
                 } else {
                     CampCompletion::Food
                 });
@@ -1147,6 +1150,9 @@ impl Campfire {
                 Err("Use a cup of boiled water")
             }
             _ if DirectCook::recipe(item).is_some() => {
+                if item == Item::DryGrass && !self.lit {
+                    return Err("点火后再放干草烧灰");
+                }
                 if !self.rack {
                     return Err("先在火堆上装烤架");
                 }
@@ -1163,6 +1169,9 @@ impl Campfire {
                 if item == Item::WaterCup {
                     Ok((Consume, "Water cup placed on cooking rack"))
                 } else {
+                    if item == Item::DryGrass {
+                        return Ok((Consume, "干草已放上烤架"));
+                    }
                     Ok((CampTransfer::AddFood, "Food placed on cooking rack"))
                 }
             }
@@ -1219,17 +1228,24 @@ impl Campfire {
                 pot.elapsed = 0;
                 Ok((Replace(Stack::new(Item::CaneJuiceCup, 1)), "蔗汁已盛回木杯"))
             }
-            item if WATER_CUPS.contains(&item)
+            item if item.is_water_cup()
                 && pot.serving.is_none()
                 && !pot.cane_juice
                 && !pot.animal_fat =>
             {
-                pot.water.fill(stack.item, capacity, true)?;
+                pot.water
+                    .fill(crate::glass::water(stack.item), capacity, true)?;
                 pot.elapsed = 0;
-                Ok((Replace(Stack::new(Item::Cup, 1)), "Water poured into pot"))
+                Ok((
+                    Replace(Stack::new(crate::glass::empty_cup(stack.item), 1)),
+                    "Water poured into pot",
+                ))
             }
-            Item::Cup => Ok((
-                Replace(Stack::new(pot.take_water()?, 1)),
+            Item::Cup | Item::GlassCup => Ok((
+                Replace(Stack::new(
+                    crate::glass::in_cup(stack.item, pot.take_water()?),
+                    1,
+                )),
                 "Cup filled from pot",
             )),
             Item::Waterskin | Item::DurableWaterskin => {
@@ -1569,6 +1585,14 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     for &(input, output, seconds) in DIRECT_DISHES {
         let mut parts = vec![Part::one(Input, input, 1), Part::one(Product, output, 1)];
         let (title, note, stations) = match input {
+            Item::DryGrass => {
+                parts.push(rack.clone());
+                (
+                    "烧草木灰",
+                    "在已点燃的营火烤架上放干草，空手取灰。未点燃时干草仍作引火物。",
+                    &[CampStation::Rack][..],
+                )
+            }
             Item::WaterCup => {
                 parts.push(rack.clone());
                 (
@@ -1972,10 +1996,9 @@ mod tests {
         assert_eq!(roast.len(), 1);
         let roast = roast[0];
         assert_eq!(roast.camp_stations, [CampStation::Rack]);
-        for &(input, product, seconds) in DIRECT_DISHES
-            .iter()
-            .filter(|(input, ..)| !matches!(input, Item::WaterCup | Item::CoarseFlour))
-        {
+        for &(input, product, seconds) in DIRECT_DISHES.iter().filter(|(input, ..)| {
+            !matches!(input, Item::WaterCup | Item::CoarseFlour | Item::DryGrass)
+        }) {
             assert!(roast.uses(input) && roast.gets(product));
             assert!(roast.variants.iter().any(|variant| variant.input == [input]
                 && variant.output.item == product
@@ -2029,6 +2052,40 @@ mod tests {
         }
         assert!(fire.take_down().unwrap().is_empty());
         assert!(fire.valid());
+    }
+
+    #[test]
+    fn glass_ash_respects_tinder_and_pot_water_preserves_glass() {
+        let mut fire = Campfire::new(BlockPosition([0, 1, 0]));
+        let unit = |item| Some(Stack::new(item, 1));
+        fire.use_rack(unit(Item::CookingRack)).unwrap();
+        for item in [Item::Log, Item::DryGrass, Item::FireDrill, Item::DryGrass] {
+            fire.use_item(unit(item)).unwrap();
+        }
+        for _ in 0..12 {
+            fire.tick_second(false);
+        }
+        assert!(fire.valid());
+        assert!(!is_hot_meal(Item::PlantAsh));
+        assert_eq!(
+            fire.use_item(None).unwrap().0,
+            CampTransfer::Take(Stack::new(Item::PlantAsh, 1))
+        );
+        fire.use_item(unit(Item::CeramicPot)).unwrap();
+        // A camp pot boils at least two portions, unlike a stone stove.
+        for _ in 0..2 {
+            assert_eq!(
+                fire.use_item(unit(Item::GlassRawWater)).unwrap().0,
+                CampTransfer::Replace(Stack::new(Item::GlassCup, 1))
+            );
+        }
+        for _ in 0..80 {
+            fire.tick_second(false);
+        }
+        assert_eq!(
+            fire.use_item(unit(Item::GlassCup)).unwrap().0,
+            CampTransfer::Replace(Stack::new(Item::GlassBoiledWater, 1))
+        );
     }
 
     #[test]

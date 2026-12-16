@@ -10,6 +10,7 @@ pub enum Ingredient {
     SelectedSeeds(crate::CropKind, u16),
     Any(&'static [Item]),
     TreeCutting(WoodSpecies),
+    RefractoryMud(u16),
 }
 
 impl Ingredient {
@@ -19,12 +20,15 @@ impl Ingredient {
             Self::SelectedSeeds(_, _) => &[Item::Seeds],
             Self::Any(items) => items,
             Self::TreeCutting(_) => &[Item::TreeCutting],
+            Self::RefractoryMud(_) => &[Item::BrickMud],
         }
     }
 
     pub fn count(self) -> u16 {
         match self {
-            Self::Counted(_, count) | Self::SelectedSeeds(_, count) => count,
+            Self::Counted(_, count)
+            | Self::SelectedSeeds(_, count)
+            | Self::RefractoryMud(count) => count,
             _ => 1,
         }
     }
@@ -35,6 +39,7 @@ impl Ingredient {
                 Stack::seeds(crate::SeedLine::standard(crop), count)
             }
             Self::TreeCutting(species) => Stack::tree_cutting(species, 1),
+            Self::RefractoryMud(n) => Stack::brick_mud(crate::brickwork::BrickKind::Refractory, n),
             _ => Stack::new(self.items()[0], self.count()),
         }
     }
@@ -46,6 +51,10 @@ impl Ingredient {
     pub(crate) fn accepts_kind(self, stack: Stack) -> bool {
         match self {
             Self::SelectedSeeds(crop, _) => stack.seed_line().is_some_and(|line| line.crop == crop),
+            Self::RefractoryMud(_) => {
+                stack.item == Item::BrickMud
+                    && stack.brick_kind() == Some(crate::brickwork::BrickKind::Refractory)
+            }
             Self::TreeCutting(species) => {
                 stack.item == Item::TreeCutting && stack.wood_species() == Some(species)
             }
@@ -495,6 +504,7 @@ pub fn entries_for_profile(
         crate::meal_box::guide_entries(&mut entries);
         crate::grain_sack::guide_entries(&mut entries);
         crate::survival::backpack_guide(&mut entries);
+        crate::glass::guide_entries(&mut entries);
     }
     entries
 }

@@ -389,7 +389,13 @@ impl WorldAudio {
         }
         let mut blocks: Vec<_> = (0..=LAST_BLOCK).map(|_| None).collect();
         for (name, sounds) in manifest.blocks {
-            let state = engine_core::block_state(&name).ok_or("unknown sound block")?;
+            // The 26.3 reference pack predates the stone chest. Keep its
+            // sound key local to the importer, outside the game registry.
+            let state = match name.as_str() {
+                "sandbox:output_bin" => engine_core::content::STONE_BOUND_CHEST,
+                _ => engine_core::block_state(&name)
+                    .ok_or_else(|| format!("unknown sound block {name}"))?,
+            };
             blocks[state as usize] = Some(sounds);
         }
         let mut device = DeviceSinkBuilder::from_default_device()

@@ -4088,7 +4088,8 @@ impl App {
                     || (item == Some(Item::Stick) && self.game.is_stone_age())))
             || (kind == HeldUse::Interact
                 && item.is_some_and(|item| {
-                    matches!(item, Item::Cup | Item::WoodenBucket) || item.is_waterskin()
+                    matches!(item, Item::Cup | Item::GlassCup | Item::WoodenBucket)
+                        || item.is_waterskin()
                 })
                 && self.game.water_target().is_some())
         {
@@ -4559,7 +4560,7 @@ impl App {
             .into_iter()
             .zip([main, off])
             .find_map(|(hand, item)| {
-                (item == Some(Item::Cup)
+                (matches!(item, Some(Item::Cup | Item::GlassCup))
                     || (stone_age
                         && item
                             .is_some_and(|item| item == Item::WoodenBucket || item.is_waterskin())))
@@ -4576,7 +4577,14 @@ impl App {
         let is_cup = |item| {
             matches!(
                 item,
-                Some(Item::Cup | Item::WaterCup | Item::BoiledWaterCup)
+                Some(
+                    Item::Cup
+                        | Item::GlassCup
+                        | Item::GlassRawWater
+                        | Item::GlassBoiledWater
+                        | Item::WaterCup
+                        | Item::BoiledWaterCup
+                )
             )
         };
         if stone_age
@@ -6466,6 +6474,11 @@ fn kiln_hand(main: Option<Item>, off: Option<Item>, sneaking: bool) -> Option<Ha
             | Item::DryJar
             | Item::DryPot
             | Item::DryLargeGrainJar
+            | Item::DryCupMold
+            | Item::DryBottleMold
+            | Item::FiredCupMold
+            | Item::FiredBottleMold
+            | Item::GlassCharge
             | Item::DryBrick,
         )
         | None => Some(if main.is_none() && off.is_some() {
@@ -6545,6 +6558,20 @@ mod kiln_input_tests {
             kiln_hand(Some(Item::Cup), Some(Item::FireDrill), false),
             Some(Hand::Off)
         ));
+        for item in [
+            Item::DryCupMold,
+            Item::DryBottleMold,
+            Item::FiredCupMold,
+            Item::FiredBottleMold,
+            Item::GlassCharge,
+        ] {
+            assert!(matches!(
+                kiln_hand(Some(item), None, true),
+                Some(Hand::Main)
+            ));
+            assert!(matches!(kiln_hand(None, Some(item), true), Some(Hand::Off)));
+            assert!(kiln_hand(Some(item), None, false).is_none());
+        }
         assert!(kiln_hand(None, None, false).is_none());
         assert!(kiln_hand(Some(Item::Log), None, false).is_none());
         assert!(kiln_hand(Some(Item::WetAdobe), Some(Item::FireDrill), true).is_none());

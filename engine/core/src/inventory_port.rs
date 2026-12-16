@@ -201,9 +201,10 @@ impl OutputBin {
         self.is_wooden_box() || self.state() == crate::content::STONE_BOUND_CHEST
     }
 
-    pub fn spice_shelves(&self) -> Option<[Option<crate::content::Item>; 10]> {
-        (self.chef_storage == Some(crate::kitchen::Fixture::SpiceRack))
-            .then(|| std::array::from_fn(|i| self.slots[i].map(|s| s.item)))
+    pub fn spice_shelves(&self) -> Option<[Option<(Item, bool)>; 10]> {
+        (self.chef_storage == Some(crate::kitchen::Fixture::SpiceRack)).then(|| {
+            std::array::from_fn(|i| self.slots[i].map(|s| (s.item, crate::glass::low_fill(s))))
+        })
     }
     pub(crate) fn requires_chef_front(&self) -> bool {
         self.chef_storage.is_some()

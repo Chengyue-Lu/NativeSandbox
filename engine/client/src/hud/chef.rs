@@ -530,7 +530,10 @@ fn spice_filter(l: &Layout) -> Rect {
 
 fn spice_applies(definition: kitchen::Definition, stack: Stack) -> bool {
     definition.needs.iter().any(|need| {
-        need.measure == kitchen::Measure::Seasoning && need.options.contains(&stack.item)
+        need.measure == kitchen::Measure::Seasoning
+            && need
+                .options
+                .contains(&engine_core::glass::flavor(stack.item))
     })
 }
 
@@ -570,7 +573,9 @@ fn draw_spices(
             23.0,
             24.0,
         );
-        canvas.stack(icon, Stack::new(stack.item, 1));
+        let mut icon_stack = stack;
+        icon_stack.count = 1;
+        canvas.stack(icon, icon_stack);
         if let Some(units) = stack.seasoning_units() {
             let caption = (u16::from(units) * stack.count).to_string();
             canvas.text(

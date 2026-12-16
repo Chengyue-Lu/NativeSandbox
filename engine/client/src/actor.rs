@@ -72,6 +72,8 @@ struct Travel {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct HeldItem {
     item: Item,
+    half: bool,
+    layout: Option<[u8; 3]>,
     block: Option<BlockState>,
     sprite: Option<u32>,
 }
@@ -80,6 +82,8 @@ impl HeldItem {
     fn from_stack(stack: Stack) -> Self {
         Self {
             item: stack.item,
+            half: stack.half_serving(),
+            layout: stack.plate_layout(),
             block: stack.block(),
             sprite: if stack.item == Item::Lumber {
                 None
@@ -125,7 +129,7 @@ impl Grip {
     fn update(&mut self, item: Option<HeldItem>, now: Instant, snap: bool) {
         // Sipping empties the same vessel already raised in the hand.
         let emptied = self.item.zip(item).is_some_and(|(old, new)| {
-            (new.item == Item::Cup
+            (matches!(new.item, Item::Cup | Item::GlassCup)
                 && old.item.category() == engine_core::content::ItemCategory::Drink)
                 || (new.item == Item::Bowl && old.item.is_sipped_from_bowl())
         }) && self.gesture(now).drink > 0.0;
@@ -532,7 +536,7 @@ impl Animation {
                     * Mat4::from_rotation_x(-1.78)
                     * Mat4::from_rotation_y(side * 0.17)
                     * Mat4::from_rotation_z(-side * 0.14);
-                let size = if let Some((model, _)) = supported_item_model(item.item) {
+                let size = if let Some((model, _)) = supported_item_model(item) {
                     let support = palm_support(
                         model,
                         engine_core::kitchen::serving_vessel(item.item) == Some(Item::DinnerPlate),
@@ -641,12 +645,16 @@ fn hurt_tints_the_arm_mesh_without_moving_it() {
 
 // World models that sit on the palm need the same orientation and
 // material in the first-person pose and in the shared item renderer.
-fn supported_item_model(item: Item) -> Option<(&'static [crate::mesh::Vertex], u32)> {
-    if item == Item::StoneBoundChest {
+fn supported_item_model(held: HeldItem) -> Option<(&'static [crate::mesh::Vertex], u32)> {
+    if engine_core::glass::VESSELS.contains(&held.item) {
+        let model = crate::mesh::placed_cup_model(held.item.placed_cup()?);
+        return Some((model, model.first()?.layer));
+    }
+    if held.item == Item::StoneBoundChest {
         let model = crate::mesh::stone_chest_model();
         return Some((model, model.first()?.layer));
     }
-    crate::mesh::portable_kitchen_model(item)
+    crate::mesh::portable_kitchen_model(held.item, held.half, held.layout)
 }
 
 const SUPPORTED_BASE_LIFT: f32 = 0.14;
@@ -1783,7 +1791,7 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
         );
         return;
     }
-    if let Some((model, layer)) = supported_item_model(held.item) {
+    if let Some((model, layer)) = supported_item_model(held) {
         let (base, _, extent) = supported_bounds(model);
         vessel_faces(
             faces,
@@ -1794,7 +1802,13 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
                 )
             },
             [1.; 3],
-            |_| layer,
+            |original| {
+                if held.item == Item::FruitCake {
+                    original
+                } else {
+                    layer
+                }
+            },
         );
         return;
     }
@@ -1879,7 +1893,7 @@ mod tests {
 
         faces.clear();
         item_faces(&mut faces, Mat4::IDENTITY, held(Item::StoneBoundChest), 0.2);
-        let (model, layer) = supported_item_model(Item::StoneBoundChest).unwrap();
+        let (model, layer) = supported_item_model(held(Item::StoneBoundChest)).unwrap();
         assert_eq!(model.len(), faces.len() * 6);
         assert!(faces.iter().all(|face| face.tile == layer));
 

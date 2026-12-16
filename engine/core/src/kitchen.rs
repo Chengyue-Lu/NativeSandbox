@@ -240,6 +240,16 @@ fn split_measure(
     let units = stack.seasoning_units().expect("measured seasoning");
     let used = u16::from(units).min(*need) as u8;
     *need -= u16::from(used);
+    if let Some(flavor) = crate::glass::seasoning(stack.item) {
+        let portion = crate::content::Stack::new(flavor, 1)
+            .as_loose_seasoning()
+            .with_seasoning_units(used);
+        return (
+            portion,
+            (used < units).then(|| stack.with_seasoning_units(units - used)),
+            used == units,
+        );
+    }
     if used == units {
         return (stack, None, stack.is_bottled_seasoning());
     }

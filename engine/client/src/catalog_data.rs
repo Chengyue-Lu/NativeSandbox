@@ -544,6 +544,56 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::Cup, "杯子", ""),
             (Item::Bowl, "碗", "Bowl"),
             (Item::GlassBottle, "玻璃瓶", "Glass Bottle"),
+            (Item::GlassCup, "玻璃杯", "玻璃 Glass cup"),
+            (
+                Item::GlassRawWater,
+                "玻璃杯装生水",
+                "玻璃 Raw water in glass",
+            ),
+            (
+                Item::GlassBoiledWater,
+                "玻璃杯装熟水",
+                "玻璃 Boiled water in glass",
+            ),
+            (Item::GlassMilk, "玻璃杯装牛奶", "玻璃 Milk in glass"),
+            (Item::PlantAsh, "草木灰", "玻璃 Plant ash"),
+            (
+                Item::GlassCharge,
+                "装玻璃料坩埚",
+                "玻璃 Glass batch crucible",
+            ),
+            (Item::WetCupMold, "四联湿杯模", "玻璃 Wet cup molds"),
+            (Item::DryCupMold, "四联干杯模", "玻璃 Dry cup molds"),
+            (Item::FiredCupMold, "四联陶杯模", "玻璃 Fired cup molds"),
+            (Item::WetBottleMold, "四联湿瓶模", "玻璃 Wet bottle molds"),
+            (Item::DryBottleMold, "四联干瓶模", "玻璃 Dry bottle molds"),
+            (
+                Item::FiredBottleMold,
+                "四联陶瓶模",
+                "玻璃 Fired bottle molds",
+            ),
+            (Item::BottledSoySauce, "瓶装酱油", "玻璃 Bottled soy sauce"),
+            (
+                Item::BottledLightVinegar,
+                "瓶装清香米醋",
+                "玻璃 Bottled light rice vinegar",
+            ),
+            (
+                Item::BottledAgedVinegar,
+                "瓶装醇厚米醋",
+                "玻璃 Bottled aged rice vinegar",
+            ),
+            (Item::BottledRiceWine, "瓶装料酒", "玻璃 Bottled rice wine"),
+            (
+                Item::BottledPeanutOil,
+                "瓶装花生油",
+                "玻璃 Bottled peanut oil",
+            ),
+            (
+                Item::BottledAnimalOil,
+                "瓶装动物油",
+                "玻璃 Bottled animal oil",
+            ),
             (Item::Waterskin, "水袋", "饮水 皮袋 熟水"),
         ],
     },
@@ -857,7 +907,7 @@ mod tests {
             matching("熟水", Some(4), drinks)
                 .map(|entry| entry.item)
                 .collect::<Vec<_>>(),
-            [Item::BoiledWaterCup],
+            [Item::BoiledWaterCup, Item::GlassBoiledWater],
         );
         assert_eq!(
             matching("iron", Some(1), None)
