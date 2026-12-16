@@ -24,20 +24,20 @@ cargo test --workspace --release --locked
 cargo build --release --locked -p engine-client
 ```
 
-正常入口是 `target/release/engine-client.exe`。默认打开 T0 试玩菜单，试玩存档位于 `worlds/demo`，画面设置保存在 `worlds/demo-video.json`。开发菜单使用 `--developer-menu`，其中保留调试实验入口和 F1 快捷返回。本地打包候选放在各自 worktree 的 `dist/`。指定世界时使用属于本 worktree 的文件。调试世界可用 `--runtime-lab --debug`，用 `control list` 确认会话，多个实例时用 `control --session <ID> status` 选择目标。
+正常入口是 `target/release/engine-client.exe`。默认打开 Native Sandbox 生存试玩菜单，试玩存档位于 `worlds/demo`，画面设置保存在 `worlds/demo-video.json`。开发菜单使用 `--developer-menu`，其中保留调试实验入口和 F1 快捷返回。本地打包候选放在各自 worktree 的 `dist/`。指定世界时使用属于本 worktree 的文件。调试世界可用 `--runtime-lab --debug`，用 `control list` 确认会话，多个实例时用 `control --session <ID> status` 选择目标。
 
-T0 的外部美术绑定按物品或方块 ID 对照共享 [资源清单](../MC_Pixel_Studio/assets/bindings.json)。物品界面优先使用独立图标，缺图标时使用模型的侧上投影。正式出包检查最终图集与模型，缺少可用表现时按物品 ID 报错，并在生成 ZIP 前停止。开发侧可用 `engine-client.exe --check-item-visuals` 复核。换图后正常重建即可。 [登记与格式](../MC_Pixel_Studio/assets/README.md#按-id-绑定游戏资源)
+试玩版的外部美术绑定按物品或方块 ID 对照共享 [资源清单](../MC_Pixel_Studio/assets/bindings.json)。物品界面优先使用独立图标，缺图标时使用模型的侧上投影。正式出包检查最终图集与模型，缺少可用表现时按物品 ID 报错，并在生成 ZIP 前停止。开发侧可用 `engine-client.exe --check-item-visuals` 复核。换图后正常重建即可。 [登记与格式](../MC_Pixel_Studio/assets/README.md#按-id-绑定游戏资源)
 
-### 发布当前 T0 试玩版
+### 发布 Native Sandbox 生存试玩版
 
-确认本轮要交给玩家的 T0 构建后，在该 worktree 运行以下命令。打包生成本地 ZIP，发布步骤更新项目根目录的 [试玩入口](../试玩版/Start.cmd)。
+从集成检出打包。确认工作区测试、同版存读档和物品外观通过后，从项目主线的 `development` 运行发布脚本。`publish-playtest.ps1` 根据脚本所在仓库的父目录定位统一入口，位于其他目录的检出只提供已验收的 ZIP。
 
 ~~~powershell
-pwsh -NoProfile -File ./tools/package-p2.ps1 -StoneAgeDemo
-pwsh -NoProfile -File ./tools/publish-playtest.ps1
+pwsh -NoProfile -File ../MC_Pixel_Studio/tools/package-engine.ps1 -Workspace . -Mode Playtest
+pwsh -NoProfile -File ./tools/publish-playtest.ps1 -PackagePath ./dist/NativeSandbox-Playtest-win-x64.zip
 ~~~
 
-发布脚本也接受 `-PackagePath` 指定已验收的 T0 ZIP。试玩者始终从 `试玩版/Start.cmd` 进入，存档和画面配置在 `试玩版/worlds/`。更新完成后入口会指向新载荷，存档目录继续使用原来的位置。分支自身的验收产物仍从各自 worktree 读取。
+发布脚本也接受 `-PackagePath` 指定其他检出生成的已验收 ZIP。试玩者始终从 `试玩版/Start.cmd` 进入，存档和画面配置在 `试玩版/worlds/`。更新完成后入口指向 `runtime/playtest-<摘要>/engine-client.exe`，存档目录继续使用原来的位置。分支自身的验收产物仍从各自 worktree 读取。
 
 ## 多方块机器
 

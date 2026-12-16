@@ -274,7 +274,7 @@ pub(crate) fn draw(
         &mut canvas,
         layout.rect([28.0, 54.0, 360.0, 16.0]),
         1.16 * s,
-        "T0 石器时代  ·  T1 农耕时代",
+        "生存试玩版  ·  石器、农耕与匠作交接",
         ACTIVE,
     );
     let [x, y, w, h] = layout.rect([28.0, 77.0, 664.0, 1.0]);

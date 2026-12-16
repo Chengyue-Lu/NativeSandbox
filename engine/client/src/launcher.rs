@@ -39,7 +39,7 @@ enum Screen {
     Delete,
 }
 
-const TITLE: &str = "Native Sandbox · Worlds";
+const TITLE: &str = "Native Sandbox · Survival Playtest";
 const LAB_WORLD: &str = "worlds/runtime-lab.sqlite3";
 const PLAY: usize = 0;
 const NEXT_WORLD: usize = 6;
@@ -56,7 +56,7 @@ const DEVELOPER: &[(usize, &str)] = &[
     (5, "Create geology world"),
     (NEXT_WORLD, "Next saved world"),
     (SKIN_OPTION, "Player skin"),
-    (CREATE, "Create Stone Age world"),
+    (CREATE, "Create survival world"),
     (EXIT, "Quit"),
 ];
 

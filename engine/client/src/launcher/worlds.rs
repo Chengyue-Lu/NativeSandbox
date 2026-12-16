@@ -48,7 +48,7 @@ fn fallback_name(path: &Path) -> String {
         .and_then(|rest| rest.split_once('-'))
         .and_then(|(time, _)| time.parse::<u64>().ok())
     {
-        return format!("石器世界 {:04}", id % 10000);
+        return format!("生存世界 {:04}", id % 10000);
     }
     file.into_owned()
 }

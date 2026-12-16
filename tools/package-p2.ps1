@@ -2,25 +2,26 @@ param(
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9-]*$')]
     [string]$BuildName,
     [switch]$RuntimeLab,
-    [switch]$StoneAgeDemo
+    [Alias('StoneAgeDemo')]
+    [switch]$Playtest
 )
 
 $ErrorActionPreference = 'Stop'
-if ($RuntimeLab -and $StoneAgeDemo) {
+if ($RuntimeLab -and $Playtest) {
     throw 'Choose one package mode.'
 }
 if (-not $BuildName) {
     $BuildName = if ($RuntimeLab) {
         'NativeSandbox-RuntimeLab-win-x64'
-    } elseif ($StoneAgeDemo) {
-        'NativeSandbox-T0-Demo-win-x64'
+    } elseif ($Playtest) {
+        'NativeSandbox-Playtest-win-x64'
     } else {
         'NativeSandbox-P2-win-x64'
     }
 }
 $launch = if ($RuntimeLab) {
     '"%~dp0engine-client.exe" --runtime-lab %*'
-} elseif ($StoneAgeDemo) {
+} elseif ($Playtest) {
     '"%~dp0engine-client.exe"'
 } else {
     'if "%~1"=="" ("%~dp0engine-client.exe" --developer-menu) else ("%~dp0engine-client.exe" %*)'
@@ -40,7 +41,7 @@ $notices = Join-Path $package 'licenses'
 Push-Location -LiteralPath $workspace
 $previousVisualProfile = $env:MC_PIXEL_CHECK_PROFILE
 try {
-    $env:MC_PIXEL_CHECK_PROFILE = if ($StoneAgeDemo) { 't0' } else { 'dev' }
+    $env:MC_PIXEL_CHECK_PROFILE = if ($Playtest) { 'playtest' } else { 'dev' }
     cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]' build --release --locked --target $architecture -p engine-client
     if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed' }
     $client = Join-Path $workspace "target\$architecture\release\engine-client.exe"
@@ -89,9 +90,9 @@ exit /b %NativeSandboxExit%
 
 另开实验存档可运行 Start.cmd --world worlds\review.sqlite3。
 "@
-    } elseif ($StoneAgeDemo) {
+    } elseif ($Playtest) {
         @"
-# Native Sandbox · 石器与农耕试玩版 · Windows x64
+# Native Sandbox · 生存试玩版 · Windows x64
 
 解压整个文件夹，双击 Start.cmd。选择「新建世界」，输入名称和种子，种子留空则随机，再选择「创建并进入」。
 试玩存档位于 worlds\demo。回到世界菜单后可继续当前世界，也可以再建一个新世界。
@@ -101,7 +102,9 @@ L 打开任务书，M 打开大地图，Tab 查世界与体感，F5 保存。Esc
 任务卡上点选物品，R 查获取，U 查用途，Esc 回到原卡。
 在暂停菜单打开本世界的作弊模式后，对背包右侧图鉴物品按住 Shift 并左键点击，可直接领取一件。
 石器时代在闭合圈舍首次驯养、完成小窑干烧并等首件陶器冷却可取，三项齐备后开放农耕时代。
-农耕时代可以先做仓储、水力或灌溉。把农产存进粮柜或带盖大陶罐，给已播田地实际喷水，再从独立水力工位领出成品。三项顺序不限，集齐后开放 T2 交接页。采矿、囤矿与筑坝都是选做。
+农耕时代可以从仓储、灌溉、水力和窑场分别发展。五项工业化准备达成后，自动开放匠作交接页。
+将 64 份净粮同时存入粮柜或带盖大罐，收获本茬经阀受灌的成熟作物，从水力石磨领出粗麦粉，从大陶窑取出砖或带盖大罐，从砖砌大炭坑取炭。顺序不限。
+放好双格厨台后，可在任务书查看独立厨房章节。厨房、筑坝和采矿均不影响农耕结业。
 
 本机使用的资源在打包时从项目的 MC_Pixel_Studio/assets 嵌入客户端。默认使用固定的 26.3 原版贴图，缺项使用项目内置素材。请按 Minecraft 使用条款保留原版资源的本地使用范围。
 "@

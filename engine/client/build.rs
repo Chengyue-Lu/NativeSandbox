@@ -905,7 +905,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed={PROFILE_VAR}");
     let strict = match env::var(PROFILE_VAR).as_deref().unwrap_or("dev") {
         "dev" => false,
-        "t0" => true,
+        "playtest" | "t0" => true,
         other => panic!("unknown visual profile {other}"),
     };
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output path"));

@@ -3,13 +3,13 @@ param([string]$PackagePath)
 $ErrorActionPreference = 'Stop'
 $workspace = Split-Path -Parent $PSScriptRoot
 $project = Split-Path -Parent $workspace
-$archiveName = 'NativeSandbox-T0-Demo-win-x64.zip'
+$archiveName = 'NativeSandbox-Playtest-win-x64.zip'
 if (-not $PackagePath) {
     $PackagePath = Join-Path $workspace "dist/$archiveName"
 }
 $source = Get-Item -LiteralPath $PackagePath
 if ($source.PSIsContainer) {
-    throw 'Select a packaged T0 ZIP file.'
+    throw 'Select a packaged Native Sandbox playtest ZIP file.'
 }
 
 $release = New-Item -ItemType Directory -Path (Join-Path $project '试玩版') -Force
@@ -30,7 +30,7 @@ try {
     $archive = Join-Path $stage.FullName $archiveName
     Copy-Item -LiteralPath $source.FullName -Destination $archive
     $hash = (Get-FileHash -LiteralPath $archive).Hash
-    $version = 't0-' + $hash.Substring(0, 16).ToLowerInvariant()
+    $version = 'playtest-' + $hash.Substring(0, 16).ToLowerInvariant()
     $installed = Join-Path $runtime.FullName $version
     $sealedArchive = Join-Path $installed $archiveName
 
@@ -38,7 +38,7 @@ try {
     Expand-Archive -LiteralPath $archive -DestinationPath $unpacked
     $package = @(Get-ChildItem -LiteralPath $unpacked -Force)
     if ($package.Count -ne 1 -or -not $package[0].PSIsContainer) {
-        throw 'The T0 ZIP should contain one top-level package directory.'
+        throw 'The playtest ZIP should contain one top-level package directory.'
     }
     $packagePath = $package[0].FullName
     $client = Join-Path $packagePath 'engine-client.exe'
@@ -49,7 +49,7 @@ try {
     $launch = Get-Content -LiteralPath $launchPath -Raw -Encoding ascii
     $entry = '(?m)^"%~dp0engine-client\.exe"\r?$'
     if ($launch -notmatch $entry) {
-        throw 'The package must use the T0 playtest launcher.'
+        throw 'The package must use the playtest launcher.'
     }
 
     if (-not (Test-Path -LiteralPath $installed)) {
