@@ -532,7 +532,17 @@ impl Animation {
                     * Mat4::from_rotation_x(-1.78)
                     * Mat4::from_rotation_y(side * 0.17)
                     * Mat4::from_rotation_z(-side * 0.14);
-                let size = if livestock_item_model(item.item).is_some() {
+                let size = if let Some((model, _)) = crate::mesh::portable_kitchen_model(item.item)
+                {
+                    let support = kitchen_support(
+                        model, side, aspect, position, dip, windup, strike, use_item,
+                    );
+                    let pole = position + Vec3::new(side * 0.14, -0.17, -0.12);
+                    (shoulder, elbow) =
+                        reach_joints(shoulder, elbow, position, pole, support.wrist);
+                    grip = support.grip;
+                    support.size
+                } else if livestock_item_model(item.item).is_some() {
                     grip = Mat4::from_translation(Vec3::new(
                         side * (0.43 - 0.14 * strike) + self.sway[0],
                         -0.38 - 0.34 * dip + self.sway[1],
@@ -620,6 +630,64 @@ fn hurt_tints_the_arm_mesh_without_moving_it() {
         animation.hurt_tint(at + std::time::Duration::from_millis(380)),
         0.0
     );
+}
+
+const KITCHEN_BASE_LIFT: f32 = 0.14;
+
+struct KitchenSupport {
+    grip: Mat4,
+    wrist: Vec3,
+    size: f32,
+}
+
+fn kitchen_bounds(model: &[crate::mesh::Vertex]) -> (Vec3, Vec3, f32) {
+    let [lo, hi] = crate::mesh::mesh_bounds(model).map(Vec3::from);
+    let base = Vec3::new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5);
+    let span = hi - lo;
+    (base, span, span.max_element().max(1.))
+}
+
+// Put the utensil base on top of the palm. A low board tips towards the
+// camera to expose its working surface. Tall pots stay close to upright.
+// Derive the elbow from that contact point rather than rotating the load
+// through the forearm. Only the first-person camera uses this pose.
+fn kitchen_support(
+    model: &[crate::mesh::Vertex],
+    side: f32,
+    aspect: f32,
+    shoulder: Vec3,
+    dip: f32,
+    windup: f32,
+    strike: f32,
+    use_item: f32,
+) -> KitchenSupport {
+    let (_, span, extent) = kitchen_bounds(model);
+    let height = span.y / extent;
+    let framing = (aspect / 1.42).clamp(0.5, 1.);
+    let size = (0.37 - height * 0.045) * framing.sqrt();
+    let tilt = 0.08 + 0.32 * (1. - height) + 0.06 * use_item - 0.10 * strike;
+    let facing =
+        Mat4::from_rotation_x(tilt) * Mat4::from_rotation_y(PI - side * (0.34 + 0.13 * strike));
+    let rest = Vec3::new(side * 0.55, -0.635, -0.53);
+    let motion = shoulder - rest;
+    let base = Vec3::new(
+        side * (0.48 * framing - 0.06 * strike),
+        -0.259 - 0.105 * height,
+        -1.02,
+    ) + Vec3::new(
+        motion.x * 0.86,
+        motion.y * 0.80 - 0.12 * dip + 0.018 * windup,
+        motion.z * 0.68,
+    );
+    // The socket sits inside the hand. A taller, level load needs more palm
+    // under its center than a flat tray that already tips down at the rim.
+    let palm_depth = 0.064 - 0.020 * height;
+    let wrist = base + Vec3::new(side * 0.035, -palm_depth, 0.058);
+    let grip = Mat4::from_translation(base)
+        * facing
+        * Mat4::from_translation(-Vec3::Y * (KITCHEN_BASE_LIFT * size))
+        * Mat4::from_rotation_y(-HELD_VESSEL_TURN);
+    KitchenSupport { grip, wrist, size }
 }
 
 fn first_person_item(side: f32, equip: f32, swing: f32, sway: [f32; 2], aspect: f32) -> Mat4 {
@@ -1689,13 +1757,15 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
         return;
     }
     if let Some((model, layer)) = crate::mesh::portable_kitchen_model(held.item) {
-        let [lo, hi] = crate::mesh::mesh_bounds(model).map(Vec3::from);
-        let base = Vec3::new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5);
-        let extent = (hi - lo).max_element().max(1.);
+        let (base, _, extent) = kitchen_bounds(model);
         vessel_faces(
             faces,
             model,
-            |p| joint.transform_point3(((Vec3::from(p) - base) / extent + Vec3::Y * 0.14) * size),
+            |p| {
+                joint.transform_point3(
+                    ((Vec3::from(p) - base) / extent + Vec3::Y * KITCHEN_BASE_LIFT) * size,
+                )
+            },
             [1.; 3],
             |_| layer,
         );

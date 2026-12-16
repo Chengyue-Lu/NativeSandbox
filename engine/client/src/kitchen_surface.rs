@@ -30,7 +30,7 @@ pub(super) fn has_model(item: Item) -> bool {
 }
 
 /// A carried fixture uses its own north-facing geometry, never the atlas as
-/// a flat texture. Loose accessories use the same palette as the kitchen table.
+/// a flat texture. Loose parts and food share the mounted stove / dining palette.
 /// Return unseated geometry so the grip supplies the transform in either hand.
 pub(crate) fn portable(item: Item) -> Option<(&'static [Vertex], u32)> {
     use engine_core::{HorizontalFacing, content::KITCHEN_TABLE, kitchen::Fixture};
@@ -60,7 +60,8 @@ pub(crate) fn portable(item: Item) -> Option<(&'static [Vertex], u32)> {
     if !has_model(item) {
         return None;
     }
-    Some((mesh(item)?, table_layer()))
+    let palette = Fixture::Grill.state(HorizontalFacing::North);
+    Some((mesh(item)?, crate::materials::face_layer(palette, 0)))
 }
 
 fn seat(out: &mut Vec<Vertex>, model: &[Vertex], layer: u32, dx: f32, dy: f32) {
