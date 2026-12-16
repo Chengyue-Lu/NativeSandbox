@@ -98,7 +98,6 @@ impl Fixture {
     pub fn cooks(self) -> bool {
         matches!(self.role(), Role::Fixed | Role::Worktop | Role::Independent)
             && !matches!(self, Self::DiningTable | Self::Pot)
-            || self == Self::Cabinet
     }
     pub fn accessible(self) -> bool {
         matches!(self.role(), Role::Fixed | Role::Worktop | Role::Independent)

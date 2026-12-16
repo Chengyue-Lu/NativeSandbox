@@ -1278,9 +1278,9 @@ impl Service {
         world: &World<DenseSection>,
         at: BlockPosition,
     ) -> Option<BlockPosition> {
-        let f = super::Fixture::at(world, at).filter(|f| f.cooks())?;
+        super::Fixture::at(world, at).filter(|f| f.cooks())?;
         let attached = Connection::from_fixture(world, at);
-        if f == super::Fixture::Cabinet || !attached.devices.iter().any(|d| d.at == at) {
+        if !attached.devices.iter().any(|d| d.at == at) {
             return Some(at);
         }
         if attached.conflicted() {

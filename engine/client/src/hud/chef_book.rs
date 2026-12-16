@@ -317,7 +317,9 @@ fn basics(ch: Chapter, filter: &str) -> Vec<kitchen::PrepRecipe> {
     let has = |v: &str| crate::catalog_data::normalize(v).contains(&needle);
     kitchen::PrepRecipe::all()
         .filter(|r| {
-            (matches!(r.fixture(), Fermenter | Brewery | AgingRack) == (ch == Chapter::Brewing))
+            let fermented = matches!(r.fixture(), Fermenter | Brewery)
+                || r.operation() == kitchen::PrepOperation::Age;
+            (fermented == (ch == Chapter::Brewing))
                 && (has(name(r.product()))
                     || has(r.fixture().label())
                     || has(r.operation().label())
@@ -907,6 +909,18 @@ pub(super) fn draw_book(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cooling_stays_in_basics_even_when_it_shares_a_shelf_with_cheese() {
+        let entries = basics(Chapter::Basics, "汤冻");
+        assert_eq!(entries.len(), 5);
+        assert!(
+            entries
+                .iter()
+                .all(|r| r.fixture() == kitchen::Fixture::AgingRack)
+        );
+        assert!(basics(Chapter::Brewing, "汤冻").is_empty());
+        assert!(basics(Chapter::Brewing, "熟成架").contains(&kitchen::PrepRecipe::Aging));
+    }
     #[test]
     fn labels_follow_the_actual_recipe_variant() {
         for &r in Recipe::ALL {

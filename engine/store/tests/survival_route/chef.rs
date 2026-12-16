@@ -1624,6 +1624,62 @@ fn complete_preparation(game: &mut Game, at: BlockPosition) {
 }
 
 #[test]
+fn cabinet_only_stores_food_and_cooling_uses_a_separate_aging_rack() {
+    let mut game = camp();
+    let (table, _) = kitchen(&mut game);
+    let cabinet = table.checked_offset([0, 0, -1]).unwrap();
+    place(&mut game, cabinet, Item::KitchenCabinet);
+    aim_down(&mut game, cabinet);
+    let top = game.aim().unwrap();
+    assert_eq!(top.face, [0, 1, 0]);
+    let reply = game.step(
+        Motion::default(),
+        &[Action::Survival(SurvivalAction::OpenChest(cabinet))],
+    );
+    assert!(!matches!(
+        reply.outcomes.as_slice(),
+        [Outcome::ChestOpened(_)]
+    ));
+    let board = cabinet.checked_offset([0, 1, 0]).unwrap();
+    place(&mut game, board, Item::KitchenPrepBoard);
+    let player = game.survival().unwrap();
+    assert_eq!(player.chef_staging_slots(game.world(), table).len(), 30);
+    assert_eq!(player.kitchen_owner(game.world(), cabinet), None);
+    assert_eq!(player.kitchen_owner(game.world(), board), Some(table));
+    assert_eq!(player.output_bin(cabinet).unwrap().slots().len(), 20);
+    let rack = BlockPosition([9, 1, 9]);
+    place(&mut game, rack, Item::KitchenAgingRack);
+    let bowls = count(&game, Item::Bowl);
+    give(&mut game, Item::MeatSoup, 1);
+    let bag_slot = slot(&game, Item::MeatSoup);
+    action(
+        &mut game,
+        SurvivalAction::ChefPrep {
+            at: cabinet,
+            action: kitchen::PrepAction::Put {
+                bag_slot,
+                all: false,
+            },
+        },
+        "这里没有备料工位",
+    );
+    assert_eq!(count(&game, Item::MeatSoup), 1);
+    let start = game.tick();
+    start_prep(&mut game, rack, kitchen::PrepRecipe::SoupJelly);
+    // The tick that applies Operate also advances the batch.
+    let ready = |g: &Game| g.survival().unwrap().chef_preparation(rack).unwrap().ready;
+    advance(&mut game, 1198);
+    assert_eq!(game.tick() - start, 1199);
+    assert!(!ready(&game));
+    advance(&mut game, 1);
+    assert_eq!(game.tick() - start, 1200);
+    assert!(ready(&game));
+    complete_preparation(&mut game, rack);
+    assert_eq!(count(&game, Item::StockJelly), 1);
+    assert_eq!(count(&game, Item::Bowl), bowls + 1);
+}
+
+#[test]
 fn kitchen_makes_starter_vinegar_stock_and_burger_sauce_through_real_devices() {
     use kitchen::PrepRecipe as Prep;
     let mut game = camp();

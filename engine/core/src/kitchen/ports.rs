@@ -11,6 +11,7 @@ use crate::content::Item;
 pub enum PortKind {
     Food,
     Liquid,
+    Main,
     Fuel,
     Vessel,
     Tool,
@@ -23,6 +24,7 @@ impl PortKind {
         match self {
             Self::Food => "食材",
             Self::Liquid => "液料",
+            Self::Main => "主料",
             Self::Fuel => "燃料",
             Self::Vessel => "盛器",
             Self::Tool => "滤布",
@@ -60,6 +62,8 @@ impl Port {
         };
         let kind = match (filter, hint) {
             (Accept::Fuel, _) => PortKind::Fuel,
+            // Cheese and stock occupy the same shelf, irrespective of the container.
+            (Accept::Specific(_), _) if site == Some(Fixture::AgingRack) => PortKind::Main,
             (_, Some(FilterCloth)) => PortKind::Tool,
             (_, Some(Bowl | DinnerPlate | Cup | BakingTray | Ramekin)) => PortKind::Vessel,
             (_, Some(YeastStarter | BrewStarter)) => PortKind::Starter,
@@ -359,6 +363,7 @@ impl Inlet<'_> {
             PortKind::Filling,
             PortKind::Food,
             PortKind::Liquid,
+            PortKind::Main,
             PortKind::Starter,
             PortKind::Tool,
             PortKind::Fuel,
@@ -503,6 +508,32 @@ mod tests {
         assert!(plan.accepts(&base, &ports[1], &sample(&ports[1])));
         assert!(!plan.accepts(&base, &ports[2], &sample(&ports[1])));
         assert_eq!(Inlet::Idle(Some(Fixture::Rolling)).ports(&[]).len(), 2);
+    }
+    #[test]
+    fn one_shelf_accepts_cheese_or_stock_but_a_cabinet_has_no_prep_slots() {
+        assert!(Inlet::Idle(Some(Fixture::Cabinet)).ports(&[]).is_empty());
+        let form = Inlet::Idle(Some(Fixture::AgingRack));
+        let ports = form.ports(&[]);
+        assert_eq!(ports.len(), 1);
+        let well = &ports[0];
+        assert_eq!(well.kind, PortKind::Main);
+        assert_eq!(well.hint, None);
+        assert!(!form.accepts(&[], well, &raw_unit(Item::BoiledWaterCup)));
+        for item in [
+            Item::FreshCheese,
+            Item::MeatSoup,
+            Item::ChickenStock,
+            Item::BeefStock,
+            Item::PorkStock,
+            Item::MuttonStock,
+        ] {
+            let mut slots = vec![];
+            place(form, &mut slots, raw_unit(item));
+            let loaded = form.ports(&slots);
+            assert_eq!(loaded.len(), 1);
+            assert_eq!(loaded[0].source, Some(0));
+            assert!(!form.accepts(&slots, &loaded[0], &raw_unit(item)));
+        }
     }
     #[test]
     fn every_prep_has_a_visible_cell_per_material_including_tools_and_fuel() {

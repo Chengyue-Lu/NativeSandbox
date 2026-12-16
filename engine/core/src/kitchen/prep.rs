@@ -102,11 +102,11 @@ preparations! {
     BeefStock, Stew, 1040, [Beef*2,BoiledWaterCup*3], [BeefStock*2,RoastedMeat*2], [];
     PorkStock, Stew, 1040, [Pork*2,BoiledWaterCup*3], [PorkStock*2,RoastedMeat*2], [];
     MuttonStock, Stew, 1040, [Mutton*2,BoiledWaterCup*3], [MuttonStock*2,RoastedMeat*2], [];
-    ChickenJelly, Cabinet, 1200, [ChickenStock*1], [StockJelly*1], [];
-    BeefJelly, Cabinet, 1200, [BeefStock*1], [StockJelly*1], [];
-    PorkJelly, Cabinet, 1200, [PorkStock*1], [StockJelly*1], [];
-    MuttonJelly, Cabinet, 1200, [MuttonStock*1], [StockJelly*1], [];
-    SoupJelly, Cabinet, 1200, [MeatSoup*1], [StockJelly*1], [];
+    ChickenJelly, AgingRack, 1200, [ChickenStock*1], [StockJelly*1], [];
+    BeefJelly, AgingRack, 1200, [BeefStock*1], [StockJelly*1], [];
+    PorkJelly, AgingRack, 1200, [PorkStock*1], [StockJelly*1], [];
+    MuttonJelly, AgingRack, 1200, [MuttonStock*1], [StockJelly*1], [];
+    SoupJelly, AgingRack, 1200, [MeatSoup*1], [StockJelly*1], [];
     CookedHam, Grill, 700, [SaltedPork*1], [CookedHam*1], [];
     PotatoStarch, TofuPress, 750, [PotatoSlurry*1], [PotatoStarch*1], [FilterCloth];
     ScallionOil, Grill, 180, [SpringOnion*1,PeanutOil*1], [ScallionOil*2], [];
@@ -788,7 +788,7 @@ pub(crate) fn guide(entries: &mut Vec<Entry>) {
         let mut entry =
             Entry::from_rule(Method::Processing, "在厨具备料", "kitchen/prep.rs", parts);
         entry.ticks = u16::try_from(rule.ticks).ok();
-        entry.note = "在设备面板选择工序，再备齐实际用量。";
+        entry.note = "放入原料后，按匹配的工序加工。";
         entries.push(entry);
     }
 }
