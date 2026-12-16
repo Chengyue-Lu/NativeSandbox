@@ -45,6 +45,8 @@ pub enum Worksite {
     Stew,
     Steam,
     Pan,
+    Skewers,
+    Basin,
     Oven,
 }
 
@@ -55,11 +57,25 @@ impl Worksite {
             Self::Board => Some(Fixture::Board),
             Self::Rolling => Some(Fixture::Rolling),
             Self::Stew | Self::Steam => Some(Fixture::Stew),
-            Self::Pan => Some(Fixture::Grill),
+            Self::Pan | Self::Skewers => Some(Fixture::Grill),
+            Self::Basin => Some(Fixture::Bowl),
             Self::Oven => Some(Fixture::Oven),
         }
     }
 
+    pub const fn hot(self) -> bool {
+        matches!(
+            self,
+            Self::Pan | Self::Stew | Self::Steam | Self::Oven | Self::Skewers
+        )
+    }
+    pub const fn mount(self) -> Option<super::GrillMount> {
+        match self {
+            Self::Pan => Some(super::GrillMount::Pan),
+            Self::Skewers => Some(super::GrillMount::Skewers),
+            _ => None,
+        }
+    }
     pub fn item(self) -> Item {
         self.fixture().map_or(Item::KitchenTable, Fixture::item)
     }
@@ -75,6 +91,8 @@ pub enum Beat {
     HeatHigh,
     Steam,
     Bake,
+    BakeLow,
+    BakeHigh,
     Add,
     Turn,
     Brush,
@@ -93,7 +111,9 @@ impl Beat {
             Self::HeatMedium => "调中火",
             Self::HeatHigh => "调大火",
             Self::Steam => "上屉蒸制",
-            Self::Bake => "开始烘烤",
+            Self::Bake => "中档烘烤",
+            Self::BakeLow => "低档烘烤",
+            Self::BakeHigh => "高档烘烤",
             Self::Add => "添料",
             Self::Turn => "翻面",
             Self::Brush => "刷酱",
@@ -116,6 +136,9 @@ pub enum CutStyle {
 impl CutStyle {
     pub fn for_item(self, item: Option<Item>) -> &'static str {
         match (item, self) {
+            (Some(Item::DirectDough), Self::Slice) => "切宽面",
+            (Some(Item::DirectDough), Self::Shred) => "切面条",
+            (Some(Item::Garlic | Item::DriedChili), Self::Dice) => "切碎",
             (Some(Item::Tomato), Self::Dice) => "切碎",
             (Some(Item::Tomato), Self::Slice) => "切块",
             (Some(Item::CleanedWholeFish), Self::Slice) => "划刀",
@@ -136,6 +159,7 @@ impl CutStyle {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CutSpec {
     pub(crate) accepts: &'static [Item],
+    pub(crate) count: usize,
     style: CutStyle,
 }
 
@@ -197,6 +221,37 @@ pub enum PreparationState {
     CaramelCup,
     FilledCustard,
     SteamedCustard,
+    CookedGrains,
+    FlourSlurry,
+    CurryTopping,
+    PotatoCurry,
+    BoiledWideNoodles,
+    SkeweredMeat,
+    FishGlaze,
+    Shortcrust,
+    PieShell,
+    SweetApples,
+    ApplePieRaw,
+    CrumbCrust,
+    CheesecakeBatter,
+    CheesecakeRaw,
+    CakeBatter,
+    CakeBase,
+    ShepherdFilling,
+    ShepherdPieRaw,
+    PizzaRound,
+    PizzaRaw,
+    ThinSheet,
+    SealedDumplings,
+    ScallionRoll,
+    PancakeRaw,
+    MeatCrumbles,
+    SeasonedBowl,
+    SlicedNoodles,
+    WideNoodles,
+    BeanMeatSauce,
+    HotOil,
+    ToppedNoodles,
 }
 impl PreparationState {
     pub fn label(self) -> &'static str {
@@ -232,6 +287,37 @@ impl PreparationState {
             Self::CaramelCup => "挂焦糖的烤盅",
             Self::FilledCustard => "蛋奶布丁生坯",
             Self::SteamedCustard => "待倒扣布丁",
+            Self::CookedGrains => "焖饭",
+            Self::FlourSlurry => "粉浆",
+            Self::CurryTopping => "咖喱浇头",
+            Self::PotatoCurry => "土豆咖喱浇头",
+            Self::BoiledWideNoodles => "捞出宽面",
+            Self::SkeweredMeat => "穿好的肉串",
+            Self::FishGlaze => "糖醋芡汁",
+            Self::Shortcrust => "油酥面团",
+            Self::PieShell => "派底与派盖",
+            Self::SweetApples => "糖拌苹果",
+            Self::ApplePieRaw => "派坯",
+            Self::CrumbCrust => "饼屑底",
+            Self::CheesecakeBatter => "乳酪糊",
+            Self::CheesecakeRaw => "乳酪糕坯",
+            Self::CakeBatter => "蛋糕糊",
+            Self::CakeBase => "冷却糕体",
+            Self::ShepherdFilling => "收干肉馅",
+            Self::ShepherdPieRaw => "覆泥派坯",
+            Self::PizzaRound => "披萨饼底",
+            Self::PizzaRaw => "铺料面饼",
+            Self::ThinSheet => "薄面皮",
+            Self::SealedDumplings => "封口小笼包",
+            Self::ScallionRoll => "葱油卷",
+            Self::PancakeRaw => "葱油饼坯",
+            Self::MeatCrumbles => "肉臊",
+            Self::SeasonedBowl => "红油碗底",
+            Self::SlicedNoodles => "切面生条",
+            Self::WideNoodles => "宽面生条",
+            Self::BeanMeatSauce => "肉酱",
+            Self::HotOil => "热油",
+            Self::ToppedNoodles => "铺料宽面",
         }
     }
 }
@@ -273,7 +359,11 @@ const fn heat(beat: Beat, at_ms: Option<u32>) -> Step {
 
 const fn cut(accepts: &'static [Item], style: CutStyle) -> Step {
     Step {
-        cut: Some(CutSpec { accepts, style }),
+        cut: Some(CutSpec {
+            accepts,
+            style,
+            count: 1,
+        }),
         ..act(Beat::Cut)
     }
 }
@@ -402,6 +492,19 @@ pub enum Recipe {
     CaramelPudding,
     HomestyleTofu,
     TofuSoup,
+    BeefCurryRice,
+    CuminLamb,
+    SweetSourFish,
+    ApplePie,
+    Cheesecake,
+    FruitCake,
+    ShepherdsPie,
+    Pizza,
+    SoupDumplings,
+    ScallionPancake,
+    DanDanNoodles,
+    ZhajiangNoodles,
+    OilSplashedNoodles,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -413,6 +516,12 @@ pub enum Finish {
     TofuPlating,
     StockAndNoodles,
     WithinPhase(u32),
+    AgedVinegar,
+    CurryAtEdge,
+    TwoFruitTopping,
+    SeasonBeforeBoiling,
+    GarnishWhileSimmering,
+    HotOilFinish,
     FinishAfterTake(u32),
 }
 
@@ -444,6 +553,7 @@ pub(super) const FISH_BROTH: &[Item] = &[
     Item::PorkStock,
     Item::MuttonStock,
 ];
+mod kitchen_menu;
 mod simmer;
 const FRUIT: &[Item] = &[Item::Apple, Item::Strawberry, Item::Watermelon];
 
@@ -479,12 +589,36 @@ impl Recipe {
         Self::CaramelPudding,
         Self::HomestyleTofu,
         Self::TofuSoup,
+        Self::BeefCurryRice,
+        Self::CuminLamb,
+        Self::SweetSourFish,
+        Self::ApplePie,
+        Self::Cheesecake,
+        Self::FruitCake,
+        Self::ShepherdsPie,
+        Self::Pizza,
+        Self::SoupDumplings,
+        Self::ScallionPancake,
+        Self::DanDanNoodles,
+        Self::ZhajiangNoodles,
+        Self::OilSplashedNoodles,
     ];
 
+    pub const fn mixing_options(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::SweetSourRibs => Some(("调汁留一份醋", "两份同调")),
+            Self::BeefCurryRice => Some(("留到收汁", "随汤倒浆")),
+            Self::DanDanNoodles => Some(("留一份红油", "两份同调")),
+            _ => None,
+        }
+    }
     pub const fn product_line(self) -> Option<Item> {
         match self {
             Self::CenturyEggTofu | Self::HomestyleTofu | Self::TofuSoup => Some(Item::Tofu),
-            Self::LanzhouBeefNoodles => Some(Item::HandmadeNoodles),
+            Self::LanzhouBeefNoodles
+            | Self::DanDanNoodles
+            | Self::ZhajiangNoodles
+            | Self::OilSplashedNoodles => Some(Item::HandmadeNoodles),
             _ => None,
         }
     }
@@ -512,6 +646,19 @@ impl Recipe {
             Self::CaramelPudding => simmer::PUDDING,
             Self::HomestyleTofu => simmer::TOFU,
             Self::TofuSoup => simmer::SOUP,
+            Self::BeefCurryRice => kitchen_menu::BEEF_CURRY_RICE,
+            Self::CuminLamb => kitchen_menu::CUMIN_LAMB,
+            Self::SweetSourFish => kitchen_menu::SWEET_SOUR_FISH,
+            Self::ApplePie => kitchen_menu::APPLE_PIE,
+            Self::Cheesecake => kitchen_menu::CHEESECAKE,
+            Self::FruitCake => kitchen_menu::FRUIT_CAKE,
+            Self::ShepherdsPie => kitchen_menu::SHEPHERDS_PIE,
+            Self::Pizza => kitchen_menu::PIZZA,
+            Self::SoupDumplings => kitchen_menu::SOUP_DUMPLINGS,
+            Self::ScallionPancake => kitchen_menu::SCALLION_PANCAKE,
+            Self::DanDanNoodles => kitchen_menu::DAN_DAN_NOODLES,
+            Self::ZhajiangNoodles => kitchen_menu::ZHAJIANG_NOODLES,
+            Self::OilSplashedNoodles => kitchen_menu::OIL_SPLASHED_NOODLES,
             Self::GrainBeanBowl => {
                 const {
                     daily(
@@ -1107,6 +1254,10 @@ impl Recipe {
     }
 
     pub fn routine_variant(self) -> Option<Definition> {
+        if self == Self::BeefCurryRice {
+            return Some(kitchen_menu::CURRY_FROM_STEW);
+        }
+
         (self == Self::HainanChickenRice).then_some(
             const {
                 let mut definition = daily(
@@ -1159,6 +1310,9 @@ pub fn can_cut_raw(item: Item) -> bool {
             | Item::BeefBrisket
             | Item::CleanedWholeFish
             | Item::RawChicken
+            | Item::Mutton
+            | Item::Onion
+            | Item::CookedHam
             | Item::WhiteMushroom
             | Item::Tomato
             | Item::Tofu

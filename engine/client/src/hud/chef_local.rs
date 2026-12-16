@@ -155,8 +155,7 @@ pub(super) fn choices(
                     dev.fixture == kind
                         && dev.at == at
                         && (rule.site != kitchen::Worksite::Steam || dev.steamer)
-                        && (rule.site != kitchen::Worksite::Pan
-                            || dev.grill == Some(kitchen::GrillMount::Pan))
+                        && rule.site.mount().is_none_or(|m| dev.grill == Some(m))
                 })
             {
                 continue;
@@ -226,10 +225,22 @@ pub(super) fn choices(
                     Process::GlazePork => "化糖",
                     Process::HeatStock => "热牛汤",
                     Process::TofuBroth => "煮菇汤",
+                    Process::Slurry => "调粉浆",
+                    Process::FinishStew => "原汤收浓",
+                    Process::RollPizza => "擀面饼",
+                    Process::ThinSheet => "擀薄皮",
+                    Process::LayerScallions => "抹葱油",
+                    Process::SeasonBowl => "调碗底",
+                    Process::HeatOil => "热油",
+                    Process::MixFishGlaze => "调芡汁",
+                    Process::ThreadMeat => "穿串",
+                    Process::Crust => "压饼底",
                     Process::Mash => "捣泥",
                     Process::WhiskEgg => "打散",
                     Process::BeatEgg => "调蛋液",
                     _ => match rule.site {
+                        Worksite::Skewers => "上架",
+                        Worksite::Basin => "搅拌",
                         Worksite::Steam => "上屉",
                         Worksite::Stew => "入锅",
                         Worksite::Pan => "入盘",
@@ -382,6 +393,7 @@ fn ingredient(input: Input) -> String {
         ),
         Input::Ready(state) => state.label().into(),
         Input::Cut(items, style) => format!("{}{}", name(items[0]), style.label()),
+        Input::NoodleStrands => "面条".into(),
         Input::TomatoPieces => "番茄料".into(),
         Input::OptionalChili => "椒片（可省）".into(),
         Input::BeefSlices => "熟牛肉片".into(),
@@ -469,7 +481,10 @@ pub(super) fn station(
             Some(Beat::HeatMedium) => "中火",
             Some(Beat::HeatHigh) => "大火",
             Some(Beat::Steam) => "蒸制中",
-            Some(Beat::Bake) => "烘烤中",
+            Some(Beat::BakeLow) => "低档",
+            Some(Beat::Bake) => "中档",
+            Some(Beat::BakeHigh) => "高档",
+            None if job.index() > 0 && r.site == Worksite::Oven => "静置中",
             _ => "未点火",
         };
         caption(c, l.choice(221., 21.), label, INK, 1., false);
@@ -492,7 +507,20 @@ pub(super) fn station(
         station::key_area(l)
     };
     match p.beat {
-        Beat::Arrange => case::platter(l, c),
+        Beat::Arrange => {
+            case::platter(l, c);
+            if job.process() == Process::DecorateCake {
+                case::fruit_targets(
+                    l,
+                    c,
+                    if job.index() == 2 {
+                        "放苹果"
+                    } else {
+                        "放草莓"
+                    },
+                );
+            }
+        }
         Beat::Press if !job.assisted() => station::pressure(
             l,
             c,
@@ -524,6 +552,14 @@ pub(super) fn station(
             c,
             key,
             match (job.process(), b) {
+                (Process::RoastSkewers, Beat::Add) => "撒盐和孜然",
+                (Process::RoastSkewers, Beat::Serve) => "取串装盘",
+                (Process::Curry, Beat::Add) => "倒入粉浆",
+                (Process::BakeCheese | Process::BakeCake, Beat::Take) if job.index() == 1 => {
+                    "取盘静置"
+                }
+                (Process::BakeCheese, Beat::Serve) => "脱模装盘",
+                (Process::GlazeFish, Beat::HeatLow) => "合汁转小火",
                 (Process::Claypot, Beat::Add) => "铺火腿豆荚",
                 (Process::Claypot, Beat::HeatLow) => "淋油转小火",
                 (Process::GlazePork, Beat::Add) => "下肉裹糖",

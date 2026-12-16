@@ -314,6 +314,16 @@ pub(super) fn board(l: &Layout, c: &mut Canvas, view: BoardView) {
     }
     if let Some(piece) = view.piece.or(view.available) {
         big_icon(c, l.rect(364., 232., 52., 52.), piece.item);
+        if piece.count > 1 {
+            caption(
+                c,
+                l.rect(359., 273., 36., 17.),
+                &format!("×{}", piece.count),
+                WHITE,
+                1.,
+                true,
+            );
+        }
         if view.ready || view.piece.is_none() {
             fill_mark(l, c, 404., 273., view.piece.is_none());
         }
@@ -427,14 +437,9 @@ fn flame(s: &mut Surface, x: f32, y: f32, h: f32) {
 /// Each silhouette follows the device handling the current lane. Fuel and
 /// steam appear only after the kitchen clock reports an active heat setting.
 pub(super) fn hearth(l: &Layout, c: &mut Canvas, site: Worksite, heat: &HeatView, tick: u64) {
-    let pan = site == Worksite::Pan;
+    let pan = matches!(site, Worksite::Pan | Worksite::Skewers);
     let lit = heat.heat.is_some();
-    surface(
-        l,
-        c,
-        site.fixture(),
-        pan.then_some(kitchen::GrillMount::Pan),
-    );
+    surface(l, c, site.fixture(), site.mount());
     let mut s = Surface(l, c);
     if lit {
         let base = match heat.heat {
@@ -595,6 +600,18 @@ impl Surface<'_> {
         }
     }
 }
+pub(super) fn fruit_targets(l: &Layout, c: &mut Canvas, fruit: &str) {
+    for (i, title) in ["顶层", "夹层", "顶层"].into_iter().enumerate() {
+        caption(
+            c,
+            l.rect(338. + i as f32 * 92., 322., 88., 17.),
+            &format!("{fruit}·{title}"),
+            INK,
+            0.92,
+            true,
+        );
+    }
+}
 pub(super) fn platter(l: &Layout, c: &mut Canvas) {
     let mut s = Surface(l, c);
     s.plank(321., 230., 306., 87.);
@@ -649,6 +666,11 @@ pub(super) fn part(
         kitchen::PreparationState::Cut(CutStyle::Shred) => "丝",
         kitchen::PreparationState::Cut(CutStyle::Dice) => "丁",
         kitchen::PreparationState::Sheet => "皮",
+        kitchen::PreparationState::SlicedNoodles | kitchen::PreparationState::PulledNoodles => "面",
+        kitchen::PreparationState::WideNoodles => "宽",
+        kitchen::PreparationState::ThinSheet => "薄",
+        kitchen::PreparationState::CakeBase => "糕",
+        kitchen::PreparationState::SkeweredMeat => "串",
         kitchen::PreparationState::ChickenShreds => "丝",
         kitchen::PreparationState::MeatFilling => "馅",
         kitchen::PreparationState::SushiVinegar => "醋",

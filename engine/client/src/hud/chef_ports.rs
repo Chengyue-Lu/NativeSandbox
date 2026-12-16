@@ -56,17 +56,17 @@ pub(super) fn group<'a>(game: &'a Game, panel: Panel) -> Option<(Inlet<'a>, Vec<
         return None;
     }
     let site = Fixture::at(game.world(), at);
-    if site == Some(Fixture::Grill)
-        && !player
-            .chef_connection(game.world(), panel.anchor)
-            .devices
-            .iter()
-            .any(|d| d.at == at && d.grill == Some(kitchen::GrillMount::Pan))
-    {
+    let mount = player
+        .chef_connection(game.world(), panel.anchor)
+        .devices
+        .iter()
+        .find(|d| d.at == at)
+        .and_then(|d| d.grill);
+    if site == Some(Fixture::Grill) && mount.is_none() {
         return None;
     }
     let current = room.and_then(|r| r.job(at));
-    let form = current.map_or(Inlet::Idle(site), Inlet::Running);
+    let form = current.map_or(Inlet::idle(site, mount), Inlet::Running);
     Some((form, player.chef_inputs(at)))
 }
 
@@ -105,7 +105,7 @@ fn position(l: &Layout, form: Inlet<'_>, slots: &[SlotView]) -> Vec<Cell> {
             .take(1)
             .map(|p| cell(cut_slot(l), p))
             .collect(),
-        Inlet::Idle(Some(Fixture::Stew | Fixture::Oven | Fixture::Grill)) => {
+        Inlet::Skewers | Inlet::Idle(Some(Fixture::Stew | Fixture::Oven | Fixture::Grill)) => {
             let main = ports
                 .iter()
                 .filter(|p| !matches!(p.kind, Kind::Fuel | Kind::Vessel | Kind::Tool))
@@ -116,7 +116,13 @@ fn position(l: &Layout, form: Inlet<'_>, slots: &[SlotView]) -> Vec<Cell> {
                 .map(|p| match p.kind {
                     Kind::Fuel => cell(l.rect(397., 288., 30., 30.), p),
                     Kind::Tool | Kind::Vessel => {
-                        let tag = p.kind.label().to_string();
+                        let tag = match p.hint {
+                            Some(Item::BakingTray) => "烤盘",
+                            Some(Item::Ramekin) => "烤盅",
+                            Some(Item::DinnerPlate) => "餐盘",
+                            _ => p.kind.label(),
+                        }
+                        .to_string();
                         let x = if p.kind == Kind::Tool { 405. } else { 315. };
                         Cell {
                             rect: l.rect(x, 342., 36., 36.),
@@ -460,9 +466,13 @@ pub(super) fn interact(
                     Some(kitchen::BoardSource::Bag(i))
                 }
                 Source::Portion(i)
-                    if v.portion?.state == kitchen::PreparationState::PoachedChicken =>
+                    if matches!(
+                        v.portion?.state,
+                        kitchen::PreparationState::PoachedChicken
+                            | kitchen::PreparationState::Sheet
+                    ) =>
                 {
-                    Some(kitchen::BoardSource::Chicken(i))
+                    Some(kitchen::BoardSource::Preparation(i))
                 }
                 _ => None,
             };
@@ -484,7 +494,13 @@ pub(super) fn interact(
             && matches!(form, Inlet::Idle(Some(Fixture::Board)))
             && (v.portion.map_or_else(
                 || kitchen::can_cut_raw(v.stack.item),
-                |p| p.state == kitchen::PreparationState::PoachedChicken,
+                |p| {
+                    matches!(
+                        p.state,
+                        kitchen::PreparationState::PoachedChicken
+                            | kitchen::PreparationState::Sheet
+                    )
+                },
             )) {
             H::Board(at)
         } else {

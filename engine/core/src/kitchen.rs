@@ -313,7 +313,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             ),
         ],
     );
-    drawer.note = "从正面打开十格抽屉，接通一个厨柜后可再用二十格。厨台和抽屉共用实体库存。";
+    drawer.note = "从正面打开十格抽屉。每张抽屉台面增加五格暂存，厨柜单独收纳。";
     entries.push(drawer);
     prep::guide(entries);
     for &recipe in Recipe::ALL {
@@ -321,6 +321,14 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         let mut parts = vec![Part::one(Role::Station, Item::KitchenTable, 1)];
         for lane in definition.lanes {
             let item = lane.site.item();
+            if let Some(tool) = lane
+                .site
+                .mount()
+                .map(GrillMount::item)
+                .or_else(|| (lane.site == Worksite::Steam).then_some(Item::KitchenSteamer))
+            {
+                parts.push(Part::one(Role::Tool, tool, 1));
+            }
             if !parts
                 .iter()
                 .any(|part| part.role == Role::Station && part.items == [item])
@@ -354,6 +362,18 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             "肋排切段煨熟，用平煎盘翻煎收汁。"
         } else if recipe == Recipe::PanFriedBuns {
             "用半发面皮包汤冻肉馅，平煎盘煎底、加水盖焖。"
+        } else if recipe == Recipe::BeefCurryRice {
+            "现做挑战用两座装锅灶。日常也可用土豆炖牛肉和白饭，另加咖喱粉、细粉、餐盘。"
+        } else if recipe == Recipe::CuminLamb {
+            "厨房灶装串烤架。架上自带串签。"
+        } else if recipe == Recipe::FruitCake {
+            "冷却六秒后装饰。两侧是顶层，中间是夹层。"
+        } else if recipe == Recipe::Cheesecake {
+            "低档烘烤，出炉后静置六秒再脱模。"
+        } else if recipe == Recipe::Pizza {
+            "充分发面团擀底，铺料后高档烘烤。"
+        } else if recipe.product_line() == Some(Item::HandmadeNoodles) {
+            "先做过手工面。切配板可将面皮切成面条或宽面。"
         } else if recipe == Recipe::HainanChickenRice {
             "浸鸡和焖饭可共用一座灶。完美挑战需两座灶。"
         } else if recipe == Recipe::MeatWrap {

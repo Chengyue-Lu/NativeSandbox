@@ -1099,35 +1099,64 @@ pub(crate) fn draw(
             1.,
             false,
         );
-        let vinegar = definition.product == Item::SweetSourRibs && prompt.beat == Beat::Mix;
-        if vinegar && !prompt.needs_other_lane {
-            l.button(&mut canvas, vinegar_button(&l, true), "两份同调", false);
+        let options = room
+            .and_then(|r| r.recipe())
+            .and_then(Recipe::mixing_options)
+            .filter(|_| prompt.beat == Beat::Mix);
+        if let Some((_, all)) = options
+            && !prompt.needs_other_lane
+        {
+            l.button(&mut canvas, portion_button(&l, true), all, false);
         }
-        station::action(
-            &l,
-            &mut canvas,
-            prompt,
-            controls,
-            panel.held(),
-            game.tick(),
-            None,
-            vinegar.then(|| vinegar_button(&l, false)),
-            definition.lanes[lane].steps[status.0 as usize].action.or(
-                match (definition.product, prompt.beat) {
-                    (Item::SweetSourRibs, Beat::Mix) => Some("调汁留一份醋"),
-                    (Item::SweetSourRibs, Beat::Add) => Some("拌入余醋"),
-                    (Item::LanzhouBeefNoodles, Beat::Press) => Some("拉面"),
-                    (Item::PanFriedBuns, Beat::Press)
-                        if definition.lanes[lane].site == kitchen::Worksite::Rolling =>
-                    {
-                        Some("擀皮")
-                    }
-                    (Item::PanFriedBuns, Beat::Press) => Some("收褶封口"),
-                    (Item::CenturyEggTofu, Beat::Add) => Some("浇汁"),
-                    _ => None,
-                },
-            ),
-        );
+        let wait = room
+            .and_then(|r| r.ready_at(lane))
+            .unwrap_or(0)
+            .saturating_sub(game.tick() * 50);
+        if wait > 0 && !prompt.needs_other_lane {
+            book::caption(
+                &mut canvas,
+                l.rect(308., 250., 320., 30.),
+                &format!("静置定形  {:.1} 秒", wait as f32 / 1000.),
+                INK,
+                1.2,
+                true,
+            );
+        } else {
+            station::action(
+                &l,
+                &mut canvas,
+                prompt,
+                controls,
+                panel.held(),
+                game.tick(),
+                None,
+                options.map(|_| portion_button(&l, false)),
+                options
+                    .map(|t| t.0)
+                    .or(definition.lanes[lane].steps[status.0 as usize].action)
+                    .or(match (definition.product, prompt.beat) {
+                        (Item::SweetSourRibs, Beat::Add) => Some("拌入余醋"),
+                        (Item::LanzhouBeefNoodles, Beat::Press) => Some("拉面"),
+                        (Item::PanFriedBuns, Beat::Press)
+                            if definition.lanes[lane].site == kitchen::Worksite::Rolling =>
+                        {
+                            Some("擀皮")
+                        }
+                        (Item::PanFriedBuns, Beat::Press) => Some("收褶封口"),
+                        (Item::CenturyEggTofu, Beat::Add) => Some("浇汁"),
+                        _ => None,
+                    }),
+            );
+            if definition.product == Item::FruitCake
+                && prompt.beat == Beat::Arrange
+                && !prompt.needs_other_lane
+            {
+                let action = definition.lanes[lane].steps[status.0 as usize]
+                    .action
+                    .unwrap_or("摆果");
+                case::fruit_targets(&l, &mut canvas, action);
+            }
+        }
         if let Some(halves) = room.and_then(kitchen::Room::sauce_halves) {
             l.list(
                 &mut canvas,
@@ -1533,7 +1562,7 @@ fn draw_cut_board(l: &Layout, c: &mut Canvas, board: BoardView, fluent: bool) {
 fn heat_button(l: &Layout) -> Rect {
     l.choice(253., 32.)
 }
-fn vinegar_button(l: &Layout, all: bool) -> Rect {
+fn portion_button(l: &Layout, all: bool) -> Rect {
     l.rect(if all { 483. } else { 329. }, 259., 136., 31.)
 }
 fn load_caption(
@@ -1542,6 +1571,7 @@ fn load_caption(
     required: &[Item],
 ) -> &'static str {
     match site {
+        kitchen::Worksite::Skewers => "上串架",
         kitchen::Worksite::Oven => "入炉",
         kitchen::Worksite::Steam if prompt.is_some_and(|p| p.beat == Beat::Steam) => "上屉",
         _ if !required.is_empty() && required.iter().all(|&i| i == Item::BoiledWaterCup) => "加水",
@@ -1561,7 +1591,9 @@ fn draw_heat_station(
         Some(Beat::HeatMedium) => "中火",
         Some(Beat::HeatHigh) => "大火",
         Some(Beat::Steam) => "蒸制",
-        Some(Beat::Bake) => "烘烤",
+        Some(Beat::BakeLow) => "低档",
+        Some(Beat::BakeHigh) => "高档",
+        Some(Beat::Bake) => "中档",
         _ => "未开火",
     };
     book::caption(c, l.rect(514., 157., 116., 23.), setting, WHITE, 1., true);
@@ -1744,7 +1776,7 @@ pub(crate) fn click(
         if hit(l.rect(699.0, 512.0, 25.0, 25.0)) {
             return Some(Click::Portions(1));
         }
-        if panel.recipe == Recipe::HainanChickenRice && hit(l.rect(434.0, 512.0, 110.0, 25.0)) {
+        if panel.recipe.routine_variant().is_some() && hit(l.rect(434.0, 512.0, 110.0, 25.0)) {
             return Some(Click::Prepared);
         }
         return hit(l.rect(733.0, 549.0, 129.0, 29.0)).then_some(Click::Send);
@@ -1886,7 +1918,13 @@ pub(crate) fn click(
                     if !manual {
                         return None;
                     }
-                    if board && stack.is_some_and(|s| matches!(s.item, Item::Ginger | Item::Chili))
+                    if board
+                        && stack.is_some_and(|s| {
+                            matches!(
+                                s.item,
+                                Item::Ginger | Item::Chili | Item::Garlic | Item::DriedChili
+                            )
+                        })
                     {
                         return Some(Click::Action(Action::Board {
                             at: input_at,
@@ -1941,10 +1979,16 @@ pub(crate) fn click(
                     }
                     return Some(Click::Action(Action::ClearPreparation { slot }));
                 }
-                if board && part.state == kitchen::PreparationState::PoachedChicken {
+                if board
+                    && matches!(
+                        part.state,
+                        kitchen::PreparationState::PoachedChicken
+                            | kitchen::PreparationState::Sheet
+                    )
+                {
                     return Some(Click::Action(Action::Board {
                         at: input_at,
-                        source: kitchen::BoardSource::Chicken(slot),
+                        source: kitchen::BoardSource::Preparation(slot),
                     }));
                 }
                 return Some(Click::Action(ports::feed(
@@ -2233,21 +2277,22 @@ pub(crate) fn click(
         .and_then(kitchen::Room::lesson)
         .map(|(_, p)| p.beat)
         .or_else(|| current(panel, game).map(|(_, _, p)| p.beat))?;
-    if beat == Beat::Mix && room.and_then(|r| r.recipe()) == Some(Recipe::SweetSourRibs) {
+    if beat == Beat::Mix
+        && room
+            .and_then(|r| r.recipe())
+            .and_then(Recipe::mixing_options)
+            .is_some()
+    {
         let (lane, at, prompt) = current(panel, game)?;
-        let all = hit(vinegar_button(&l, true));
-        if prompt.needs_other_lane || (!all && !hit(vinegar_button(&l, false))) {
+        let all = hit(portion_button(&l, true));
+        if prompt.needs_other_lane || (!all && !hit(portion_button(&l, false))) {
             return None;
         }
         return Some(Click::Action(Action::Operate {
             lane,
             at,
             beat,
-            gesture: if all {
-                Gesture::MixAllVinegar
-            } else {
-                Gesture::Key
-            },
+            gesture: if all { Gesture::MixAll } else { Gesture::Key },
             sub_tick_ms: 0,
         }));
     }

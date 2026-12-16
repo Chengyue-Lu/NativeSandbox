@@ -241,7 +241,21 @@ fn item_tooltip(
     if contribution.points() > 0.0 {
         facts.push(format!("负重  {} 点", contribution.points()));
     }
-    if stack.item == Item::HalfRisenDough {
+    if stack.thick_sauce() {
+        facts.push("咖喱汁偏厚".into());
+    }
+    if stack.item == Item::FruitCake
+        && let Some([a, b, c]) = stack.plate_layout()
+    {
+        let fruit = match (a != 1 || c != 1, b != 1) {
+            (true, true) => "草莓和苹果",
+            (true, false) => "草莓",
+            (false, true) => "苹果",
+            _ => "无水果",
+        };
+        facts.push(format!("顶层  {fruit}"));
+    }
+    if matches!(stack.item, Item::HalfRisenDough | Item::RisenDough) {
         facts.push(
             if stack.proofed_in_range() {
                 "发酵料温适宜"

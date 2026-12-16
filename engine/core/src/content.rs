@@ -2406,6 +2406,19 @@ items! {
     CaramelPudding => ("sandbox:caramel_pudding", Food),
     HomestyleTofu => ("sandbox:homestyle_tofu", Food),
     TofuSoup => ("sandbox:tofu_soup", Food),
+    BeefCurryRice => ("sandbox:beef_curry_rice", Food),
+    CuminLamb => ("sandbox:cumin_lamb", Food),
+    SweetSourFish => ("sandbox:sweet_sour_fish", Food),
+    ApplePie => ("sandbox:apple_pie", Food),
+    Cheesecake => ("sandbox:cheesecake", Food),
+    FruitCake => ("sandbox:fruit_cake", Food),
+    ShepherdsPie => ("sandbox:shepherds_pie", Food),
+    Pizza => ("sandbox:pizza", Food),
+    SoupDumplings => ("sandbox:soup_dumplings", Food),
+    ScallionPancake => ("sandbox:scallion_pancake", Food),
+    DanDanNoodles => ("sandbox:dan_dan_noodles", Food),
+    ZhajiangNoodles => ("sandbox:zhajiang_noodles", Food),
+    OilSplashedNoodles => ("sandbox:oil_splashed_noodles", Food),
     LeanPork => ("sandbox:lean_pork", Material),
     PorkBelly => ("sandbox:pork_belly", Material),
     BeefBrisket => ("sandbox:beef_brisket", Material),
@@ -2555,6 +2568,19 @@ impl Item {
             Self::CaramelPudding => "Caramel pudding",
             Self::HomestyleTofu => "Homestyle tofu",
             Self::TofuSoup => "Tofu soup",
+            Self::BeefCurryRice => "Beef curry rice",
+            Self::CuminLamb => "Cumin lamb",
+            Self::SweetSourFish => "Sweet sour fish",
+            Self::ApplePie => "Apple pie",
+            Self::Cheesecake => "Cheesecake",
+            Self::FruitCake => "Fruit cake",
+            Self::ShepherdsPie => "Shepherds pie",
+            Self::Pizza => "Pizza",
+            Self::SoupDumplings => "Soup dumplings",
+            Self::ScallionPancake => "Scallion pancake",
+            Self::DanDanNoodles => "Dan dan noodles",
+            Self::ZhajiangNoodles => "Zhajiang noodles",
+            Self::OilSplashedNoodles => "Oil splashed noodles",
             Self::LeanPork => "Lean pork",
             Self::PorkBelly => "Pork belly",
             Self::BeefBrisket => "Beef brisket",
@@ -3604,6 +3630,8 @@ pub struct ItemAttributes {
     food_sources: Option<[Option<Item>; 2]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     proofed_in_range: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    thick_sauce: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seasoning_units: Option<u8>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -3820,6 +3848,7 @@ impl Stack {
                 meal_nutrients: None,
                 food_sources: None,
                 proofed_in_range: false,
+                thick_sauce: false,
                 seasoning_units: None,
                 seasoning_bottle: false,
                 kitchen_quality: None,
@@ -3895,11 +3924,18 @@ impl Stack {
                 ))
     }
 
+    pub fn thick_sauce(self) -> bool {
+        self.attributes.thick_sauce
+    }
+    pub(crate) fn with_thick_sauce(mut self, thick: bool) -> Self {
+        self.attributes.thick_sauce = thick;
+        self
+    }
     pub fn proofed_in_range(self) -> bool {
         self.attributes.proofed_in_range
     }
     pub(crate) fn mark_proofed(mut self) -> Self {
-        debug_assert_eq!(self.item, Item::HalfRisenDough);
+        debug_assert!(matches!(self.item, Item::HalfRisenDough | Item::RisenDough));
         self.attributes.proofed_in_range = true;
         self
     }
@@ -4096,6 +4132,7 @@ impl Stack {
 
     pub fn can_merge(self, other: Self) -> bool {
         self.item == other.item
+            && self.attributes.thick_sauce == other.attributes.thick_sauce
             && self.attributes.proofed_in_range == other.attributes.proofed_in_range
             && self.attributes.food_sources == other.attributes.food_sources
             && self.attributes.kitchen_quality == other.attributes.kitchen_quality
@@ -4153,7 +4190,9 @@ impl Stack {
                 .attributes
                 .kitchen_quality
                 .is_none_or(|_| crate::kitchen::Recipe::for_product(self.item).is_some())
-            && (!self.attributes.proofed_in_range || self.item == Item::HalfRisenDough)
+            && (!self.attributes.thick_sauce || self.item == Item::BeefCurryRice)
+            && (!self.attributes.proofed_in_range
+                || matches!(self.item, Item::HalfRisenDough | Item::RisenDough))
             && self.attributes.food_sources.is_none_or(|sources| {
                 crate::nutrition::records_sources(self.item)
                     && sources[0].map(Item::id) <= sources[1].map(Item::id)

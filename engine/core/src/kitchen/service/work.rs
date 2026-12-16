@@ -76,6 +76,9 @@ impl StationJob {
     /// It does not set a second cooking clock or change the result.
     pub fn timing_offset_ms(&self) -> Option<i64> {
         match self.manual_skill()? {
+            Technique::Turning if self.process.total_heat_ms() == 0 => {
+                Some((i64::from(self.overdue) - i64::from(self.remaining_ticks)) * 50)
+            }
             Technique::Turning => {
                 Some(i64::from(self.process.total_heat_ms() / 2) - i64::from(self.heat_left_ms()))
             }
@@ -142,7 +145,7 @@ impl StationJob {
     pub fn remaining_ms(&self) -> u32 {
         self.remaining_ticks.max(
             if self.current().is_some_and(|s| {
-                s.beat == Beat::Take
+                matches!(s.beat, Beat::Take | Beat::Serve)
                     || (s.beat == Beat::Add
                         && matches!(self.process, Process::Glaze | Process::FryTofu))
             }) {
@@ -215,7 +218,10 @@ impl StationJob {
         if available {
             if self.remaining_ticks > 0 {
                 self.remaining_ticks -= 1;
-            } else if self.manual_skill() == Some(Technique::Heat) {
+            } else if matches!(
+                self.manual_skill(),
+                Some(Technique::Heat | Technique::Turning)
+            ) {
                 self.overdue = self.overdue.saturating_add(1);
             }
             self.heat_left = self.heat_left.saturating_sub(1);
@@ -280,7 +286,7 @@ pub(super) fn can_use(
         dev.at == at
             && dev.fixture == f
             && (site != Worksite::Steam || dev.steamer)
-            && (site != Worksite::Pan || dev.grill == Some(GrillMount::Pan))
+            && site.mount().is_none_or(|m| dev.grill == Some(m))
     })
 }
 
@@ -500,14 +506,24 @@ impl Room {
                     job.add(debit, &mut inv.food);
                 }
                 job.mistake |= accuracy == run::Accuracy::In;
-                if job.process == Process::Sushi
+                if matches!(job.process, Process::Sushi | Process::DecorateCake)
                     && let Gesture::Drop { zone, .. } = gesture
                     && let Some(cell) = job.positions.iter_mut().find(|v| v.is_none())
                 {
                     *cell = Some(zone);
                 }
-                if level(beat) || matches!(beat, Beat::Steam | Beat::Bake) {
+                if level(beat)
+                    || matches!(
+                        beat,
+                        Beat::Steam | Beat::Bake | Beat::BakeLow | Beat::BakeHigh
+                    )
+                {
                     job.setting = Some(beat);
+                }
+                // Taking a tray starts its cold rest. Finishing a hot base
+                // instead keeps the stove lit for same-pot continuations.
+                if beat == Beat::Take && rule.site == Worksite::Oven {
+                    job.setting = None;
                 }
                 if job.next == 0 {
                     job.heat_left = job.process.total_heat_ms().div_ceil(50);
@@ -566,7 +582,7 @@ impl Room {
                                 .at
                                 .checked_offset([0, 1, 0])
                                 .is_some_and(|p| Fixture::at(world, p) == Some(Fixture::Steamer)))
-                        && (site != Worksite::Pan || mounts.contains(&(job.at, GrillMount::Pan)))
+                        && site.mount().is_none_or(|m| mounts.contains(&(job.at, m)))
                 }
             };
             job.tick(food, present);

@@ -144,6 +144,8 @@ pub(super) fn site_name(site: Worksite) -> &'static str {
         Worksite::Rolling => "揉面板",
         Worksite::Stew => "装锅厨房灶",
         Worksite::Steam => "煮锅·蒸屉",
+        Worksite::Skewers => "厨房灶·串架",
+        Worksite::Basin => "和面盆",
         Worksite::Pan => "厨房灶·煎盘",
         Worksite::Oven => "厨房烤炉",
     }
@@ -210,16 +212,7 @@ pub(super) fn draw_recipe_leaf(
         false,
     );
     let count = if panel.planning_challenge {
-        let fuel = def
-            .lanes
-            .iter()
-            .filter(|v| {
-                matches!(
-                    v.site,
-                    Worksite::Stew | Worksite::Steam | Worksite::Pan | Worksite::Oven
-                )
-            })
-            .count();
+        let fuel = def.lanes.iter().filter(|v| v.site.hot()).count();
         let vessel = def
             .vessel
             .map(|v| format!("{} ×1", name(v)))
@@ -463,7 +456,7 @@ fn reference(l: &Layout, c: &mut Canvas, p: Panel, filter: &str, search: bool, g
         } else {
             for (i, (a, b)) in [
                 ("切配板", "切片慢三刀，切丝快四刀，切丁分两组。"),
-                ("装煎盘的厨房灶", "在金区按翻面键，练习与实做共计三组。"),
+                ("煎盘或串架", "在金区按翻面键，练习与实做共计三组。"),
                 ("煮锅或烤炉", "按工序开火、转火和取出。"),
                 ("厨台或揉面板", "按指定位置摆放，按住蓄力后松开。"),
             ]
@@ -906,7 +899,11 @@ pub(super) fn draw_book(
             if panel.prepared {
                 "改为现做"
             } else {
-                "用白切鸡"
+                if panel.recipe == Recipe::BeefCurryRice {
+                    "用炖肉和饭"
+                } else {
+                    "用白切鸡"
+                }
             },
             panel.prepared,
         );

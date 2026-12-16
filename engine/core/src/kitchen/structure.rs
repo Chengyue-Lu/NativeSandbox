@@ -265,7 +265,9 @@ impl Connection {
         };
         match d.fixture {
             Fixture::Board => Some(Cutting),
-            Fixture::Grill if d.grill == Some(GrillMount::Pan) => Some(Turning),
+            Fixture::Grill if matches!(d.grill, Some(GrillMount::Pan | GrillMount::Skewers)) => {
+                Some(Turning)
+            }
             Fixture::Stew | Fixture::Oven => Some(Heat),
             Fixture::Rolling => Some(Assembly),
             _ => None,
@@ -442,7 +444,7 @@ mod tests {
             (Fixture::Oven, None, Some(Heat)),
             (Fixture::Grill, Some(GrillMount::Pan), Some(Turning)),
             (Fixture::Grill, None, None),
-            (Fixture::Grill, Some(GrillMount::Skewers), None),
+            (Fixture::Grill, Some(GrillMount::Skewers), Some(Turning)),
             (Fixture::Fermenter, None, None),
             (Fixture::Brewery, None, None),
             (Fixture::AgingRack, None, None),

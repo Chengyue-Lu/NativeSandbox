@@ -464,7 +464,11 @@ impl Batch {
         }
         let rate = self.recipe.natural_rate(weather);
         let gain = rate.min(self.required - self.progress);
-        if self.recipe == Recipe::HalfRisen && rate == 4 {
+        if matches!(
+            self.recipe,
+            Recipe::HalfRisen | Recipe::FullyRisen | Recipe::NaturallyRisen
+        ) && rate == 4
+        {
             self.suitable_progress += gain;
         }
         self.progress += gain;
@@ -484,7 +488,7 @@ impl Batch {
                     // Stock recipes yield cooked meat from their first ingredient.
                     stack = stack.with_food_sources([original.map(|s| s.item), None]);
                 }
-                if ingredient.item == Item::HalfRisenDough
+                if matches!(ingredient.item, Item::HalfRisenDough | Item::RisenDough)
                     && self.suitable_progress * 2 >= self.required
                 {
                     stack = stack.mark_proofed();

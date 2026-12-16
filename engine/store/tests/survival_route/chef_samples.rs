@@ -33,6 +33,27 @@ fn stocked(r: Recipe) -> (Game, BlockPosition) {
     for skill in kitchen::Technique::ALL {
         train(&mut g, t, skill);
     }
+    if r == Recipe::CuminLamb {
+        give(&mut g, Item::KitchenSkewers, 1);
+        aim_down(&mut g, grill);
+        let held = slot(&g, Item::KitchenSkewers);
+        action(&mut g, SurvivalAction::Load(held), "已安装煎烤附件");
+    }
+    if r.definition()
+        .lanes
+        .iter()
+        .any(|l| l.site == kitchen::Worksite::Oven)
+    {
+        let oven = board.checked_offset([0, -1, -1]).unwrap();
+        place(&mut g, oven, Item::KitchenOven);
+        let station = board.checked_offset([0, -1, 1]).unwrap();
+        place(&mut g, station, Item::KitchenCounter);
+        place(
+            &mut g,
+            station.checked_offset([0, 1, 0]).unwrap(),
+            Item::KitchenMixingBowl,
+        );
+    }
     if r.product_line().is_some() {
         assert!(
             g.survival()
@@ -44,7 +65,10 @@ fn stocked(r: Recipe) -> (Game, BlockPosition) {
     }
     let work = BlockPosition([4, 1, 4]);
     let worktop = BlockPosition([4, 2, 4]);
-    if matches!(r, Recipe::SteamedFish | Recipe::CaramelPudding) {
+    if matches!(
+        r,
+        Recipe::SteamedFish | Recipe::CaramelPudding | Recipe::SoupDumplings
+    ) {
         place(
             &mut g,
             pot.checked_offset([0, 1, 0]).unwrap(),
@@ -56,12 +80,13 @@ fn stocked(r: Recipe) -> (Game, BlockPosition) {
         | Recipe::RedBraisedPork
         | Recipe::TomatoBeefBrisket
         | Recipe::SteamedFish
+        | Recipe::SweetSourFish
         | Recipe::PickledCabbageFish => {
             let (item, prep) = match r {
                 Recipe::CenturyEggPorkCongee => (Item::Pork, Prep::LeanPork),
                 Recipe::RedBraisedPork => (Item::Pork, Prep::PorkBelly),
                 Recipe::TomatoBeefBrisket => (Item::Beef, Prep::BeefBrisket),
-                Recipe::SteamedFish => (Item::Fish, Prep::CleanFish),
+                Recipe::SteamedFish | Recipe::SweetSourFish => (Item::Fish, Prep::CleanFish),
                 _ => (Item::Fish, Prep::FilletFish),
             };
             give(&mut g, item, 1);
@@ -127,6 +152,34 @@ fn stocked(r: Recipe) -> (Game, BlockPosition) {
                     .any(|s| s.proofed_in_range())
             );
         }
+        Recipe::DanDanNoodles | Recipe::ZhajiangNoodles | Recipe::OilSplashedNoodles => {
+            give(&mut g, Item::DirectDough, 1);
+            prepare(&mut g, roll, Prep::HandmadeNoodles);
+            complete_preparation(&mut g, roll);
+        }
+        Recipe::Pizza => {
+            place(&mut g, work, Item::KitchenFermenter);
+            give(&mut g, Item::DirectDough, 2);
+            prepare(&mut g, work, Prep::NaturallyRisen);
+            complete_preparation(&mut g, work);
+            assert!(
+                g.survival()
+                    .unwrap()
+                    .inventory()
+                    .slots()
+                    .iter()
+                    .flatten()
+                    .any(|s| s.item == Item::RisenDough && s.proofed_in_range())
+            );
+        }
+        Recipe::BeefCurryRice
+        | Recipe::CuminLamb
+        | Recipe::ApplePie
+        | Recipe::Cheesecake
+        | Recipe::FruitCake
+        | Recipe::ShepherdsPie
+        | Recipe::SoupDumplings
+        | Recipe::ScallionPancake => {}
         Recipe::LanzhouBeefNoodles => {
             give(&mut g, Item::DirectDough, 1);
             prepare(&mut g, roll, Prep::HandmadeNoodles);
@@ -156,6 +209,38 @@ fn stocked(r: Recipe) -> (Game, BlockPosition) {
     }
     (g, t)
 }
+pub(super) fn sample_world(g: &Game, t: BlockPosition, r: Recipe) -> Option<std::path::PathBuf> {
+    let dir = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR").map(std::path::PathBuf::from);
+    if let Some(path) = &dir {
+        std::fs::create_dir_all(path).unwrap();
+        let mut demo = Game::restore(g.snapshot()).unwrap();
+        give(&mut demo, Item::KitchenCookbook, 1);
+        operation(
+            &mut demo,
+            t,
+            Cook::Pin(Some(kitchen::CookbookRequest {
+                recipe: r,
+                use_prepared: false,
+                portions: 1,
+            })),
+            "",
+        );
+        let mut cam = demo.snapshot();
+        cam.player.feet = [7.5, 2.01, 8.55];
+        cam.player.yaw = 0.;
+        cam.player.pitch = -1.0;
+        cam.player.vertical_speed = 0.;
+        let demo = Game::restore(cam).unwrap();
+        let mut db = WorldStore::open(&path.join(format!("{r:?}.sqlite3"))).unwrap();
+        db.save(&demo).unwrap();
+        let restored = db.load().unwrap().unwrap();
+        assert_eq!(
+            challenge_load(&restored, t, r).len(),
+            challenge_load(g, t, r).len()
+        );
+    }
+    dir
+}
 fn check(r: Recipe) {
     let (mut g, t) = stocked(r);
     if matches!(
@@ -180,7 +265,7 @@ fn check(r: Recipe) {
             Mode::Challenge,
             [0; 4],
             match r {
-                Recipe::SweetSourRibs => Variant::CombineVinegar,
+                Recipe::SweetSourRibs => Variant::MixEarly,
                 Recipe::TomatoBeefBrisket => Variant::BothDiced,
                 Recipe::CenturyEggPorkCongee => Variant::LateFinish(4),
                 Recipe::SteamedFish => Variant::LateFinish(62),
@@ -197,6 +282,50 @@ fn check(r: Recipe) {
                 .kitchen_quality(),
             Some(Quality::Good)
         );
+        assert!(
+            alt.survival()
+                .unwrap()
+                .chef_progress()
+                .automation_ms(r)
+                .is_none()
+        );
+    }
+    if matches!(
+        r,
+        Recipe::BeefCurryRice
+            | Recipe::DanDanNoodles
+            | Recipe::OilSplashedNoodles
+            | Recipe::FruitCake
+            | Recipe::SweetSourFish
+            | Recipe::ZhajiangNoodles
+    ) {
+        let mut alt = Game::restore(g.snapshot()).unwrap();
+        if r == Recipe::SweetSourFish {
+            take_spice(&mut alt, t, Item::AgedRiceVinegar);
+            give(&mut alt, Item::LightRiceVinegar, 1);
+            fill_spice_rack(&mut alt, t, Item::LightRiceVinegar);
+        }
+        let variant = match r {
+            Recipe::BeefCurryRice | Recipe::DanDanNoodles => Variant::MixEarly,
+            Recipe::FruitCake => Variant::HideApple,
+            Recipe::OilSplashedNoodles => Variant::LateSplash,
+            _ => Variant::AsWritten,
+        };
+        let times = if r == Recipe::ZhajiangNoodles {
+            [0, 0, 300, 0]
+        } else {
+            [0, 0, 0, 80]
+        };
+        play_challenge(&mut alt, t, r, Mode::Challenge, times, variant);
+        let served = alt
+            .survival()
+            .unwrap()
+            .chef_room(t)
+            .unwrap()
+            .served()
+            .unwrap();
+        assert_eq!(served.kitchen_quality(), Some(Quality::Good), "{r:?}");
+        assert_eq!(served.thick_sauce(), r == Recipe::BeefCurryRice);
         assert!(
             alt.survival()
                 .unwrap()
@@ -225,36 +354,22 @@ fn check(r: Recipe) {
     if r == Recipe::CaramelPudding {
         assert_eq!(staged(&daily_game, t, Item::Ramekin), 1);
     }
-    let dir = std::env::var_os("CHEF_BATCH5_ACCEPTANCE_DIR").map(std::path::PathBuf::from);
-    if let Some(path) = &dir {
-        std::fs::create_dir_all(path).unwrap();
-        let mut demo = Game::restore(g.snapshot()).unwrap();
-        give(&mut demo, Item::KitchenCookbook, 1);
-        operation(
-            &mut demo,
-            t,
-            Cook::Pin(Some(kitchen::CookbookRequest {
-                recipe: r,
-                use_prepared: false,
-                portions: 1,
-            })),
-            "",
-        );
-        let mut cam = demo.snapshot();
-        cam.player.feet = [7.5, 2.01, 8.55];
-        cam.player.yaw = 0.;
-        cam.player.pitch = -1.0;
-        cam.player.vertical_speed = 0.;
-        let demo = Game::restore(cam).unwrap();
-        let mut db = WorldStore::open(&path.join(format!("{r:?}.sqlite3"))).unwrap();
-        db.save(&demo).unwrap();
-        let restored = db.load().unwrap().unwrap();
-        assert_eq!(
-            challenge_load(&restored, t, r).len(),
-            challenge_load(&g, t, r).len()
-        );
+    let dir = sample_world(&g, t, r);
+    let schedule = match r {
+        Recipe::OilSplashedNoodles => [0, 0, 0, 0],
+        Recipe::DanDanNoodles => [0, 0, 0, 80],
+        _ => [0, 0, 0, 160],
+    };
+    cook_order(&mut g, t, r, Mode::Challenge, schedule);
+    if r.definition()
+        .needs
+        .iter()
+        .any(|n| n.options == [Item::BakingTray])
+    {
+        for game in [&g, &daily_game] {
+            assert_eq!(staged(game, t, Item::BakingTray), 1, "{r:?}");
+        }
     }
-    cook_order(&mut g, t, r, Mode::Challenge, [0, 0, 0, 160]);
     let result = g
         .survival()
         .unwrap()
@@ -614,4 +729,136 @@ fn uncooked_to_cooked_handoff_waits_for_the_correct_board_step() {
         Cook::LoadHeat { at: pot, lane: 1 },
         "当前工序还不能向这个热工位投料",
     );
+}
+
+#[test]
+fn beef_curry_rice() {
+    check(Recipe::BeefCurryRice);
+}
+
+#[test]
+fn cumin_lamb() {
+    check(Recipe::CuminLamb);
+}
+
+#[test]
+fn sweet_sour_fish() {
+    check(Recipe::SweetSourFish);
+}
+
+#[test]
+fn apple_pie() {
+    check(Recipe::ApplePie);
+}
+
+#[test]
+fn cheesecake() {
+    check(Recipe::Cheesecake);
+}
+
+#[test]
+fn fruit_cake() {
+    check(Recipe::FruitCake);
+}
+
+#[test]
+fn shepherds_pie() {
+    check(Recipe::ShepherdsPie);
+}
+
+#[test]
+fn pizza() {
+    check(Recipe::Pizza);
+}
+
+#[test]
+fn soup_dumplings() {
+    check(Recipe::SoupDumplings);
+}
+
+#[test]
+fn scallion_pancake() {
+    check(Recipe::ScallionPancake);
+}
+
+#[test]
+fn dan_dan_noodles() {
+    check(Recipe::DanDanNoodles);
+}
+
+#[test]
+fn zhajiang_noodles() {
+    check(Recipe::ZhajiangNoodles);
+}
+
+#[test]
+fn oil_splashed_noodles() {
+    check(Recipe::OilSplashedNoodles);
+}
+
+#[test]
+fn prepared_curry_returns_both_bowls_and_cannot_start_a_challenge() {
+    let mut g = camp();
+    let (t, _) = kitchen(&mut g);
+    let pot = BlockPosition([7, 1, 6]);
+    place(&mut g, pot, Item::KitchenBoilingPot);
+    train(&mut g, t, kitchen::Technique::Heat);
+    let r = Recipe::BeefCurryRice;
+    assert!(r.routine_variant().unwrap().perfect_ms.is_none());
+    for item in [
+        Item::BeefPotatoStew,
+        Item::CookedRice,
+        Item::CurryPowder,
+        Item::FineFlour,
+        Item::DinnerPlate,
+        Item::Charcoal,
+    ] {
+        put_pantry(&mut g, t, item);
+    }
+    run_task(&mut g, t, P::FinishStew);
+    let site = run_task(&mut g, t, P::CurryOnRice);
+    collect(&mut g, t, site);
+    assert_eq!(staged(&g, t, Item::Bowl), 2);
+    assert_eq!(count(&g, Item::BeefCurryRice), 1);
+    assert!(!g.survival().unwrap().chef_progress().dish(r).first_perfect);
+}
+
+#[test]
+fn cooled_cake_keeps_the_tray_until_served_and_recovers_on_discard() {
+    let (mut g, t) = stocked(Recipe::Cheesecake);
+    for p in [P::Crust, P::CheeseMix, P::PourCheese] {
+        run_task(&mut g, t, p);
+    }
+    let oven = device(&g, t, kitchen::Fixture::Oven);
+    load(&mut g, t, oven, P::BakeCheese);
+    station_step(
+        &mut g,
+        t,
+        oven,
+        W::Perform(Beat::BakeLow, Gesture::Key),
+        "完成一步",
+    );
+    advance(&mut g, 440);
+    station_step(
+        &mut g,
+        t,
+        oven,
+        W::Perform(Beat::Take, Gesture::Key),
+        "完成一步",
+    );
+    operation(
+        &mut g,
+        t,
+        work(oven, W::Perform(Beat::Serve, Gesture::Key)),
+        "这一段还在加工",
+    );
+    advance(&mut g, 40);
+    let remaining = job(&g, t, oven).remaining_ms();
+    assert!((3700..=4000).contains(&remaining));
+    g = Game::restore(g.snapshot()).unwrap();
+    assert_eq!(job(&g, t, oven).remaining_ms(), remaining);
+    assert_eq!(staged(&g, t, Item::BakingTray), 0);
+    operation(&mut g, t, work(oven, W::Discard), "已清理当前工位");
+    assert_eq!(staged(&g, t, Item::BakingTray), 1);
+    assert_eq!(staged(&g, t, Item::DinnerPlate), 1);
 }

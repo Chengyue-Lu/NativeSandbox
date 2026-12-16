@@ -83,7 +83,7 @@ pub(super) fn run_task(g: &mut Game, table: BlockPosition, p: P) -> BlockPositio
 }
 pub(super) fn load_cut(g: &mut Game, table: BlockPosition, board: BlockPosition, item: Item) {
     let source = match item {
-        Item::Ginger | Item::Chili => BoardSource::Seasoning(
+        Item::Ginger | Item::Chili | Item::Garlic | Item::DriedChili => BoardSource::Seasoning(
             g.survival()
                 .unwrap()
                 .chef_spice_rack(g.world(), table)
@@ -93,7 +93,16 @@ pub(super) fn load_cut(g: &mut Game, table: BlockPosition, board: BlockPosition,
                 .position(|s| s.is_some_and(|v| v.item == item))
                 .unwrap(),
         ),
-        Item::ChickenLeg => BoardSource::Chicken(
+        Item::DirectDough => BoardSource::Preparation(
+            g.survival()
+                .unwrap()
+                .chef_preparations(g.world(), table)
+                .iter()
+                .find(|p| p.state == kitchen::PreparationState::Sheet)
+                .unwrap()
+                .slot,
+        ),
+        Item::ChickenLeg => BoardSource::Preparation(
             g.survival()
                 .unwrap()
                 .chef_preparations(g.world(), table)
@@ -143,9 +152,133 @@ pub(super) fn cut(g: &mut Game, table: BlockPosition, item: Item, style: CutStyl
 pub(crate) fn collect(g: &mut Game, table: BlockPosition, at: BlockPosition) {
     operation(g, table, work(at, W::Collect), "已取出料理");
 }
+pub(super) fn sheet(g: &mut Game, table: BlockPosition) {
+    let rolling = device(g, table, kitchen::Fixture::Rolling);
+    let slot = g
+        .survival()
+        .unwrap()
+        .chef_staging_slots(g.world(), table)
+        .iter()
+        .position(|v| v.is_some_and(|s| s.item == Item::DirectDough))
+        .unwrap();
+    operation(
+        g,
+        table,
+        Cook::Take {
+            area: Area::Staging,
+            slot,
+        },
+        "",
+    );
+    set_dough(g, rolling, false);
+    let act = |action| SurvivalAction::ChefPrep {
+        at: rolling,
+        action,
+    };
+    action(g, act(kitchen::PrepAction::Roll { all: false }), "开始擀皮");
+    advance(g, 110);
+    action(g, act(kitchen::PrepAction::StoreSheets), "面皮已收好");
+}
 pub(crate) fn daily(g: &mut Game, table: BlockPosition, r: Recipe) -> BlockPosition {
     use CutStyle::*;
     let terminal = match r {
+        Recipe::BeefCurryRice => {
+            for i in [Item::Beef, Item::Carrot, Item::Onion] {
+                cut(g, table, i, Dice);
+            }
+            for p in [P::PlainRice, P::Slurry, P::Curry] {
+                run_task(g, table, p);
+            }
+            P::PlateCurry
+        }
+        Recipe::CuminLamb => {
+            cut(g, table, Item::Mutton, Dice);
+            cut(g, table, Item::Onion, Slice);
+            run_task(g, table, P::ThreadMeat);
+            P::RoastSkewers
+        }
+        Recipe::SweetSourFish => {
+            cut(g, table, Item::CleanedWholeFish, Slice);
+            run_task(g, table, P::MixFishGlaze);
+            P::GlazeFish
+        }
+        Recipe::ApplePie => {
+            for _ in 0..2 {
+                cut(g, table, Item::Apple, Slice);
+            }
+            for p in [P::MixPastry, P::RollShell, P::SweetenApples, P::FillPie] {
+                run_task(g, table, p);
+            }
+            P::BakePie
+        }
+        Recipe::Cheesecake => {
+            for p in [P::Crust, P::CheeseMix, P::PourCheese] {
+                run_task(g, table, p);
+            }
+            P::BakeCheese
+        }
+        Recipe::FruitCake => {
+            for p in [P::CakeMix, P::BakeCake] {
+                run_task(g, table, p);
+            }
+            cut(g, table, Item::Strawberry, Slice);
+            cut(g, table, Item::Apple, Slice);
+            P::DecorateCake
+        }
+        Recipe::ShepherdsPie => {
+            for i in [Item::Mutton, Item::Carrot, Item::Onion] {
+                cut(g, table, i, Dice);
+            }
+            run_task(g, table, P::BrownMutton);
+            run_task(g, table, P::TopWithMash);
+            P::BakeMash
+        }
+        Recipe::Pizza => {
+            run_task(g, table, P::RollPizza);
+            cut(g, table, Item::WhiteMushroom, Slice);
+            cut(g, table, Item::CookedHam, Slice);
+            run_task(g, table, P::TopPizza);
+            P::BakePizza
+        }
+        Recipe::SoupDumplings => {
+            sheet(g, table);
+            cut(g, table, Item::Pork, Dice);
+            for p in [P::ThinSheet, P::Aspic, P::SealDumplings] {
+                run_task(g, table, p);
+            }
+            P::SteamDumplings
+        }
+        Recipe::ScallionPancake => {
+            sheet(g, table);
+            run_task(g, table, P::LayerScallions);
+            run_task(g, table, P::FlattenRoll);
+            P::FryPancake
+        }
+        Recipe::DanDanNoodles => {
+            for p in [P::PullNoodles, P::FryMince, P::SeasonBowl, P::BoilNoodles] {
+                run_task(g, table, p);
+            }
+            P::DanDan
+        }
+        Recipe::ZhajiangNoodles => {
+            sheet(g, table);
+            for i in [Item::DirectDough, Item::Cucumber, Item::Carrot] {
+                cut(g, table, i, Shred);
+            }
+            run_task(g, table, P::BoilNoodles);
+            run_task(g, table, P::SlowSauce);
+            P::PlateSauce
+        }
+        Recipe::OilSplashedNoodles => {
+            sheet(g, table);
+            cut(g, table, Item::DirectDough, Slice);
+            cut(g, table, Item::Garlic, Dice);
+            cut(g, table, Item::DriedChili, Dice);
+            for p in [P::BoilWide, P::TopNoodles, P::HeatOil] {
+                run_task(g, table, p);
+            }
+            P::Splash
+        }
         Recipe::GrainBeanBowl => {
             cut(g, table, Item::Carrot, Shred);
             P::Beans

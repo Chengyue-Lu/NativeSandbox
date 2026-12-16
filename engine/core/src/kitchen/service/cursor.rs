@@ -239,11 +239,16 @@ impl Room {
                 }
                 let form = match slot {
                     HandSlot::Pack(r, _) => Inlet::Challenge(r),
-                    _ => self
-                        .jobs
-                        .iter()
-                        .find(|j| j.at() == at)
-                        .map_or(Inlet::Idle(fixture), Inlet::Running),
+                    _ => self.jobs.iter().find(|j| j.at() == at).map_or(
+                        Inlet::idle(
+                            fixture,
+                            conn.devices
+                                .iter()
+                                .find(|d| d.at == at)
+                                .and_then(|d| d.grill),
+                        ),
+                        Inlet::Running,
+                    ),
                 };
                 let mut row = trays.at(at).to_vec();
                 if let Some(hand) = &mut self.hand {

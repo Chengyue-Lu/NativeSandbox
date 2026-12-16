@@ -24,7 +24,12 @@ impl BoardJob {
             tray::Ingredient::Raw(s) if super::super::can_cut_raw(s.item) => {
                 (vec![s.single()], None)
             }
-            tray::Ingredient::Part(p) if p.state == PreparationState::PoachedChicken => {
+            tray::Ingredient::Part(p)
+                if matches!(
+                    p.state,
+                    PreparationState::PoachedChicken | PreparationState::Sheet
+                ) =>
+            {
                 (p.inputs.clone(), Some(p.state))
             }
             _ => return Err("这份材料不能上板"),
@@ -56,6 +61,7 @@ impl BoardJob {
                     PreparationState::ChickenPieces
                 }
             }
+            Some(PreparationState::Sheet) if self.ready => noodle_state(self.style.unwrap()),
             Some(kind) => kind,
             None => PreparationState::Cut(self.style.ok_or("请先选择刀法")?),
         };
@@ -77,6 +83,7 @@ impl BoardJob {
     }
     fn required(&self) -> Option<CutStyle> {
         match (self.source, self.inputs[0].item) {
+            (_, Item::Garlic | Item::DriedChili) => Some(CutStyle::Dice),
             (_, Item::Ginger) => Some(CutStyle::Shred),
             (_, Item::Chili | Item::CleanedWholeFish) => Some(CutStyle::Slice),
             _ => None,
@@ -100,6 +107,13 @@ impl BoardJob {
             ready: self.ready,
             blocked: false,
         }
+    }
+}
+fn noodle_state(style: CutStyle) -> PreparationState {
+    match style {
+        CutStyle::Slice => PreparationState::WideNoodles,
+        CutStyle::Shred => PreparationState::SlicedNoodles,
+        CutStyle::Dice => unreachable!(),
     }
 }
 impl Room {
@@ -145,17 +159,20 @@ impl Room {
                 Stack::take_from(inv.slot_mut(slot).unwrap(), 1);
                 (vec![item], None)
             }
-            BoardSource::Chicken(slot) => {
+            BoardSource::Preparation(slot) => {
                 let valid =
                     parts::get(self.anchor, pantry.bins, pantry.staging, slot).is_some_and(|p| {
-                        p.accepted_by(
+                        matches!(
+                            p.state,
+                            PreparationState::PoachedChicken | PreparationState::Sheet
+                        ) && p.accepted_by(
                             self.anchor,
-                            crate::kitchen::Input::Ready(PreparationState::PoachedChicken),
+                            crate::kitchen::Input::Ready(p.state),
                             &inv.food,
                         )
                     });
                 if !valid {
-                    return Err("请选择浸熟的鸡腿");
+                    return Err("请选择熟鸡或面皮");
                 }
                 let part = parts::discard(self.anchor, pantry.bins, pantry.staging, slot)?;
                 (part.inputs, Some(part.state))
@@ -170,6 +187,8 @@ impl Room {
                     .and_then(|s| s.map(|s| s.item))
                     .ok_or("调料格已空")?;
                 let options: &'static [Item] = match item {
+                    Item::Garlic => &[Item::Garlic],
+                    Item::DriedChili => &[Item::DriedChili],
                     Item::Ginger => &[Item::Ginger],
                     Item::Chili => &[Item::Chili],
                     _ => return Err("该调料不能切配"),
@@ -237,8 +256,16 @@ impl Room {
                 if job.required().is_some_and(|s| s != style) {
                     return Err("这份食材需要另一种刀法");
                 }
-                if job.source == Some(PreparationState::PoachedChicken) && style == CutStyle::Dice {
-                    return Err("熟鸡可切件或拆丝");
+                if matches!(
+                    job.source,
+                    Some(PreparationState::PoachedChicken | PreparationState::Sheet)
+                ) && style == CutStyle::Dice
+                {
+                    return Err(if job.source == Some(PreparationState::Sheet) {
+                        "请选择切面或宽面"
+                    } else {
+                        "熟鸡可切件或拆丝"
+                    });
                 }
                 job.style = Some(style);
                 Ok(style.label())
@@ -293,6 +320,9 @@ impl Room {
                             } else {
                                 PreparationState::ChickenPieces
                             }
+                        }
+                        Some(PreparationState::Sheet) if job.ready => {
+                            noodle_state(job.style.unwrap())
                         }
                         Some(source) => source,
                         None => PreparationState::Cut(job.style.unwrap()),

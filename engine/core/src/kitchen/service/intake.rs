@@ -172,7 +172,9 @@ impl Pantry<'_> {
                             });
                         };
                         first_fruit = Some(stack.item);
-                        if stack.item == Item::HalfRisenDough && !stack.proofed_in_range() {
+                        if matches!(stack.item, Item::HalfRisenDough | Item::RisenDough)
+                            && !stack.proofed_in_range()
+                        {
                             imperfect = true;
                         }
                         if let Some(profile) = stack.meal() {
@@ -353,16 +355,7 @@ impl Order {
             .copied()
             .map(Input::Stock)
             .collect::<Vec<_>>();
-        let fuel = def
-            .lanes
-            .iter()
-            .filter(|l| {
-                matches!(
-                    l.site,
-                    Worksite::Stew | Worksite::Steam | Worksite::Pan | Worksite::Oven
-                )
-            })
-            .count();
+        let fuel = def.lanes.iter().filter(|l| l.site.hot()).count();
         let challenge = self.run.mode == Mode::Challenge;
         if challenge != manual.is_some() {
             return Err("挑战需要逐份备齐，用料来源不符");
@@ -393,10 +386,11 @@ impl Order {
         Ok(())
     }
     pub(super) fn set_board(&mut self, lane: usize) -> Result<(), &'static str> {
-        let (tray_slot, _) = self.next_cut(lane).ok_or("切配板缺少本步食材")?;
+        let (tray_slot, _, batch_size) = self.next_cut(lane).ok_or("切配板缺少本步食材")?;
         self.board = Some(CutCell {
             lane,
             tray_slot,
+            batch_size,
             style: None,
             rhythm: None,
             ready: false,

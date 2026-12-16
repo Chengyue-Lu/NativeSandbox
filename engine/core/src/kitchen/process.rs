@@ -14,6 +14,7 @@ pub enum Input {
     BeefSlices,
     TomatoPieces,
     OptionalChili,
+    NoodleStrands,
 }
 impl Input {
     pub fn accepts_part(self, state: State, item: Item, origin: Option<Item>) -> bool {
@@ -29,6 +30,7 @@ impl Input {
                 item == Item::Tomato
                     && matches!(state, State::Cut(CutStyle::Dice | CutStyle::Slice))
             }
+            Self::NoodleStrands => matches!(state, State::SlicedNoodles | State::PulledNoodles),
             Self::OptionalChili => item == Item::Chili && state == State::Cut(CutStyle::Slice),
             Self::BeefSlices => state == State::Cut(CutStyle::Slice) && item == Item::RoastedMeat,
             Self::WrapMeat => matches!(
@@ -62,10 +64,7 @@ pub struct ProcessRule {
 }
 impl ProcessRule {
     pub fn hot(self) -> bool {
-        matches!(
-            self.site,
-            Worksite::Stew | Worksite::Steam | Worksite::Pan | Worksite::Oven
-        )
+        self.site.hot()
     }
     /// Cold mixes are optional preparation stops. The same ingredients are
     /// used inline when there is no usable portion of the mix in this kitchen.
@@ -131,7 +130,16 @@ impl ProcessRule {
                 return true;
             }
             for input in rule.inputs() {
+                if matches!(input, Input::NoodleStrands) {
+                    pending.push(Output::Intermediate(State::PulledNoodles));
+                    if state == State::Sheet {
+                        return true;
+                    }
+                }
                 if let Input::Ready(kind) = *input {
+                    if kind == State::WideNoodles && state == State::Sheet {
+                        return true;
+                    }
                     if kind == State::ChickenPieces && state == State::PoachedChicken {
                         return true;
                     }
@@ -265,7 +273,7 @@ processes! {
         [step(HeatMedium,0,&[]),step(Turn,0,&[]),step(Add,0,inputs![Ready(State::SweetSourSauce)]),step(Take,8000,&[])]=>Intermediate(State::GlazedRibs);
     PlateRibs:"拌醋装盘",Table,[Ready(State::GlazedRibs),VINEGAR],[MIX,PLATE]=>Dish(Recipe::SweetSourRibs);
     RollBun:"擀半发面皮",Rolling,[raw(&[HalfRisenDough],1)],[SHAPE,step(Take,0,&[])]=>Intermediate(State::HalfRisenSheet);
-    Aspic:"拌汤冻肉馅",Table,[Chopped(&[Pork],Dice),raw(&[StockJelly],1),SALT,ONION],[MIX]=>Intermediate(State::AspicFilling);
+    Aspic:"拌汤冻肉馅",Table,[Chopped(&[Pork],Dice),raw(&[StockJelly],1),SALT,ONION,spice(&[Ginger],true)],[MIX]=>Intermediate(State::AspicFilling);
     SealBun:"包馅收褶",Table,[Ready(State::HalfRisenSheet),Ready(State::AspicFilling)],[SHAPE,step(Take,0,&[])]=>Intermediate(State::SealedBun);
     FryBun:"煎底、加水盖焖",Pan,[Ready(State::SealedBun),OIL],
         [step(HeatMedium,0,&[]),step(Add,6000,inputs![WATER]),step(HeatMedium,12000,&[]),step(Serve,5000,&[])]=>Dish(Recipe::PanFriedBuns);
@@ -273,7 +281,7 @@ processes! {
     TofuPlate:"豆腐居中、排蛋浇汁",Table,[Chopped(&[Tofu],Slice),Chopped(&[CenturyEgg],Slice),Ready(State::ScallionDressing)],
         [LAYER,LAYER,step(Add,0,&[]),PLATE]=>Dish(Recipe::CenturyEggTofu);
     PullNoodles:"拉面",Rolling,[raw(&[DirectDough],1)],[SHAPE,step(Take,0,&[])]=>Intermediate(State::PulledNoodles);
-    BoilNoodles:"煮面、捞出",Stew,[Ready(State::PulledNoodles),raw(&[BoiledWaterCup],2)],
+    BoilNoodles:"煮面、捞出",Stew,[Input::NoodleStrands,raw(&[BoiledWaterCup],2)],
         [step(HeatHigh,0,&[]),step(Take,10000,&[])]=>Intermediate(State::BoiledNoodles);
     HeatStock:"复热牛汤",Stew,[raw(&[BeefStock],2)],[step(HeatMedium,0,&[]),step(Take,18000,&[])]=>Intermediate(State::HotBeefStock);
     BeefNoodles:"合汤摆肉、淋辣椒油",Table,[Ready(State::BoiledNoodles),Ready(State::HotBeefStock),Input::BeefSlices,SALT,ONION,spice(&[ChiliOil],false)],
@@ -308,6 +316,58 @@ processes! {
         [step(HeatMedium,0,&[]),step(Turn,0,&[]),step(Add,0,inputs![Chopped(&[WhiteMushroom],Slice),Input::OptionalChili,raw(&[BoiledWaterCup],1),raw(&[PotatoStarch],1),SOY]),step(Serve,8000,&[])]=>Dish(Recipe::HomestyleTofu);
     TofuBroth:"煮菇下豆腐",Stew,[raw(super::menu::STOCK,2)],
         [step(HeatMedium,0,&[]),step(Add,6000,inputs![Chopped(&[WhiteMushroom],Slice)]),step(HeatLow,6000,inputs![Chopped(&[Tofu],Dice)]),step(Serve,8000,inputs![SALT,ONION])]=>Dish(Recipe::TofuSoup);
+    PlainRice:"焖白饭",Stew,[raw(&[Rice],1),raw(&[BoiledWaterCup],2)],
+        [step(HeatMedium,0,&[]),step(Take,23000,&[])]=>Intermediate(State::CookedGrains);
+    Slurry:"调粉浆",Table,[raw(&[FineFlour],1),WATER],[MIX]=>Intermediate(State::FlourSlurry);
+    Curry:"煸香焖肉收浓",Stew,[Chopped(&[Beef],Dice),Chopped(&[Carrot],Dice),Chopped(&[Onion],Dice),raw(&[CurryPowder],1),spice(&[PeanutOil],false),SALT],
+        [step(HeatMedium,0,&[]),step(HeatLow,6000,inputs![WATER]),step(HeatMedium,16000,&[]),step(Add,0,inputs![Ready(State::FlourSlurry)]),step(Take,6000,&[])]=>Intermediate(State::CurryTopping);
+    PlateCurry:"饭边浇汁",Table,[Ready(State::CookedGrains),Ready(State::CurryTopping)],[LAYER,PLATE]=>Dish(Recipe::BeefCurryRice);
+    FinishStew:"原汤调咖喱",Stew,[raw(&[BeefPotatoStew],1),raw(&[FineFlour],1),raw(&[CurryPowder],1)],
+        [step(HeatMedium,0,&[]),step(Take,6000,&[])]=>Intermediate(State::PotatoCurry);
+    CurryOnRice:"白饭配土豆咖喱",Table,[raw(&[CookedRice],1),Ready(State::PotatoCurry)],[LAYER,PLATE]=>Dish(Recipe::BeefCurryRice);
+    ThreadMeat:"穿串、抹油",Table,[Chopped(&[Mutton],Dice),Chopped(&[Onion],Slice),OIL],[LAYER,step(Brush,0,&[])]=>Intermediate(State::SkeweredMeat);
+    RoastSkewers:"翻串撒料",Skewers,[Ready(State::SkeweredMeat)],
+        [step(HeatMedium,0,&[]),step(Turn,6000,&[]),step(Turn,6000,&[]),step(Add,3000,inputs![SALT,spice(&[Cumin],false)]),step(Serve,3000,&[])]=>Dish(Recipe::CuminLamb);
+    MixFishGlaze:"调糖醋芡汁",Table,[VINEGAR,spice(&[RawSugar],false),SOY,raw(&[PotatoStarch],1),WATER],[MIX]=>Intermediate(State::FishGlaze);
+    GlazeFish:"翻煎挂汁",Pan,[Chopped(&[CleanedWholeFish],Slice),OIL,spice(&[Ginger],true)],
+        [step(HeatMedium,0,&[]),step(Turn,8000,&[]),step(HeatLow,7000,inputs![Ready(State::FishGlaze)]),step(Serve,5000,&[])]=>Dish(Recipe::SweetSourFish);
+
+    MixPastry:"拌油酥面坯",Basin,[raw(&[FineFlour],2),WATER,spice(&[RenderedAnimalOil],false)],[MIX]=>Intermediate(State::Shortcrust);
+    RollShell:"擀底与盖",Rolling,[Ready(State::Shortcrust)],[SHAPE,SHAPE,step(Take,0,&[])]=>Intermediate(State::PieShell);
+    SweetenApples:"拌糖苹果馅",Table,[Chopped(&[Apple],Slice),Chopped(&[Apple],Slice),spice(&[RawSugar],false)],[MIX]=>Intermediate(State::SweetApples);
+    FillPie:"铺馅封边",Table,[Ready(State::PieShell),Ready(State::SweetApples)],[LAYER,SHAPE,step(Take,0,&[])]=>Intermediate(State::ApplePieRaw);
+    BakePie:"中档烤派",Oven,[Ready(State::ApplePieRaw)],[step(Bake,0,&[]),step(Serve,23000,&[])]=>Dish(Recipe::ApplePie);
+    Crust:"压饼屑底",Table,[raw(&[BreadCrumbs],1),spice(&[RenderedAnimalOil],false)],[SHAPE,step(Take,0,&[])]=>Intermediate(State::CrumbCrust);
+    CheeseMix:"拌乳酪糊",Basin,[raw(&[FreshCheese],2),raw(&[Egg],1),raw(&[MilkCup],1),spice(&[RawSugar],false)],[MIX]=>Intermediate(State::CheesecakeBatter);
+    PourCheese:"铺乳酪糊",Table,[Ready(State::CrumbCrust),Ready(State::CheesecakeBatter)],[LAYER]=>Intermediate(State::CheesecakeRaw);
+    BakeCheese:"低档烤糕",Oven,[Ready(State::CheesecakeRaw)],[step(BakeLow,0,&[]),step(Take,22000,&[]),step(Serve,6000,&[])]=>Dish(Recipe::Cheesecake);
+    CakeMix:"拌蛋糕糊",Basin,[raw(&[FineFlour],1),raw(&[Egg],1),raw(&[MilkCup],1),spice(&[RawSugar],false),OIL],[MIX]=>Intermediate(State::CakeBatter);
+    BakeCake:"中档烤糕",Oven,[Ready(State::CakeBatter)],[step(Bake,0,&[]),step(Take,20000,&[]),step(Take,6000,&[])]=>Intermediate(State::CakeBase);
+    DecorateCake:"抹酪分层摆果",Table,[Ready(State::CakeBase),raw(&[FreshCheese],1),Chopped(&[Strawberry],Slice),Chopped(&[Apple],Slice)],[MIX,LAYER,LAYER,LAYER,PLATE]=>Dish(Recipe::FruitCake);
+    BrownMutton:"加汤收干",Pan,[Chopped(&[Mutton],Dice),Chopped(&[Carrot],Dice),Chopped(&[Onion],Dice),SALT,OIL],
+        [step(HeatMedium,0,&[]),step(Add,7000,inputs![raw(super::menu::STOCK,1)]),step(Take,8000,&[])]=>Intermediate(State::ShepherdFilling);
+    TopWithMash:"铺肉覆薯泥",Table,[Ready(State::ShepherdFilling),raw(&[MashedPotatoes],2)],[LAYER,SHAPE,step(Take,0,&[])]=>Intermediate(State::ShepherdPieRaw);
+    BakeMash:"中档烤派",Oven,[Ready(State::ShepherdPieRaw)],[step(Bake,0,&[]),step(Serve,20000,&[])]=>Dish(Recipe::ShepherdsPie);
+    RollPizza:"擀披萨底",Rolling,[raw(&[RisenDough],1)],[SHAPE,step(Take,0,&[])]=>Intermediate(State::PizzaRound);
+    TopPizza:"抹酱铺料",Table,[Ready(State::PizzaRound),Chopped(&[WhiteMushroom],Slice),Chopped(&[CookedHam],Slice),raw(&[AgedCheese],1),spice(&[TomatoSauce],false),OIL],
+        [step(Brush,0,&[]),LAYER,LAYER]=>Intermediate(State::PizzaRaw);
+    BakePizza:"高档烤披萨",Oven,[Ready(State::PizzaRaw)],[step(BakeHigh,0,&[]),step(Serve,17000,&[])]=>Dish(Recipe::Pizza);
+
+    ThinSheet:"擀薄皮",Rolling,[Ready(State::Sheet)],[SHAPE,step(Take,0,&[])]=>Intermediate(State::ThinSheet);
+    SealDumplings:"包馅封口",Table,[Ready(State::ThinSheet),Ready(State::AspicFilling)],[SHAPE,step(Take,0,&[])]=>Intermediate(State::SealedDumplings);
+    SteamDumplings:"上汽蒸包",Steam,[Ready(State::SealedDumplings),raw(&[BoiledWaterCup],2)],[step(HeatHigh,0,&[]),step(Steam,3000,&[]),step(Serve,18000,&[])]=>Dish(Recipe::SoupDumplings);
+    LayerScallions:"抹葱油卷叠",Rolling,[Ready(State::Sheet),spice(&[ScallionOil],false),spice(&[SpringOnion],false),SALT],[step(Brush,0,&[]),LAYER]=>Intermediate(State::ScallionRoll);
+    FlattenRoll:"压平饼坯",Rolling,[Ready(State::ScallionRoll)],[SHAPE,step(Take,0,&[])]=>Intermediate(State::PancakeRaw);
+    FryPancake:"中火翻烙",Pan,[Ready(State::PancakeRaw)],[step(HeatMedium,0,&[]),step(Turn,0,&[]),step(Serve,0,&[])]=>Dish(Recipe::ScallionPancake);
+    FryMince:"炒肉臊",Pan,[raw(&[MincedPork],1)],[step(HeatMedium,0,&[]),step(Add,5000,inputs![spice(&[SoyBeanPaste],false)]),step(Take,4000,&[])]=>Intermediate(State::MeatCrumbles);
+    SeasonBowl:"调红油碗底",Table,[spice(&[ChiliOil],false),SOY],[MIX]=>Intermediate(State::SeasonedBowl);
+    DanDan:"拌汁铺臊",Table,[Ready(State::SeasonedBowl),Ready(State::BoiledNoodles),Ready(State::MeatCrumbles),spice(&[ChiliOil],false),ONION],[MIX,LAYER,PLATE]=>Dish(Recipe::DanDanNoodles);
+    SlowSauce:"熬肉酱",Pan,[raw(&[MincedPork],1),OIL],[step(HeatMedium,0,&[]),step(HeatLow,5000,inputs![spice(&[SoyBeanPaste],false),WATER]),step(Take,12000,&[])]=>Intermediate(State::BeanMeatSauce);
+    PlateSauce:"浇酱分放菜码",Table,[Ready(State::BoiledNoodles),Ready(State::BeanMeatSauce),Chopped(&[Cucumber],Shred),Chopped(&[Carrot],Shred)],[LAYER,LAYER,PLATE]=>Dish(Recipe::ZhajiangNoodles);
+    HeatOil:"热花生油",Pan,[spice(&[PeanutOil],false)],[step(HeatHigh,0,&[]),step(Take,6000,&[])]=>Intermediate(State::HotOil);
+    TopNoodles:"铺蒜椒葱",Table,[Ready(State::BoiledWideNoodles),Chopped(&[Garlic],Dice),Chopped(&[DriedChili],Dice),ONION],[LAYER]=>Intermediate(State::ToppedNoodles);
+    Splash:"泼油调味",Table,[Ready(State::ToppedNoodles),Ready(State::HotOil),VINEGAR,SALT],[MIX,PLATE]=>Dish(Recipe::OilSplashedNoodles);
+    BoilWide:"煮宽面",Stew,[Ready(State::WideNoodles),raw(&[BoiledWaterCup],2)],[step(HeatHigh,0,&[]),step(Take,10000,&[])]=>Intermediate(State::BoiledWideNoodles);
     StackBurger:"叠放、压制汉堡",Table,[Ready(State::ToastedBread),Chopped(&[Cabbage],Shred),Ready(State::SearedPatty),spice(&[BurgerSauce],false)],
         [LAYER,LAYER,LAYER,LAYER,SHAPE,PLATE]=>Dish(Recipe::Burger);
 }
@@ -323,10 +383,10 @@ impl Process {
             return *t;
         }
         match self.rule().site {
-            Pan => super::Technique::Turning,
+            Pan | Skewers => super::Technique::Turning,
             Stew | Steam | Oven => super::Technique::Heat,
             Board => super::Technique::Cutting,
-            Table | Rolling => super::Technique::Assembly,
+            Table | Rolling | Basin => super::Technique::Assembly,
         }
     }
     pub fn initial_vessel(self, load: &[Input]) -> Option<Item> {
@@ -339,6 +399,12 @@ impl Process {
                 Some(Bowl)
             }
             Self::Caramel => Some(Ramekin),
+            Self::SeasonBowl => Some(Bowl),
+            Self::BakeCake
+            | Self::BakeMash
+            | Self::BakePizza
+            | Self::BakeCheese
+            | Self::BakePie => Some(BakingTray),
             _ => None,
         }
     }
@@ -346,7 +412,7 @@ impl Process {
         match self {
             Self::Sear => 31500,
             Self::Glaze => 10000,
-            Self::FryTofu => 14000,
+            Self::FryTofu | Self::FryPancake => 14000,
             _ => 0,
         }
     }

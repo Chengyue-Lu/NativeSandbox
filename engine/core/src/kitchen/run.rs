@@ -36,7 +36,7 @@ pub enum Mode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Gesture {
     Key,
-    MixAllVinegar,
+    MixAll,
 
     Press { held_ms: u32 },
     Drop { point: [u16; 2], zone: u8 },
@@ -52,7 +52,7 @@ pub(super) enum Accuracy {
 impl Gesture {
     pub(super) fn accuracy(self, beat: Beat) -> Accuracy {
         match (beat, self) {
-            (Beat::Mix, Self::MixAllVinegar) => Accuracy::Gold,
+            (Beat::Mix, Self::MixAll) => Accuracy::Gold,
             (Beat::Cut, Self::Key) => Accuracy::Gold,
             (Beat::Press, Self::Press { held_ms }) => match held_ms {
                 1100..=1500 => Accuracy::Gold,
@@ -155,11 +155,15 @@ pub(crate) struct Run {
     lost_gold: bool,
     imperfect_ingredients: bool,
     fresh_vinegar: bool,
+    #[serde(default)]
+    mixed_early: bool,
+    #[serde(default)]
+    timed_handoff: bool,
     zones: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     replication: Option<Replication>,
     #[serde(default)]
-    sushi_layout: [Option<u8>; 3],
+    placement: [Option<u8>; 3],
 }
 
 impl Run {
@@ -198,8 +202,7 @@ impl Run {
                     .find(|device| {
                         device.fixture == fixture
                             && (lane.site != Worksite::Steam || device.steamer)
-                            && (lane.site != Worksite::Pan
-                                || device.grill == Some(super::GrillMount::Pan))
+                            && lane.site.mount().is_none_or(|m| device.grill == Some(m))
                             && !lanes.iter().any(|state: &LaneState| state.at == device.at)
                     })
                     .map(|device| device.at)
@@ -224,6 +227,8 @@ impl Run {
             imperfect_ingredients,
             fresh_vinegar,
             zones: 0,
+            mixed_early: false,
+            timed_handoff: false,
             replication: if mode == Mode::Replica {
                 Some(Replication {
                     last_ms: now,
@@ -232,7 +237,7 @@ impl Run {
             } else {
                 None
             },
-            sushi_layout: [None; 3],
+            placement: [None; 3],
         })
     }
 
@@ -293,8 +298,7 @@ impl Run {
                     device.at == state.at
                         && device.fixture == fixture
                         && (lane.site != Worksite::Steam || device.steamer)
-                        && (lane.site != Worksite::Pan
-                            || device.grill == Some(super::GrillMount::Pan))
+                        && lane.site.mount().is_none_or(|m| device.grill == Some(m))
                 }),
             })
     }
@@ -386,7 +390,13 @@ impl Run {
             .find(|beat| {
                 matches!(
                     beat,
-                    Beat::HeatLow | Beat::HeatMedium | Beat::HeatHigh | Beat::Steam | Beat::Bake
+                    Beat::HeatLow
+                        | Beat::HeatMedium
+                        | Beat::HeatHigh
+                        | Beat::Steam
+                        | Beat::Bake
+                        | Beat::BakeLow
+                        | Beat::BakeHigh
                 )
             })
     }
@@ -428,8 +438,26 @@ impl Run {
             })
     }
 
+    pub(crate) fn thick_curry(&self) -> bool {
+        self.recipe == Recipe::BeefCurryRice && self.mixed_early
+    }
+    // Setting or cooling begins on actual removal, including when the
+    // player works elsewhere. This is a minimum wait, not another timing hit.
+    pub(crate) fn ready_at(&self, index: usize) -> Option<u64> {
+        if !matches!(self.recipe, Recipe::Cheesecake | Recipe::FruitCake)
+            || self.lane.get(index)?.next != 0
+        {
+            return None;
+        }
+        let def = self.definition();
+        if index + 1 != def.lanes.len() {
+            return None;
+        }
+        let oven = def.lanes.iter().position(|l| l.site == Worksite::Oven)?;
+        self.lane[oven].completed_at.map(|ms| ms + 6000)
+    }
     pub(crate) fn plate_layout(&self) -> Option<[u8; 3]> {
-        let [Some(first), Some(second), Some(third)] = self.sushi_layout else {
+        let [Some(first), Some(second), Some(third)] = self.placement else {
             return None;
         };
         Some([first, second, third])
@@ -504,6 +532,9 @@ impl Run {
         if prompt.needs_other_lane {
             return Err("先完成相应的备料");
         }
+        if self.ready_at(index).is_some_and(|t| now < t) {
+            return Err("出炉后先静置六秒");
+        }
         if prompt.beat != beat {
             return Err("先执行当前步骤");
         }
@@ -535,26 +566,50 @@ impl Run {
             return Err("这一段还在加工");
         }
         self.lost_gold |= when != Accuracy::Gold || gesture_result != Accuracy::Gold;
-        if gesture == Gesture::MixAllVinegar {
-            if self.recipe != Recipe::SweetSourRibs || beat != Beat::Mix {
-                return Err("当前工序不能分配米醋");
+        if gesture == Gesture::MixAll {
+            if self.recipe.mixing_options().is_none() || beat != Beat::Mix {
+                return Err("本步不能分配调料");
             }
-            // Both portions are already reserved. Omit the finishing splash.
-            let finish = definition
+            self.mixed_early = true;
+            self.lost_gold = true;
+        }
+        let finish = definition.finish;
+        if matches!(finish, Finish::HotOilFinish) && beat == Beat::Add {
+            self.timed_handoff = definition
                 .lanes
                 .iter()
-                .position(|lane| lane.steps.first().is_some_and(|s| s.beat == Beat::Add))
-                .ok_or("缺少收尾调味步骤")?;
-            self.lane[finish].next = 1;
-            self.lost_gold = true;
+                .zip(&self.lane)
+                .any(|(lane, state)| {
+                    lane.site == Worksite::Pan
+                        && state
+                            .completed_at
+                            .is_some_and(|t| now.saturating_sub(t) < 3000)
+                });
+        }
+        if matches!(finish, Finish::GarnishWhileSimmering)
+            && beat == Beat::Cut
+            && self.cut(index).is_some_and(|spec| {
+                spec.accepts.iter().any(|&i| {
+                    matches!(
+                        i,
+                        crate::content::Item::Carrot | crate::content::Item::Cucumber
+                    )
+                })
+            })
+        {
+            self.timed_handoff |= definition.lanes.iter().enumerate().any(|(i, lane)| {
+                lane.site == Worksite::Pan
+                    && self.lane[i].completed_at.is_none()
+                    && self.heat_setting(i) == Some(Beat::HeatLow)
+            });
         }
         if let Gesture::Drop { zone, .. } = gesture {
             if self.recipe == Recipe::CenturyEggTofu {
                 self.lost_gold |= (self.zones == 0) != (zone == 1);
             }
             self.zones |= 1 << zone;
-            if self.recipe == Recipe::SushiPlatter
-                && let Some(space) = self.sushi_layout.iter_mut().find(|zone| zone.is_none())
+            if matches!(self.recipe, Recipe::SushiPlatter | Recipe::FruitCake)
+                && let Some(space) = self.placement.iter_mut().find(|zone| zone.is_none())
             {
                 *space = Some(zone);
             }
@@ -573,6 +628,19 @@ impl Run {
         }
         if usize::from(state.next) == definition.lanes[index].steps.len() {
             state.completed_at = Some(now);
+        }
+        // Both portions came from the locked stock. Earlier use removes
+        // precisely the deferred action, even on a different workstation.
+        if self.mixed_early {
+            for (lane, spec) in self.lane.iter_mut().zip(definition.lanes) {
+                if spec
+                    .steps
+                    .get(lane.next as usize)
+                    .is_some_and(|s| s.beat == Beat::Add && s.at_ms.is_none())
+                {
+                    lane.next += 1;
+                }
+            }
         }
         if self.lane.iter().any(|lane| lane.completed_at.is_none()) {
             return Ok(RunResult::InProgress);
@@ -602,6 +670,17 @@ impl Run {
                                 .is_some_and(|t| now.saturating_sub(t) <= u64::from(limit))
                     })
             }
+            Finish::AgedVinegar => !self.fresh_vinegar,
+            Finish::CurryAtEdge => !self.mixed_early && self.zones & 0b101 != 0,
+            Finish::TwoFruitTopping => self
+                .plate_layout()
+                .is_some_and(|[a, b, c]| b != 1 && (a != 1 || c != 1)),
+            Finish::SeasonBeforeBoiling => {
+                let base = self.lane[2].completed_at;
+                let boil = self.lane[3].phase;
+                !self.mixed_early && base.zip(boil).is_some_and(|(a, b)| a < b)
+            }
+            Finish::GarnishWhileSimmering | Finish::HotOilFinish => self.timed_handoff,
             Finish::TofuPlating => self.fresh_vinegar && self.zones.count_ones() == 2,
             Finish::StockAndNoodles => combined(2, 3) <= 4000,
             Finish::ChickenAndRice => combined(0, 1) <= 6000,

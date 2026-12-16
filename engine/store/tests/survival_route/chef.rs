@@ -566,7 +566,13 @@ fn supply_order(game: &mut Game, at: BlockPosition, recipe: Recipe) {
     }
     for (index, ingredient) in definition.needs.iter().enumerate() {
         let variety = usize::from(recipe == Recipe::SeasonalFruitPlate && index == 1);
-        let item = ingredient.options[variety];
+        let item = if recipe == Recipe::SweetSourFish
+            && ingredient.options.contains(&Item::AgedRiceVinegar)
+        {
+            Item::AgedRiceVinegar
+        } else {
+            ingredient.options[variety]
+        };
         let area = match ingredient.measure {
             kitchen::Measure::Piece => Area::Staging,
             kitchen::Measure::Seasoning => Area::Seasoning,
@@ -612,7 +618,8 @@ fn supply_order(game: &mut Game, at: BlockPosition, recipe: Recipe) {
         );
         let prepared = matches!(
             item,
-            Item::DriedFruit
+            Item::RisenDough
+                | Item::DriedFruit
                 | Item::HalfRisenDough
                 | Item::Tofu
                 | Item::PorkRibs
@@ -693,8 +700,10 @@ pub(super) fn cook_order(
 #[derive(Clone, Copy)]
 enum Variant {
     AsWritten,
-    CombineVinegar,
+    MixEarly,
     BothDiced,
+    HideApple,
+    LateSplash,
     LateFinish(u16),
 }
 fn play_challenge(
@@ -733,8 +742,14 @@ fn play_challenge(
                 if prompt.needs_other_lane {
                     return None;
                 }
-                let start = start_after.get(i).copied().unwrap_or(0);
-                let earliest = (opened_at + start).max(game.tick());
+                let start = if recipe == Recipe::OilSplashedNoodles && i == 4 {
+                    300
+                } else {
+                    start_after.get(i).copied().unwrap_or(0)
+                };
+                let earliest = (opened_at + start)
+                    .max(game.tick())
+                    .max(room.ready_at(i).unwrap_or(0).div_ceil(50));
                 let due = room
                     .board(pos)
                     .and_then(|v| v.rhythm)
@@ -808,12 +823,23 @@ fn play_challenge(
         {
             advance(game, ticks);
         }
+        if matches!(variation, Variant::LateSplash)
+            && recipe == Recipe::OilSplashedNoodles
+            && prompt.beat == Beat::Add
+        {
+            advance(game, 60);
+        }
         let gesture = match prompt.beat {
-            Beat::Mix if matches!(variation, Variant::CombineVinegar) => Gesture::MixAllVinegar,
+            Beat::Mix if matches!(variation, Variant::MixEarly) => Gesture::MixAll,
             Beat::Cut => Gesture::Key,
             Beat::Press => Gesture::Press { held_ms: 1250 },
             Beat::Arrange => {
-                let zone = (ordinal[i] + u8::from(recipe == Recipe::CenturyEggTofu)) % 3;
+                let zone =
+                    if recipe == Recipe::FruitCake && !matches!(variation, Variant::HideApple) {
+                        [0, 2, 1][ordinal[i] as usize]
+                    } else {
+                        (ordinal[i] + u8::from(recipe == Recipe::CenturyEggTofu)) % 3
+                    };
                 ordinal[i] += 1;
                 Gesture::Drop {
                     point: [[200, 500, 800][usize::from(zone)], 500],
@@ -1431,6 +1457,7 @@ fn three_representative_recipes_use_one_kitchen_and_store_actual_challenge_resul
         Recipe::Burger,
     ] {
         supply_order(&mut game, at, recipe);
+        samples::sample_world(&game, at, recipe);
         let schedule = match recipe {
             Recipe::HainanChickenRice => [0, 40, 410, 540],
             Recipe::SushiPlatter => [0, 20, 80, 0],

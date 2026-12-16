@@ -104,6 +104,7 @@ impl Port {
         match self.filter {
             Accept::Specific(MincedBeef) => "肉末",
             Accept::Specific(DirectDough) => "面团",
+            Accept::Food(Input::NoodleStrands) => "面条",
             Accept::Food(Input::TomatoPieces) => "番茄料",
             Accept::Food(Input::OptionalChili) => "椒片",
             Accept::Food(Input::Cut([WhiteMushroom], _)) => "菇片",
@@ -197,6 +198,7 @@ impl Key {
 #[derive(Clone, Copy)]
 pub enum Inlet<'a> {
     Idle(Option<Fixture>),
+    Skewers,
     Running(&'a StationJob),
 
     Challenge(Recipe),
@@ -255,13 +257,21 @@ fn day(p: Process, job: Option<&StationJob>, mixed: bool) -> Pattern {
     if rule.hot() && job.is_none_or(|j| j.heat().is_none() && j.index() == 0) {
         fuel(&mut out, 1);
     }
-    let dish = match rule.result {
-        Output::Dish(r) if !matches!(p, Process::SteamEgg | Process::PreparedRice) => {
+    let initial = job
+        .is_none()
+        .then(|| p.initial_vessel(&rule.load_for(|_| mixed)))
+        .flatten();
+    let dish = initial.or_else(|| match rule.result {
+        Output::Dish(r)
+            if !matches!(
+                p,
+                Process::SteamEgg | Process::PreparedRice | Process::DanDan
+            ) =>
+        {
             r.definition().vessel
         }
-        _ if job.is_none() => p.initial_vessel(&rule.load_for(|_| mixed)),
         _ => None,
-    };
+    });
     if let Some(d) = dish {
         raw(&mut out, site, d, 1);
     }
@@ -286,6 +296,13 @@ fn match_pattern(mut ports: Pattern, row: &[Key]) -> Option<Pattern> {
 }
 
 impl Inlet<'_> {
+    pub fn idle(site: Option<Fixture>, mount: Option<super::GrillMount>) -> Self {
+        if site == Some(Fixture::Grill) && mount == Some(super::GrillMount::Skewers) {
+            Self::Skewers
+        } else {
+            Self::Idle(site)
+        }
+    }
     fn patterns(self) -> Vec<Pattern> {
         match self {
             Self::Challenge(recipe) => {
@@ -300,18 +317,7 @@ impl Inlet<'_> {
                 if let Some(v) = d.vessel {
                     raw(&mut out, None, v, 1);
                 }
-                fuel(
-                    &mut out,
-                    d.lanes
-                        .iter()
-                        .filter(|l| {
-                            matches!(
-                                l.site,
-                                Worksite::Stew | Worksite::Pan | Worksite::Oven | Worksite::Steam
-                            )
-                        })
-                        .count(),
-                );
+                fuel(&mut out, d.lanes.iter().filter(|l| l.site.hot()).count());
                 vec![out]
             }
             Self::Running(job) => {
@@ -321,10 +327,16 @@ impl Inlet<'_> {
                     vec![day(job.process(), Some(job), false)]
                 }
             }
+            Self::Skewers => Process::ALL
+                .iter()
+                .copied()
+                .filter(|p| p.rule().site == Worksite::Skewers)
+                .map(|p| day(p, None, true))
+                .collect(),
             Self::Idle(site) => {
                 let mut rows = vec![];
                 for &p in Process::ALL {
-                    if p.rule().site.fixture() != site {
+                    if p.rule().site.fixture() != site || p.rule().site == Worksite::Skewers {
                         continue;
                     }
                     rows.push(day(p, None, true));
@@ -446,7 +458,17 @@ impl Inlet<'_> {
                         break;
                     }
                     let mut cell = p.clone();
-                    cell.hint = None;
+                    // Keep a single known utensil visible before the food is
+                    // selected. Other oven loads still work without a tray.
+                    if kind != PortKind::Vessel
+                        || !choices
+                            .iter()
+                            .flatten()
+                            .filter(|v| v.kind == kind)
+                            .all(|v| v.hint == p.hint)
+                    {
+                        cell.hint = None;
+                    }
                     cell.flexible = true;
                     group.push(cell);
                 }
@@ -487,6 +509,7 @@ mod tests {
             Accept::Specific(item) => (item, None),
             Accept::Food(Input::Stock(n)) => (n.options[0], None),
             Accept::Food(Input::Cut(items, cut)) => (items[0], Some(State::Cut(cut))),
+            Accept::Food(Input::NoodleStrands) => (Item::DirectDough, Some(State::PulledNoodles)),
             Accept::Food(Input::TomatoPieces) => (Item::Tomato, Some(State::Cut(CutStyle::Dice))),
             Accept::Food(Input::OptionalChili) => (Item::Chili, Some(State::Cut(CutStyle::Slice))),
             Accept::Food(Input::BeefSlices | Input::WrapMeat) => {
@@ -546,7 +569,7 @@ mod tests {
         for &p in Process::ALL {
             let site = p.rule().site.fixture();
             for mixed in [true, false] {
-                let plan = Inlet::Idle(site);
+                let plan = Inlet::idle(site, p.rule().site.mount());
                 let ports = day(p, None, mixed);
                 let pieces = ports
                     .iter()
@@ -667,7 +690,7 @@ mod tests {
         assert!(PrepRecipe::all().all(|r| covered.contains(&r)));
     }
     #[test]
-    fn board_is_one_well_oven_is_one_food_and_one_fuel() {
+    fn board_is_one_well_and_the_oven_has_a_separate_tray_for_pastry() {
         let board = Inlet::Idle(Some(Fixture::Board));
         assert_eq!(board.ports(&[]).len(), 1);
         assert!(!board.allows(&[Key::raw(Item::Beef), Key::raw(Item::Beef)]));
@@ -676,7 +699,13 @@ mod tests {
         assert_eq!((clay.len(), clay[0].count), (1, 2));
         let oven = Inlet::Idle(Some(Fixture::Oven));
         let mut slots = vec![];
-        assert_eq!(oven.ports(&slots).len(), 2);
+        let ports = oven.ports(&slots);
+        assert_eq!(ports.len(), 3);
+        let tray = ports.iter().find(|p| p.kind == PortKind::Vessel).unwrap();
+        assert_eq!(tray.hint, Some(Item::BakingTray));
+        assert!(oven.accepts(&slots, tray, &raw_unit(Item::BakingTray)));
+        assert!(!oven.accepts(&slots, tray, &raw_unit(Item::DinnerPlate)));
+        assert!(!oven.allows(&[Key::raw(Item::BakingTray), Key::raw(Item::WheatDough)]));
         let fuel = oven
             .ports(&slots)
             .into_iter()
@@ -685,7 +714,29 @@ mod tests {
         assert!(!oven.accepts(&slots, &fuel, &raw_unit(Item::WheatDough)));
         place(oven, &mut slots, raw_unit(Item::Charcoal));
         place(oven, &mut slots, raw_unit(Item::WheatDough));
+        assert_eq!(oven.ports(&slots).len(), 2);
+        assert!(
+            oven.ports(&slots)
+                .iter()
+                .all(|p| p.kind != PortKind::Vessel)
+        );
         assert!(!oven.allows(&[Key::raw(Item::Charcoal), Key::raw(Item::DirectDough)]));
+    }
+    #[test]
+    fn grill_attachment_filters_the_menu_before_the_first_drop() {
+        let series = Inlet::idle(
+            Some(Fixture::Grill),
+            Some(super::super::GrillMount::Skewers),
+        );
+        let pan = Inlet::idle(Some(Fixture::Grill), Some(super::super::GrillMount::Pan));
+        let skewered = Key {
+            state: Some(State::SkeweredMeat),
+            ..Key::raw(Item::Mutton)
+        };
+        assert!(series.allows(&[skewered]));
+        assert!(!pan.allows(&[skewered]));
+        assert!(pan.allows(&[Key::raw(Item::BeefPatty)]));
+        assert!(!series.allows(&[Key::raw(Item::BeefPatty)]));
     }
     #[test]
     fn challenge_has_no_generic_spare_cells() {

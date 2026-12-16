@@ -64,6 +64,17 @@ pub(crate) fn portable(item: Item) -> Option<(&'static [Vertex], u32)> {
     Some((mesh(item)?, crate::materials::face_layer(palette, 0)))
 }
 
+macro_rules! asset {
+    ($path:literal) => {
+        bake(include_bytes!(concat!(
+            env!("MC_PIXEL_ASSETS"),
+            "/models/chef/redraw/",
+            $path,
+            ".json"
+        )))
+    };
+}
+
 fn seat(out: &mut Vec<Vertex>, model: &[Vertex], layer: u32, dx: f32, dy: f32) {
     out.extend(model.iter().map(|v| Vertex {
         position: [v.position[0] + dx, v.position[1] + dy, v.position[2]],
@@ -76,16 +87,6 @@ fn seat(out: &mut Vec<Vertex>, model: &[Vertex], layer: u32, dx: f32, dy: f32) {
 // hand-plated serving, move each pair as a unit, including its rice and topping.
 fn sushi(out: &mut Vec<Vertex>, layer: u32, top: f32, zones: [u8; 3]) {
     static PARTS: OnceLock<[Vec<Vertex>; 4]> = OnceLock::new();
-    macro_rules! asset {
-        ($path:literal) => {
-            bake(include_bytes!(concat!(
-                env!("MC_PIXEL_ASSETS"),
-                "/models/chef/redraw/",
-                $path,
-                ".json"
-            )))
-        };
-    }
     let parts = PARTS.get_or_init(|| {
         [
             asset!("dinner_plate"),
@@ -110,10 +111,48 @@ fn sushi(out: &mut Vec<Vertex>, layer: u32, top: f32, zones: [u8; 3]) {
     }
 }
 
+// The middle drop zone is the filling. Keep it inside the cake, and
+// give each slice on a shared side its own row on the cheese surface.
+fn cake(out: &mut Vec<Vertex>, layer: u32, top: f32, zones: [u8; 3]) {
+    static PARTS: OnceLock<[Vec<Vertex>; 3]> = OnceLock::new();
+    let parts = PARTS.get_or_init(|| {
+        [
+            asset!("parts/fruit_cake_base"),
+            asset!("parts/cake_strawberry"),
+            asset!("parts/cake_apple"),
+        ]
+    });
+    seat(out, &parts[0], layer, 0., top);
+    for (i, zone) in zones.into_iter().enumerate() {
+        let dx = match zone {
+            0 => -3.,
+            2 => 3.,
+            _ => continue,
+        };
+        let dz = 3. * (i as f32 - 1.);
+        let slice = &parts[if i == 1 { 2 } else { 1 }];
+        out.extend(slice.iter().map(|v| Vertex {
+            position: [
+                v.position[0] + dx / 16.,
+                v.position[1] + top + 5. / 16.,
+                v.position[2] + dz / 16.,
+            ],
+            layer,
+            ..*v
+        }));
+    }
+}
+
 pub(super) fn append(out: &mut Vec<Vertex>, stack: Stack, layer: u32, top: f32) -> bool {
     let Some(model) = mesh(stack.item) else {
         return false;
     };
+    if stack.item == Item::FruitCake
+        && let Some(zones) = stack.plate_layout()
+    {
+        cake(out, layer, top, zones);
+        return true;
+    }
     if stack.item == Item::SushiPlatter
         && let Some(layout) = stack.plate_layout()
     {
@@ -163,6 +202,26 @@ mod tests {
                 Item::KitchenSkewers => assert_eq!(max[1], 1.),
                 _ => assert_eq!(min[1], 1.),
             }
+        }
+    }
+    #[test]
+    fn cake_shows_only_the_selected_top_fruit_and_spaces_same_side_drops() {
+        let make = |zones| {
+            let mut v = vec![];
+            cake(&mut v, 12, 1., zones);
+            v
+        };
+        let plain = make([1; 3]);
+        let apple = make([1, 2, 1]);
+        let mixed = make([0, 2, 1]);
+        let same = make([0; 3]);
+        assert!(plain.len() < apple.len() && apple.len() < mixed.len() && mixed.len() < same.len());
+        assert_eq!(super::super::mesh_bounds(&plain)[1][1], 1. + 5. / 16.);
+        assert_eq!(super::super::mesh_bounds(&apple)[1][1], 1. + 6. / 16.);
+        assert_eq!(super::super::mesh_bounds(&mixed)[1][1], 1. + 7. / 16.);
+        for v in &same[plain.len()..] {
+            assert!((4. / 16. ..=6. / 16.).contains(&v.position[0]));
+            assert!((4. / 16. ..=12. / 16.).contains(&v.position[2]));
         }
     }
     #[test]

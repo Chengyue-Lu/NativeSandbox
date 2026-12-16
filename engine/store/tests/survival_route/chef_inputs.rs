@@ -225,7 +225,7 @@ pub(super) fn station_step(
             let vessel = match rule.result {
                 kitchen::Output::Dish(r)
                     if beat == Beat::Serve
-                        && !matches!(job.process(), P::SteamEgg | P::PreparedRice) =>
+                        && !matches!(job.process(), P::SteamEgg | P::PreparedRice | P::DanDan) =>
                 {
                     r.definition().vessel
                 }
@@ -260,6 +260,7 @@ pub(super) fn challenge_load(g: &Game, t: BlockPosition, r: Recipe) -> Vec<Survi
             matches!(
                 lane.site,
                 kitchen::Worksite::Stew
+                    | kitchen::Worksite::Skewers
                     | kitchen::Worksite::Steam
                     | kitchen::Worksite::Pan
                     | kitchen::Worksite::Oven

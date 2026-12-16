@@ -58,7 +58,7 @@ pub enum Area {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoardSource {
     Drawer(usize),
-    Chicken(usize),
+    Preparation(usize),
     Seasoning(usize),
     Bag(usize),
 }
@@ -420,7 +420,8 @@ fn stage_missing(
     use super::{Output, Process};
     let end = Process::ALL.iter().find(|&&p| {
         p.rule().result == Output::Dish(recipe)
-            && (recipe != Recipe::HainanChickenRice || use_prepared == (p == Process::PreparedRice))
+            && (recipe.routine_variant().is_none()
+                || use_prepared == matches!(p, Process::PreparedRice | Process::CurryOnRice))
     });
     let mut ready: Vec<_> = staging
         .drawers
@@ -521,6 +522,7 @@ struct SpiceChoice {
 struct CutCell {
     lane: usize,
     tray_slot: usize,
+    batch_size: usize,
     style: Option<CutStyle>,
     rhythm: Option<CutRhythm>,
     ready: bool,
@@ -615,13 +617,10 @@ impl Order {
     }
 
     fn heat_view(&self, at: BlockPosition) -> Option<HeatView> {
-        let (lane, _, _) = self.run.workstations().find(|&(_, position, site)| {
-            position == at
-                && matches!(
-                    site,
-                    Worksite::Stew | Worksite::Steam | Worksite::Pan | Worksite::Oven
-                )
-        })?;
+        let (lane, _, _) = self
+            .run
+            .workstations()
+            .find(|&(_, position, site)| position == at && site.hot())?;
         let prompt = self.run.prompt(lane);
         let available = self
             .loadable_pieces(lane)
@@ -679,14 +678,28 @@ impl Order {
         })
     }
 
-    fn next_cut(&self, lane: usize) -> Option<(usize, CutStyle)> {
-        let spec = self.run.cut(lane)?;
-        self.tray.iter().enumerate().find_map(|(slot, stack)| {
-            (spec.accepts.contains(&stack.item) && !self.cut_pieces.contains(&slot))
-                .then(|| (slot, spec.style(stack.item)))
+    fn uncut(&self, item: Item) -> impl Iterator<Item = usize> + '_ {
+        self.tray.iter().enumerate().filter_map(move |(i, s)| {
+            (s.item == item && !self.cut_pieces.contains(&i)).then_some(i)
         })
     }
-
+    fn next_cut(&self, lane: usize) -> Option<(usize, CutStyle, usize)> {
+        let spec = self.run.cut(lane)?;
+        spec.accepts.iter().find_map(|&item| {
+            let mut stock = self.uncut(item);
+            let first = stock.next()?;
+            (stock.take(spec.count - 1).count() + 1 == spec.count).then_some((
+                first,
+                spec.style(item),
+                spec.count,
+            ))
+        })
+    }
+    fn cut_preview(&self, slot: usize, count: usize) -> Option<Stack> {
+        let mut stack = *self.tray.get(slot)?;
+        stack.count = count as u16;
+        Some(stack)
+    }
     fn board_view(&self, at: BlockPosition) -> Option<BoardView> {
         let (lane, _, _) = self
             .run
@@ -697,9 +710,9 @@ impl Order {
         Some(BoardView {
             needed: self.run.cut(lane).map(|v| v.accepts[0]),
             lane,
-            piece: piece.and_then(|cell| self.tray.get(cell.tray_slot).copied()),
-            available: next.and_then(|(slot, _)| self.tray.get(slot).copied()),
-            expected: next.map(|(_, style)| style),
+            piece: piece.and_then(|cell| self.cut_preview(cell.tray_slot, cell.batch_size)),
+            available: next.and_then(|(slot, _, count)| self.cut_preview(slot, count)),
+            expected: next.map(|(_, style, _)| style),
             style: piece.and_then(|cell| cell.style),
             rhythm: piece.and_then(|cell| cell.rhythm),
             ready: piece.is_some_and(|cell| cell.ready),
@@ -886,6 +899,9 @@ impl Room {
         self.active.as_ref()?.board_view(at)
     }
 
+    pub fn ready_at(&self, index: usize) -> Option<u64> {
+        self.active.as_ref()?.run.ready_at(index)
+    }
     pub fn lane_progress(&self, lane: usize) -> Option<(u8, u8)> {
         self.active.as_ref()?.run.lane_progress(lane)
     }
@@ -927,7 +943,8 @@ impl Room {
             order.ingredients,
             quality,
             order.run.plate_layout(),
-        );
+        )
+        .with_thick_sauce(order.run.thick_curry());
         self.served = Some(food.relocate(meal, Storage::Air(self.anchor)));
         self.returns.append(&mut order.returns);
         (recipe, order.run.mode)
@@ -1497,12 +1514,15 @@ impl Service {
             match super::Fixture::at(world, site) {
                 Some(super::Fixture::AgingRack) => return Err("请选择熟成架上的格位"),
                 Some(super::Fixture::Grill)
-                    if !connection
-                        .devices
-                        .iter()
-                        .any(|d| d.at == site && d.grill == Some(super::GrillMount::Pan)) =>
+                    if !connection.devices.iter().any(|d| {
+                        d.at == site
+                            && matches!(
+                                d.grill,
+                                Some(super::GrillMount::Pan | super::GrillMount::Skewers)
+                            )
+                    }) =>
                 {
-                    return Err("请先装上煎盘或煮锅");
+                    return Err("请先装上煎盘、串架或煮锅");
                 }
                 _ => {}
             }
@@ -1567,11 +1587,17 @@ impl Service {
                             .iter()
                             .find(|d| d.at == site)
                             .map(|d| d.fixture);
-                        let form = room
-                            .jobs
-                            .iter()
-                            .find(|j| j.at() == site)
-                            .map_or(super::Inlet::Idle(fixture), super::Inlet::Running);
+                        let form = room.jobs.iter().find(|j| j.at() == site).map_or(
+                            super::Inlet::idle(
+                                fixture,
+                                connection
+                                    .devices
+                                    .iter()
+                                    .find(|d| d.at == site)
+                                    .and_then(|d| d.grill),
+                            ),
+                            super::Inlet::Running,
+                        );
                         trays.transfer(at, site, source, form, inv, bins, staging)
                     }
                     Action::Lift { slot, .. } => trays.lift(at, site, slot, inv, bins, staging),
@@ -1757,7 +1783,12 @@ impl Service {
                             .take_if(|cell| cell.lane == lane)
                             .ok_or("切配板没有可取的食材")?;
                         if cell.ready {
-                            order.cut_pieces.push(cell.tray_slot);
+                            let used = order
+                                .uncut(order.tray[cell.tray_slot].item)
+                                .take(cell.batch_size)
+                                .collect::<Vec<_>>();
+                            debug_assert_eq!(used.len(), cell.batch_size);
+                            order.cut_pieces.extend(used);
                         }
                         Ok(if cell.ready {
                             "已收起切配件"
