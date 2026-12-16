@@ -742,6 +742,14 @@ impl Player {
                 BlockSample::Resident(AIR) => {
                     // Elevated cookware is selected as part of the stand underneath.
                     if let Some(owner) = block.checked_offset([0, -1, 0])
+                        && let Some((crate::kitchen::Fixture::Grill, facing)) =
+                            world.block(owner).and_then(crate::kitchen::Fixture::decode)
+                        && survival.is_some_and(|mode| mode.has_frying_pan(owner))
+                        && let Some(hit) = pan_hit(owner, facing, origin, direction)
+                    {
+                        return Some(hit);
+                    }
+                    if let Some(owner) = block.checked_offset([0, -1, 0])
                         && let Some(selection @ [min, max]) = match world.block(owner) {
                             Some(CAMPFIRE_RACK | CAMPFIRE_RACK_LIT) => {
                                 survival.and_then(|mode| mode.rack_cup_selection(owner))
@@ -869,6 +877,75 @@ impl Player {
             face = [0; 3];
             face[axis] = -signs[axis];
         }
+    }
+}
+
+/// Only the neck, grip and lip extend into the cell above the stove.
+/// Local coordinates are 1/16 blocks, with the open side facing north.
+/// Leave the centre open so a downward ray still reaches the plate.
+fn pan_hit(
+    owner: BlockPosition,
+    facing: crate::HorizontalFacing,
+    origin: [f32; 3],
+    direction: [f32; 3],
+) -> Option<RayHit> {
+    // x0, z0, x1, z1, top. The near end of the wooden grip rises one step.
+    const TOP: [[u8; 5]; 17] = [
+        [5, 1, 9, 2, 17],
+        [3, 2, 5, 3, 17],
+        [9, 2, 11, 3, 17],
+        [2, 3, 3, 5, 17],
+        [11, 3, 12, 5, 17],
+        [1, 5, 2, 11, 17],
+        [12, 5, 13, 11, 17],
+        [2, 11, 3, 13, 17],
+        [11, 11, 12, 13, 17],
+        [3, 13, 5, 14, 17],
+        [9, 13, 11, 14, 17],
+        [5, 14, 9, 15, 17],
+        [13, 5, 14, 7, 17],
+        [13, 4, 15, 5, 17],
+        [14, 3, 15, 4, 17],
+        [14, 2, 16, 3, 18],
+        [15, 0, 16, 2, 18],
+    ];
+    let local = std::array::from_fn(|i| origin[i] - owner.0[i] as f32);
+    TOP.iter()
+        .filter_map(|&[x0, z0, x1, z1, h]| {
+            let a = facing.rotate_in_cell([x0 as f32 / 16., 1., z0 as f32 / 16.]);
+            let b = facing.rotate_in_cell([x1 as f32 / 16., h as f32 / 16., z1 as f32 / 16.]);
+            let min = std::array::from_fn(|i| a[i].min(b[i]));
+            let max = std::array::from_fn(|i| a[i].max(b[i]));
+            aim_at_shape(local, direction, min, max)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, face)| RayHit {
+            block: owner,
+            face,
+            selection: [[0.; 3], [1., 18. / 16., 1.]],
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn raised_pan_rim_and_sloping_handle_turn_with_the_stove() {
+    let at = BlockPosition([0; 3]);
+    for facing in crate::HorizontalFacing::ALL {
+        let hit = |x: f32, z: f32| {
+            pan_hit(
+                at,
+                facing,
+                facing.rotate_in_cell([x / 16., 2., z / 16.]),
+                [0., -1., 0.],
+            )
+        };
+        for (x, z) in [(1.5, 8.), (6., 14.5), (13.5, 6.), (14.5, 3.5), (15.5, 0.5)] {
+            let h = hit(x, z).unwrap();
+            assert_eq!(h.block, at);
+            assert_eq!(h.face, [0, 1, 0]);
+        }
+        assert!(hit(6., 8.).is_none());
+        assert!(hit(1., 1.).is_none());
     }
 }
 

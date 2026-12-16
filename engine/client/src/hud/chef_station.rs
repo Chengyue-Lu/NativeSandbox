@@ -165,30 +165,43 @@ pub(super) fn pressure(
     );
 }
 
-/// The line moves through the same 0.5 s gold region as the group judge.
-/// A heat phase must finish before changing the dial. A manual flip may
-/// be made on either side of the midpoint without extending the cook.
-pub(super) fn daily_timing(l: &Layout, c: &mut Canvas, offset: i64, auto: bool, turn: bool) {
-    let label = if offset < 0 {
-        format!("{:.2} 秒", -offset as f32 / 1000.)
-    } else if offset <= 500 {
-        "金区".into()
+/// Heat timing belongs below the art. The label uses the free area
+/// under the controls, so it cannot cover the stove, food or fuel.
+pub(super) fn daily_heat(l: &Layout, c: &mut Canvas, job: &kitchen::StationJob) {
+    let Some(step) = job.current() else { return };
+    let label = if let Some(offset) = job.timing_offset_ms() {
+        let turn = step.beat == Beat::Turn;
+        let gold = (if turn { -500 } else { 0 }..=500).contains(&offset);
+        // The marker reaches the judgement line after the last eight seconds.
+        let x = 313.;
+        line(l, c, x, 335., 316., 9., SLOT_DARK);
+        line(l, c, x + 238., 335., 68., 9., BLUE);
+        line(
+            l,
+            c,
+            x + if turn { 255. } else { 272. },
+            335.,
+            if turn { 34. } else { 17. },
+            9.,
+            if job.assisted() { SELECTED } else { GOLD },
+        );
+        let marker = (272. + offset as f32 * 0.034).clamp(1., 314.);
+        line(l, c, x + marker - 1., 331., 3., 17., WHITE);
+        if gold && !job.assisted() {
+            "金区".to_owned()
+        } else if offset < 0 {
+            format!("{:.2} 秒", -offset as f32 / 1000.)
+        } else {
+            "可操作".to_owned()
+        }
     } else {
-        "可操作".into()
+        let ms = job.remaining_ms().max(job.heat_left_ms());
+        if ms == 0 {
+            return;
+        }
+        let total = step.wait_ms.max(job.process().total_heat_ms()).max(1);
+        meter(l, c, 532., 315., 104., 6., 1. - ms as f32 / total as f32);
+        format!("剩余 {:.1} 秒", ms as f32 / 1000.)
     };
-    caption(c, l.rect(313., 309., 106., 21.), &label, INK, 1., false);
-    let x = 423.;
-    line(l, c, x, 315., 206., 10., SLOT_DARK);
-    line(l, c, x + 144., 315., 48., 10., BLUE);
-    line(
-        l,
-        c,
-        if turn { x + 156. } else { x + 168. },
-        315.,
-        if turn { 24. } else { 12. },
-        10.,
-        if auto { SELECTED } else { GOLD },
-    );
-    let pointer = (168. + offset as f32 * 0.024).clamp(1., 204.);
-    line(l, c, x + pointer - 1., 311., 3., 18., WHITE);
+    center(c, l.choice(291., 20.), &label, INK);
 }

@@ -164,6 +164,16 @@ fn item_tooltip(
             size: 1.12,
         });
     }
+    if let Some(units) = stack.seasoning_units() {
+        lines.push(TooltipLine {
+            text: format!(
+                "调味用量  {} 小份",
+                u32::from(units) * u32::from(stack.count)
+            ),
+            color: [0.63, 0.87, 0.72, 1.],
+            size: 1.,
+        });
+    }
     if stack.item == Item::CottonBackpack {
         lines.push(TooltipLine {
             text: if slot == InventorySlot::Backpack {

@@ -400,7 +400,7 @@ pub(super) fn station(
     } else if job.ready() {
         "完成".into()
     } else {
-        format!("{} / {}", job.index(), total)
+        format!("工序  {} / {}", job.index(), total)
     };
     caption(c, l.rect(482., 157., 125., 23.), &status, WHITE, 1., true);
     if let Some(stack) = job.serving() {
@@ -501,19 +501,19 @@ pub(super) fn station(
             wait == 0,
         ),
     }
-    let ms = wait.max(job.heat_left_ms());
-    if let Some(offset) = job.timing_offset_ms() {
-        station::daily_timing(l, c, offset, job.assisted(), p.beat == Beat::Turn);
-    } else if ms > 0 {
+    if r.hot() {
+        station::daily_heat(l, c, job);
+    } else if wait > 0 {
         station::clock(
             l,
             c,
-            kitchen::Prompt {
-                due_ms: Some(tick * 50 + u64::from(ms)),
-                ..p
-            },
+            p,
             tick * 50,
-            Some(step.wait_ms.max(job.process().total_heat_ms())),
+            Some(step.wait_ms.max(if job.assisted() || step.wait_ms == 0 {
+                1300
+            } else {
+                0
+            })),
         );
     }
     let hint = if !step.inputs.is_empty() {

@@ -151,10 +151,17 @@ mod tests {
             );
             let [min, max] = super::super::mesh_bounds(&vertices);
             assert!(min[1] >= 13. / 16. && max[1] <= 2. && min[1] < max[1]);
-            if matches!(item, Item::KitchenFryingPan | Item::KitchenSkewers) {
-                assert_eq!(max[1], 1.)
-            } else {
-                assert_eq!(min[1], 1.)
+            match item {
+                Item::KitchenFryingPan => {
+                    assert_eq!(min, [1. / 16., 14. / 16., 0.]);
+                    assert_eq!(max, [1., 18. / 16., 15. / 16.]);
+                    // The cooking surface and lip are distinct, below the handle.
+                    for y in [15., 17.] {
+                        assert!(vertices.iter().any(|v| v.position[1] == y / 16.));
+                    }
+                }
+                Item::KitchenSkewers => assert_eq!(max[1], 1.),
+                _ => assert_eq!(min[1], 1.),
             }
         }
     }

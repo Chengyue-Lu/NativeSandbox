@@ -4922,6 +4922,10 @@ impl Survival {
             .filter_map(|camp| Some((camp.position, camp.rack_display()?)))
     }
 
+    pub(crate) fn has_frying_pan(&self, at: BlockPosition) -> bool {
+        self.chef.mount(at) == Some(crate::kitchen::GrillMount::Pan)
+    }
+
     pub(crate) fn rack_cup_selection(&self, at: BlockPosition) -> Option<[[f32; 3]; 2]> {
         let camp = &self.campfires[self.campfire_index(at).ok()?];
         let CampRackDisplay::Cup(cup) = camp.rack_display()? else {
@@ -8653,7 +8657,7 @@ impl Survival {
                 {
                     return Err("请先取下蒸屉");
                 }
-                if new == GrillMount::Pot
+                if matches!(new, GrillMount::Pot | GrillMount::Pan)
                     && at.checked_offset([0, 1, 0]).and_then(|p| world.block(p)) != Some(crate::AIR)
                 {
                     return Err("灶上需要留出锅口空间");
@@ -9181,6 +9185,14 @@ impl Survival {
                 Item::FarmTable => "The old farm table cannot be placed",
                 _ => "This retired workstation cannot be placed",
             });
+        }
+        if hit
+            .block
+            .checked_offset(hit.face)
+            .and_then(|pos| offset(pos, -1))
+            .is_some_and(|below| self.has_frying_pan(below))
+        {
+            return Err("请先取下煎盘");
         }
         if held.item == Item::BreedingTable {
             if hit.face != [0, 1, 0] {
