@@ -2461,12 +2461,17 @@ fn add_special_geometry(
                             }
                         }
                     }
+                    // A kitchen tool can sit wholly inside an opaque voxel or
+                    // extend into the cell above it (pot, steamer, attachments).
+                    // Like the counter, sample the exposed side of each face.
+                    let kitchen_fixture = engine_core::kitchen::Fixture::decode(special).is_some();
                     if vertices.len() != first_vertex
-                        && lighting::blocks_light(special)
-                        && (content::oriented_farm_model(special).is_some()
-                            || engine_core::farmstead::breeding::is_controller(special)
-                            || engine_core::kitchen::is_kitchen(special)
-                            || content::is_stone_stove(special))
+                        && (kitchen_fixture
+                            || lighting::blocks_light(special)
+                                && (content::oriented_farm_model(special).is_some()
+                                    || engine_core::farmstead::breeding::is_controller(special)
+                                    || engine_core::kitchen::is_kitchen(special)
+                                    || content::is_stone_stove(special)))
                     {
                         lit_models.push(LitModel {
                             vertices: first_vertex..vertices.len(),
@@ -7241,6 +7246,70 @@ mod tests {
             face.iter()
                 .all(|vertex| vertex.position[0] == 16.0 && (vertex.light_levels >> 16) == 15)
         }));
+    }
+
+    #[test]
+    fn kitchen_fixture_faces_follow_a_real_lamp_in_the_dark() {
+        use engine_core::{HorizontalFacing, kitchen::Fixture};
+        let section = SectionPosition::new([0; 3]).unwrap();
+        // Leave room for the overhanging models on every side.
+        let mut cells = vec![Cell(Some(AIR)); Halo::SIZE as usize];
+        let index = |x: u32, y: u32, z: u32| {
+            Halo::linearize([x + PADDING, y + PADDING, z + PADDING]) as usize
+        };
+        for (i, &kind) in Fixture::ALL.iter().enumerate() {
+            let x = 2 + 3 * (i as u32 % 5);
+            let z = 2 + 3 * (i as u32 / 5);
+            cells[index(x, 2, z)] = Cell(Some(kind.state(HorizontalFacing::ALL[i % 4])));
+        }
+        let mut job = Job {
+            finite_water: None,
+            queued: None,
+            benchmark: false,
+            lit_furnaces: BTreeSet::new(),
+            hopper_outlets: BTreeMap::new(),
+            crop_stages: BTreeMap::new(),
+            camp_rack: BTreeMap::new(),
+            cooking_pots: BTreeMap::new(),
+            formed_parts: BTreeMap::new(),
+            drying_contents: BTreeMap::new(),
+            kitchen_surface_items: BTreeMap::new(),
+            spice_shelves: BTreeMap::new(),
+            trough_contents: BTreeMap::new(),
+            mounted_items: Arc::default(),
+            section,
+            version: Version {
+                section: 0,
+                resources: 0,
+            },
+            sky: vec![SkyColumn::UNKNOWN; (EDGE * EDGE) as usize],
+            world_bounds: None,
+            cells,
+        };
+        let dark = build_vertices(&job);
+        assert!(!dark.is_empty());
+        assert!(dark.iter().all(|v| v.light_levels & 63 == 0));
+        for (i, _) in Fixture::ALL.iter().enumerate() {
+            job.cells[index(2 + 3 * (i as u32 % 5), 0, 3 + 3 * (i as u32 / 5))] = Cell(Some(LAMP));
+        }
+        let lit = build_vertices(&job);
+        for (i, kind) in Fixture::ALL.iter().enumerate() {
+            let x = 2.5 + 3. * (i % 5) as f32;
+            let z = 2.5 + 3. * (i / 5) as f32;
+            let model: Vec<_> = lit
+                .iter()
+                .filter(|v| {
+                    v.position[1] > 1.5
+                        && (v.position[0] - x).abs() < 1.4
+                        && (v.position[2] - z).abs() < 1.4
+                })
+                .collect();
+            assert!(!model.is_empty(), "{kind:?}");
+            assert!(
+                model.iter().all(|v| v.light_levels & 63 > 0),
+                "unlit surface on {kind:?}"
+            );
+        }
     }
 
     #[test]

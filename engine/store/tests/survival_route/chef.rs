@@ -1,3 +1,5 @@
+#[path = "chef_gallery.rs"]
+mod gallery;
 #[path = "chef_inputs.rs"]
 mod inputs;
 pub(crate) use inputs::start_prep;
@@ -18,6 +20,12 @@ use workstations::*;
 fn camp() -> Game {
     let mut snapshot = Game::stone_age_world(1122).snapshot();
     snapshot.stream = None;
+    // The fixed lab has no terrain preview to fill missing pages. Keeping
+    // distant generated sections would leave a gap overhead and suppress sky.
+    snapshot.sections.clear();
+    let mut mode = serde_json::to_value(snapshot.survival.take().unwrap()).unwrap();
+    mode["vitals"]["spawn"] = serde_json::json!([8, 1, 8]);
+    snapshot.survival = Some(serde_json::from_value(mode).unwrap());
     snapshot.player.feet = [8.5, 1.0, 8.5];
     let mut blocks = vec![AIR; SECTION_BLOCKS];
     for x in 0..16 {

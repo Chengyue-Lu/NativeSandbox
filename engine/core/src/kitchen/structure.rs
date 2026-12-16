@@ -155,6 +155,7 @@ impl Fixture {
     pub fn height(self) -> f32 {
         match self {
             Self::SpiceRack => return 10. / 16.,
+            Self::ToolRack => return 12. / 16.,
             Self::Stew => return 21. / 16.,
             Self::DishRack | Self::TofuPress | Self::Pot => return 8. / 16.,
             _ => {}
