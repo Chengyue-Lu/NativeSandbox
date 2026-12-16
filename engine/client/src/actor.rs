@@ -1688,6 +1688,19 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
         );
         return;
     }
+    if let Some((model, layer)) = crate::mesh::portable_kitchen_model(held.item) {
+        let [lo, hi] = crate::mesh::mesh_bounds(model).map(Vec3::from);
+        let base = Vec3::new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5);
+        let extent = (hi - lo).max_element().max(1.);
+        vessel_faces(
+            faces,
+            model,
+            |p| joint.transform_point3(((Vec3::from(p) - base) / extent + Vec3::Y * 0.14) * size),
+            [1.; 3],
+            |_| layer,
+        );
+        return;
+    }
     if let Some(model) = dropped_block_model(held.item) {
         let lift = if matches!(held.item, Item::WoodenBox | Item::SieveFrame) {
             0.50

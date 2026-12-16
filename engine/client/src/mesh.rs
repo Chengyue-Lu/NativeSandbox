@@ -3235,6 +3235,7 @@ fn drop_instance(drop: &GroundDrop, fraction: f32) -> Option<EntityInstance> {
 
 #[path = "kitchen_surface.rs"]
 mod kitchen_surface;
+pub(crate) use kitchen_surface::portable as portable_kitchen_model;
 
 pub(crate) fn dining_display(
     at: BlockPosition,

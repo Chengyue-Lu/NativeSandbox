@@ -29,6 +29,40 @@ pub(super) fn has_model(item: Item) -> bool {
     KITCHEN_MODELS.iter().any(|&(id, _)| id == item)
 }
 
+/// A carried fixture uses its own north-facing geometry, never the atlas as
+/// a flat texture. Loose accessories use the same palette as the kitchen table.
+/// Return unseated geometry so the grip supplies the transform in either hand.
+pub(crate) fn portable(item: Item) -> Option<(&'static [Vertex], u32)> {
+    use engine_core::{HorizontalFacing, content::KITCHEN_TABLE, kitchen::Fixture};
+    let table_layer = || crate::materials::face_layer(KITCHEN_TABLE, 0);
+    if item == Item::KitchenTable {
+        return Some((super::kitchen_model(false), table_layer()));
+    }
+    if let Some(state) = Fixture::item_state(item) {
+        static FIXTURES: OnceLock<Baked> = OnceLock::new();
+        let all = FIXTURES.get_or_init(|| {
+            Fixture::ALL
+                .iter()
+                .copied()
+                .filter_map(|fixture| {
+                    let id = fixture.item();
+                    let state = fixture.state(HorizontalFacing::North);
+                    if Fixture::item_state(id) != Some(state) {
+                        return None;
+                    }
+                    Some((id, bake(crate::visual_assets::world_model(state)?)))
+                })
+                .collect()
+        });
+        let (_, vertices) = all.iter().find(|(id, _)| *id == item)?;
+        return Some((vertices, crate::materials::face_layer(state, 0)));
+    }
+    if !has_model(item) {
+        return None;
+    }
+    Some((mesh(item)?, table_layer()))
+}
+
 fn seat(out: &mut Vec<Vertex>, model: &[Vertex], layer: u32, dx: f32, dy: f32) {
     out.extend(model.iter().map(|v| Vertex {
         position: [v.position[0] + dx, v.position[1] + dy, v.position[2]],
