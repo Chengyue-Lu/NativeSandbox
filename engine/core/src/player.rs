@@ -468,7 +468,9 @@ impl Player {
                         return false;
                     }
                     let [lower, upper] = match state {
-                        crate::content::WOODEN_BOX => crate::content::WOODEN_BOX_BOUNDS,
+                        crate::content::WOODEN_BOX | crate::content::STONE_BOUND_CHEST => {
+                            crate::content::selection_bounds(state, None)
+                        }
                         state if crate::content::is_large_grain_jar(state) => {
                             crate::content::GRAIN_JAR_BOUNDS
                         }

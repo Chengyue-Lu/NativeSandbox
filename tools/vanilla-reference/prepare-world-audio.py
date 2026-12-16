@@ -45,7 +45,7 @@ BLOCK_ALIASES = {
     "planks": "oak_planks", "wood_slab": "oak_slab", "wild_grass": "short_grass",
     "crop": "wheat", "young_crop": "wheat", "ripe_crop": "wheat", "river_grass": "seagrass",
     "module_smelter": "furnace", "frosted_glass": "glass", "lamp": "redstone_lamp",
-    "output_bin": "chest", "wooden_box": "oak_planks", "signal_switch": "lever", "signal_switch_on": "lever",
+    "stone_bound_chest": "chest", "wooden_box": "oak_planks", "signal_switch": "lever", "signal_switch_on": "lever",
     "actuator": "piston", "actuator_on": "piston",
     "apple_sapling": "oak_sapling", "daisy": "oxeye_daisy",
     "iris": "blue_orchid", "gentian": "allium",

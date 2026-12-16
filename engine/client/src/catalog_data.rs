@@ -620,7 +620,11 @@ pub(crate) const GROUPS: &[Group] = &[
             (Item::Leather, "皮革", "兽皮 皮料 Leather"),
             (Item::LeatherStrip, "皮革条", "皮条"),
             (Item::LeatherMesh, "皮革筛网", "编织 筛子"),
-            (Item::OutputBin, "出料箱", "箱子 Chest"),
+            (
+                Item::StoneBoundChest,
+                "石框储物箱",
+                "箱子 收纳 石箱 36格 Chest",
+            ),
             (Item::Barrel, "木桶", "Barrel"),
             (Item::Hopper, "漏斗", "Hopper"),
         ],

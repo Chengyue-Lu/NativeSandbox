@@ -5,7 +5,7 @@ use crate::{
     WORLD_DAY_TICKS, Weather, World,
     content::{
         self, FIRE, FROSTED_GLASS, FURNACE, FluidKind, GLASS, GLASS_PANE, HOPPER, ICE, LAMP,
-        MODULE_SMELTER, OUTPUT_BIN, SNOW, TORCH, WOOD_SLAB,
+        MODULE_SMELTER, SNOW, STONE_BOUND_CHEST, TORCH, WOOD_SLAB,
     },
 };
 
@@ -71,7 +71,7 @@ fn opacity(state: BlockState) -> u8 {
         GLASS
         | FROSTED_GLASS
         | GLASS_PANE
-        | OUTPUT_BIN
+        | STONE_BOUND_CHEST
         | content::WOODEN_BOX
         | HOPPER
         | WOOD_SLAB

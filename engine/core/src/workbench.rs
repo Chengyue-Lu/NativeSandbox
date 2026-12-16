@@ -91,7 +91,7 @@ impl CraftingStation {
             return Some(Self::ChefStorage(at, fixture));
         }
         match state {
-            crate::content::OUTPUT_BIN => Some(Self::Chest(at)),
+            crate::content::STONE_BOUND_CHEST => Some(Self::Chest(at)),
             crate::content::WOODEN_BOX => Some(Self::WoodenBox(at)),
             crate::content::CERAMIC_JAR => Some(Self::CeramicJar(at)),
             state if crate::cellar::is_shelf(state) => Some(Self::CellarShelf(at)),
@@ -118,7 +118,8 @@ impl CraftingStation {
 
     pub fn storage_rows(self) -> usize {
         match self {
-            Self::Chest(_) | Self::LargeGrainJar(_) | Self::CeramicJar(_) => 3,
+            Self::Chest(_) => crate::inventory_port::CHEST_SLOTS / self.storage_columns(),
+            Self::LargeGrainJar(_) | Self::CeramicJar(_) => 3,
             Self::KitchenDrawer(_) | Self::ChefStorage(_, crate::kitchen::Fixture::SpiceRack) => 2,
             Self::ChefStorage(_, crate::kitchen::Fixture::Cabinet) => 4,
             Self::WoodenBox(_)
@@ -315,7 +316,7 @@ pub enum SlotAction {
     Drag {
         bag: u64,
         grid: u16,
-        container: u32,
+        container: u64,
         one_each: bool,
     },
 }
@@ -481,7 +482,7 @@ fn no_mill_water_credit(credit: &u16) -> bool {
 pub(crate) fn work_ticks(item: Item) -> u16 {
     match item {
         Item::Lumber | Item::Stick | Item::LeatherStrip | Item::GrassFiber => 40,
-        Item::OutputBin | Item::StrawBed | Item::StoneMortar => 120,
+        Item::StoneBoundChest | Item::StrawBed | Item::StoneMortar => 120,
         Item::FarmTable => 120, // Duration of an order saved before retirement.
         Item::StoneWaymarker | Item::CoarseFlour | Item::WoodenBox | Item::AdvancedWorkbench => 80,
         Item::Seeds | Item::SeedBag => 40,
@@ -2136,6 +2137,13 @@ const T0_PATTERNS: &[GridRecipe] = &[
     sample(&[b" d ", b"r#r"], Item::FiredBrick, Item::ClayOilLamp, 1).advanced(),
     sample(&[b"#%"], Item::Lumber, Item::Stick, 2),
     sample(&[b"##", b"##"], Item::Lumber, Item::WoodenBox, 1),
+    sample(
+        &[b"ppp", b"# #", b"###"],
+        Item::RoughMasonry,
+        Item::StoneBoundChest,
+        1,
+    )
+    .advanced(),
     sample(&[b"p&p", b" p "], Item::Lumber, Item::MealBox, 1).on_table(),
     sample(
         &[b"| |", b"ppp", b"| |"],
@@ -2355,6 +2363,9 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         }
         if stone_age && rule.output.item == Item::Stick {
             entry.note = "木棍继承木材的树种。工具保留并耗一点耐久。";
+        }
+        if rule.output.item == Item::StoneBoundChest {
+            entry.note = "36 格通用收纳。上方留空开盖，拆箱时内容物掉落。";
         }
         if rule.output.item == Item::RoughMasonry {
             entry.note = "石头和圆石可以混用。石凿保留并耗一点耐久。";
@@ -3374,7 +3385,7 @@ impl CraftingInventory {
 
     pub(crate) fn with_container_rules<R>(
         station: CraftingStation,
-        reserved: u32,
+        reserved: u64,
         run: impl FnOnce(&ContainerRules<'_>) -> R,
     ) -> R {
         let furnace = matches!(station, CraftingStation::Furnace(_));
@@ -3382,7 +3393,7 @@ impl CraftingInventory {
             output: &|index| furnace && index == 2,
             take: &|_| Ok(()),
             put: &|index, stack, _| {
-                if reserved & (1u32 << index) != 0 {
+                if reserved & (1u64 << index) != 0 {
                     return Err("此格存有厨房半成品");
                 }
                 if !station.accepts_storage(stack.item) {
@@ -4108,6 +4119,7 @@ mod tests {
 
         for item in [
             Item::GrainCabinet,
+            Item::StoneBoundChest,
             Item::KitchenTable,
             Item::BrickDryerCore,
             Item::WoodenWaterwheel,
@@ -4787,7 +4799,7 @@ mod tests {
         let station = CraftingStation::Chest(BlockPosition([5, 1, 5]));
         let mut work = CraftingInventory::default();
         let mut bag = Inventory::default();
-        let mut chest = [None; 27];
+        let mut chest = [None; 36];
         bag.deposit(Stack::new(Item::Coal, 6));
         work.apply(
             &mut bag,
@@ -4812,18 +4824,18 @@ mod tests {
             SlotAction::Drag {
                 bag: 0,
                 grid: 0,
-                container: (1 << 25) | (1 << 26),
+                container: (1 << 31) | (1 << 35),
                 one_each: false,
             },
         )
         .unwrap();
         assert!(work.cursor().is_none());
-        assert_eq!(chest[26], Some(Stack::new(Item::Coal, 3)));
+        assert_eq!(chest[35], Some(Stack::new(Item::Coal, 3)));
         work.apply(
             &mut bag,
             Some(&mut chest),
             station,
-            SlotAction::Quick(InventorySlot::Container(26)),
+            SlotAction::Quick(InventorySlot::Container(35)),
         )
         .unwrap();
         assert_eq!(bag.count(Item::Coal), 3);

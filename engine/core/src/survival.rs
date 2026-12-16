@@ -21,8 +21,8 @@ use crate::{
     content::{
         ACTUATOR, ACTUATOR_ON, ANDESITE, BAG_SIZE, COAL_ORE, COBBLESTONE, DIRT, FERN, FIRE,
         FOUNDATION, FURNACE, FluidKind, GRASS, GRAVEL, HOPPER, IRON_ORE, Inventory, Item,
-        LAVA_SOURCE, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS, SAND, SIGNAL_SWITCH,
-        SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, SNOW, SPRING, STONE, STRIPPED_LOG, Stack,
+        LAVA_SOURCE, MODULE_SMELTER, OBSIDIAN, PLANKS, SAND, SIGNAL_SWITCH, SIGNAL_SWITCH_ON,
+        SIGNAL_WIRE, SIGNAL_WIRE_MAX, SNOW, SPRING, STONE, STONE_BOUND_CHEST, STRIPPED_LOG, Stack,
         TUFF, WILD_GRASS, WOODEN_BOX, WoodSpecies, catalog_items, farmland_moisture,
         farmland_state, is_degraded_farmland, is_farmland, is_flow, is_flower, is_leaves,
         is_sapling, is_signal_wire, is_solid, plantable_soil, recipe_by_id, replaceable_vegetation,
@@ -6668,7 +6668,7 @@ impl Survival {
                     | crate::content::ROUGH_MASONRY
                     | FURNACE
                     | MODULE_SMELTER
-                    | OUTPUT_BIN
+                    | STONE_BOUND_CHEST
                     | HOPPER
             )
             && held != Some(Item::StonePick)
@@ -9970,8 +9970,8 @@ impl Survival {
         }
         let touches_player = if crate::cellar::is_shelf(state) {
             player.overlaps_shape(position, crate::cellar::shelf_bounds(state))
-        } else if state == WOODEN_BOX {
-            player.overlaps_shape(position, crate::content::WOODEN_BOX_BOUNDS)
+        } else if matches!(state, WOODEN_BOX | STONE_BOUND_CHEST) {
+            player.overlaps_shape(position, crate::content::selection_bounds(state, None))
         } else if matches!(
             state,
             crate::content::WET_GRAIN_JAR..=crate::content::LARGE_GRAIN_JAR_OPEN
@@ -10191,7 +10191,7 @@ impl Survival {
                     .first_advanced_workbench
                     .get_or_insert(position);
             }
-            OUTPUT_BIN
+            STONE_BOUND_CHEST
             | WOODEN_BOX
             | crate::content::CERAMIC_JAR
             | crate::content::CELLAR_SHELF..=crate::content::CELLAR_SHELF_WEST
@@ -11625,8 +11625,11 @@ impl Survival {
         for furnace in &mut self.furnaces {
             furnace.tick(smelting);
         }
-        for bin in &mut self.bins {
-            bin.tick(&mut self.furnaces, smelting);
+        // The west-side smelter inlet belongs to the original automation lab.
+        if smelting.iron_enabled() {
+            for bin in &mut self.bins {
+                bin.tick(&mut self.furnaces, smelting);
+            }
         }
         let hopper_moves = step_hoppers(
             &mut self.hoppers,
@@ -12245,7 +12248,7 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         COAL_ORE => Item::Coal,
         IRON_ORE => Item::IronOre,
         FURNACE => Item::Furnace,
-        OUTPUT_BIN => Item::OutputBin,
+        STONE_BOUND_CHEST => Item::StoneBoundChest,
         state if crate::content::is_butcher_rack(state) => return Ok(Vec::new()),
         WOODEN_BOX => Item::WoodenBox,
         crate::content::CERAMIC_JAR => Item::CeramicJar,
@@ -15204,7 +15207,7 @@ mod tests {
     }
 
     #[test]
-    fn crafted_bin_transfers_across_zero_and_restores_its_cooldown() {
+    fn lab_bin_transfers_across_zero_and_restores_its_cooldown() {
         let source = BlockPosition([-1, 1, 5]);
         let bin = BlockPosition([0, 1, 5]);
         let mut fixture = Game::runtime_lab().snapshot();
@@ -15219,23 +15222,23 @@ mod tests {
         fixture.sections.insert(section, left);
         fixture.player.feet = [0.5, 1.0, 8.5];
         fixture.player.pitch = (-1.7_f32).atan2(3.0);
-        let mut game = Game::restore(fixture).unwrap();
-
-        let recipe = recipe_entries(Some(Item::OutputBin))
-            .find_map(|(id, recipe)| (recipe.result.item == Item::OutputBin).then_some(id))
-            .unwrap();
-        let report = game.step(
-            Motion::default(),
-            &[Action::Survival(SurvivalAction::Craft(recipe))],
+        assert_eq!(
+            fixture
+                .survival
+                .as_mut()
+                .unwrap()
+                .inventory
+                .deposit(Stack::new(Item::StoneBoundChest, 1)),
+            0
         );
-        assert_eq!(report.outcomes, [Outcome::SurvivalMessage("Output bin")]);
+        let mut game = Game::restore(fixture).unwrap();
         let slot = game
             .survival()
             .unwrap()
             .inventory
             .slots()
             .iter()
-            .position(|slot| slot.is_some_and(|stack| stack.item == Item::OutputBin))
+            .position(|slot| slot.is_some_and(|stack| stack.item == Item::StoneBoundChest))
             .unwrap();
         assert_eq!(game.aim().unwrap().block, BlockPosition([0, 0, 5]));
         let report = game.step(
@@ -15247,10 +15250,10 @@ mod tests {
             report.placed_blocks,
             [BlockEdit {
                 position: bin,
-                state: OUTPUT_BIN
+                state: STONE_BOUND_CHEST
             }]
         );
-        assert_eq!(game.world().block(bin), Some(OUTPUT_BIN));
+        assert_eq!(game.world().block(bin), Some(STONE_BOUND_CHEST));
         let mode = game.survival().unwrap();
         assert_eq!(mode.furnace(source).unwrap().output, 2);
         assert_eq!(mode.output_bin(bin).unwrap().ingots(), 1);

@@ -26,7 +26,7 @@ use crate::{
         TILE_BYTES, TILE_EDGE, TILE_LAYERS,
     },
     mesh::{
-        EntityInstance, MountedItemMeshes, VaporInstance, Vertex, bin_model, entity_cube,
+        EntityInstance, MountedItemMeshes, VaporInstance, Vertex, entity_cube, stone_chest_model,
         wooden_box_model,
     },
     profile::{self, FrameStamp},
@@ -591,7 +591,7 @@ impl Renderer {
             &bin_layout,
             PassDepth::Write,
         );
-        let mut model = bin_model();
+        let mut model = stone_chest_model().to_vec();
         let bin_vertices = model.len() as u32;
         model.extend_from_slice(wooden_box_model());
         for quad in model.chunks_exact_mut(6) {

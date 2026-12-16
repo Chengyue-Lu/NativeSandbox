@@ -3,7 +3,7 @@ use std::{env, fs, path::Path, str::FromStr, time::Instant};
 use engine_core::{
     AIR, BlockPosition, BlockState, Game, GameSnapshot, Motion, SECTION_BLOCKS, SectionPosition,
     Survival,
-    content::{DIRT, FURNACE, GRASS, Item, LEAVES, LOG, OUTPUT_BIN, STONE, Stack},
+    content::{DIRT, FURNACE, GRASS, Item, LEAVES, LOG, STONE, STONE_BOUND_CHEST, Stack},
 };
 use engine_store::WorldStore;
 use serde_json::{Value, json};
@@ -82,7 +82,7 @@ fn fixture(count: usize, machines: usize, work: Work) -> Result<(Game, Vec<Block
             let furnace = BlockPosition([2 + index % 32 * 4, 1, 16 + index / 32 * 3]);
             let bin = furnace.checked_offset([1, 0, 0]).unwrap();
             put(&mut snapshot, furnace, FURNACE);
-            put(&mut snapshot, bin, OUTPUT_BIN);
+            put(&mut snapshot, bin, STONE_BOUND_CHEST);
             positions.push(furnace);
             let output = if matches!(work, Work::Blocked) {
                 capacity

@@ -274,7 +274,7 @@ fn surface_color(state: BlockState) -> [u8; 3] {
             WOOD_SLAB
             | CRAFTING_TABLE
             | FARM_TABLE
-            | OUTPUT_BIN
+            | STONE_BOUND_CHEST
             | BARREL
             | CUTTING_BOARD..=CUTTING_BOARD_MUTTON
             | WOOD_FENCE..=GATE_Z_OPEN => [169, 115, 67],

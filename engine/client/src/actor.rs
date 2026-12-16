@@ -1,7 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use engine_core::{
     BlockState, GroundDrop, Player, TICK_INTERVAL,
-    content::{Item, OUTPUT_BIN, Stack, vertical_bounds},
+    content::{Item, Stack, vertical_bounds},
 };
 use glam::{Mat4, Quat, Vec3};
 use std::{
@@ -532,9 +532,8 @@ impl Animation {
                     * Mat4::from_rotation_x(-1.78)
                     * Mat4::from_rotation_y(side * 0.17)
                     * Mat4::from_rotation_z(-side * 0.14);
-                let size = if let Some((model, _)) = crate::mesh::portable_kitchen_model(item.item)
-                {
-                    let support = kitchen_support(
+                let size = if let Some((model, _)) = supported_item_model(item.item) {
+                    let support = palm_support(
                         model,
                         engine_core::kitchen::serving_vessel(item.item) == Some(Item::DinnerPlate),
                         side,
@@ -640,26 +639,36 @@ fn hurt_tints_the_arm_mesh_without_moving_it() {
     );
 }
 
-const KITCHEN_BASE_LIFT: f32 = 0.14;
+// World models that sit on the palm need the same orientation and
+// material in the first-person pose and in the shared item renderer.
+fn supported_item_model(item: Item) -> Option<(&'static [crate::mesh::Vertex], u32)> {
+    if item == Item::StoneBoundChest {
+        let model = crate::mesh::stone_chest_model();
+        return Some((model, model.first()?.layer));
+    }
+    crate::mesh::portable_kitchen_model(item)
+}
 
-struct KitchenSupport {
+const SUPPORTED_BASE_LIFT: f32 = 0.14;
+
+struct PalmSupport {
     grip: Mat4,
     wrist: Vec3,
     size: f32,
 }
 
-fn kitchen_bounds(model: &[crate::mesh::Vertex]) -> (Vec3, Vec3, f32) {
+fn supported_bounds(model: &[crate::mesh::Vertex]) -> (Vec3, Vec3, f32) {
     let [lo, hi] = crate::mesh::mesh_bounds(model).map(Vec3::from);
     let base = Vec3::new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5);
     let span = hi - lo;
     (base, span, span.max_element().max(1.))
 }
 
-// Put the utensil base on top of the palm. A low board tips towards the
+// Put the model base on top of the palm. A low board tips towards the
 // camera to expose its working surface. Tall pots stay close to upright.
 // Derive the elbow from that contact point rather than rotating the load
 // through the forearm. Only the first-person camera uses this pose.
-fn kitchen_support(
+fn palm_support(
     model: &[crate::mesh::Vertex],
     plated: bool,
     side: f32,
@@ -669,8 +678,8 @@ fn kitchen_support(
     windup: f32,
     strike: f32,
     use_item: f32,
-) -> KitchenSupport {
-    let (_, span, extent) = kitchen_bounds(model);
+) -> PalmSupport {
+    let (_, span, extent) = supported_bounds(model);
     let height = span.y / extent;
     let framing = (aspect / 1.42).clamp(0.5, 1.);
     let size = (0.37 - height * 0.045) * framing.sqrt();
@@ -702,9 +711,9 @@ fn kitchen_support(
         };
     let grip = Mat4::from_translation(base)
         * facing
-        * Mat4::from_translation(-Vec3::Y * (KITCHEN_BASE_LIFT * size))
+        * Mat4::from_translation(-Vec3::Y * (SUPPORTED_BASE_LIFT * size))
         * Mat4::from_rotation_y(-HELD_VESSEL_TURN);
-    KitchenSupport { grip, wrist, size }
+    PalmSupport { grip, wrist, size }
 }
 
 fn first_person_item(side: f32, equip: f32, swing: f32, sway: [f32; 2], aspect: f32) -> Mat4 {
@@ -1582,6 +1591,7 @@ fn livestock_item_model(item: Item) -> Option<&'static [crate::mesh::Vertex]> {
 pub(crate) fn dropped_block_model(item: Item) -> Option<&'static [crate::mesh::Vertex]> {
     match item {
         Item::WoodenBox => Some(crate::mesh::wooden_box_model()),
+        Item::StoneBoundChest => Some(crate::mesh::stone_chest_model()),
         Item::SieveFrame => Some(crate::mesh::sieve_model(engine_core::content::SIEVE_FRAME)),
         _ => fence_item_model(item).or_else(|| livestock_item_model(item)),
     }
@@ -1773,14 +1783,14 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
         );
         return;
     }
-    if let Some((model, layer)) = crate::mesh::portable_kitchen_model(held.item) {
-        let (base, _, extent) = kitchen_bounds(model);
+    if let Some((model, layer)) = supported_item_model(held.item) {
+        let (base, _, extent) = supported_bounds(model);
         vessel_faces(
             faces,
             model,
             |p| {
                 joint.transform_point3(
-                    ((Vec3::from(p) - base) / extent + Vec3::Y * KITCHEN_BASE_LIFT) * size,
+                    ((Vec3::from(p) - base) / extent + Vec3::Y * SUPPORTED_BASE_LIFT) * size,
                 )
             },
             [1.; 3],
@@ -1837,29 +1847,14 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
         });
     } else if let Some(state) = held.block {
         let edge = size * 0.50;
-        let bin = state == OUTPUT_BIN;
-        let height = if bin {
-            0.875
-        } else {
-            vertical_bounds(state)[1]
-        };
+        let height = vertical_bounds(state)[1];
         box_faces(
             faces,
             joint,
             [-edge, size * 0.14, -edge],
             [edge, size * (height + 0.14), edge],
             [1.0; 3],
-            |normal| {
-                if bin {
-                    let tile = materials::bin_layer(normal, normal[1] > 0);
-                    (
-                        tile,
-                        materials::bin_tile_size(tile).map(|size| (size as f32 - 0.001) / 16.0),
-                    )
-                } else {
-                    (materials::surface_layer(state, normal, false), [1.0; 2])
-                }
-            },
+            |normal| (materials::surface_layer(state, normal, false), [1.0; 2]),
         );
     }
 }
@@ -1881,6 +1876,12 @@ mod tests {
             assert_eq!(faces.len(), 1);
             assert_eq!(faces[0].tile, materials::seed_layer(crop));
         }
+
+        faces.clear();
+        item_faces(&mut faces, Mat4::IDENTITY, held(Item::StoneBoundChest), 0.2);
+        let (model, layer) = supported_item_model(Item::StoneBoundChest).unwrap();
+        assert_eq!(model.len(), faces.len() * 6);
+        assert!(faces.iter().all(|face| face.tile == layer));
 
         faces.clear();
         item_faces(&mut faces, Mat4::IDENTITY, held(Item::WoodenBox), 0.2);

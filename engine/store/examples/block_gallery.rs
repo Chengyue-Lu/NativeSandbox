@@ -119,7 +119,7 @@ fn groups() -> Vec<(&'static str, &'static str, Vec<Sample>)> {
                 (CRAFTING_TABLE, "工作台"),
                 (FURNACE, "熔炉"),
                 (MODULE_SMELTER, "试验熔炉"),
-                (OUTPUT_BIN, "出料箱"),
+                (STONE_BOUND_CHEST, "石框储物箱"),
                 (HOPPER, "漏斗"),
                 (LAMP, "灯"),
                 (TORCH, "火把"),
@@ -176,12 +176,12 @@ fn groups() -> Vec<(&'static str, &'static str, Vec<Sample>)> {
             "details",
             "朝向、开合与连接",
             vec![
-                (OUTPUT_BIN, "箱盖关闭 · 北", Detail::Lid("north", 0)),
-                (OUTPUT_BIN, "箱盖打开 · 北", Detail::Lid("north", 10)),
-                (OUTPUT_BIN, "箱盖半开 · 北", Detail::Lid("north", 5)),
-                (OUTPUT_BIN, "箱盖打开 · 东", Detail::Lid("east", 10)),
-                (OUTPUT_BIN, "箱盖打开 · 南", Detail::Lid("south", 10)),
-                (OUTPUT_BIN, "箱盖打开 · 西", Detail::Lid("west", 10)),
+                (STONE_BOUND_CHEST, "箱盖关闭 · 北", Detail::Lid("north", 0)),
+                (STONE_BOUND_CHEST, "箱盖打开 · 北", Detail::Lid("north", 10)),
+                (STONE_BOUND_CHEST, "箱盖半开 · 北", Detail::Lid("north", 5)),
+                (STONE_BOUND_CHEST, "箱盖打开 · 东", Detail::Lid("east", 10)),
+                (STONE_BOUND_CHEST, "箱盖打开 · 南", Detail::Lid("south", 10)),
+                (STONE_BOUND_CHEST, "箱盖打开 · 西", Detail::Lid("west", 10)),
                 (FURNACE, "熔炉点燃", Detail::FurnaceLit),
                 (HOPPER, "漏斗向东", Detail::HopperEast),
                 (LEAVES, "树叶相邻", Detail::LeafCluster),
@@ -254,7 +254,7 @@ impl Devices {
                     .push(json!({"position":p, "input":0, "fuel":null, "output":0,
                     "heat_left":heat, "progress":0, "module_owned":state == MODULE_SMELTER}));
             }
-            OUTPUT_BIN => {
+            STONE_BOUND_CHEST => {
                 let (facing, amount) = if let Detail::Lid(facing, amount) = detail {
                     (facing, amount)
                 } else {

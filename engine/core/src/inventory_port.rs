@@ -12,6 +12,7 @@ use crate::{
 
 const TRANSFER_COOLDOWN: u8 = 8;
 const LID_TICKS: u8 = 10;
+pub(crate) const CHEST_SLOTS: usize = 4 * 9;
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -93,8 +94,8 @@ pub struct OutputBin {
         skip_serializing_if = "Self::no_legacy_ingots"
     )]
     legacy_ingots: u16,
-    #[serde(default, skip_serializing_if = "Self::empty")]
-    slots: [Option<Stack>; 27],
+    #[serde(default = "OutputBin::vacant", skip_serializing_if = "Self::empty")]
+    slots: Box<[Option<Stack>]>,
     cooldown: u8,
     #[serde(default, skip_serializing_if = "BinFacing::is_north")]
     pub facing: BinFacing,
@@ -103,6 +104,10 @@ pub struct OutputBin {
 }
 
 impl OutputBin {
+    fn vacant() -> Box<[Option<Stack>]> {
+        vec![None; CHEST_SLOTS].into_boxed_slice()
+    }
+
     pub(crate) fn new(position: BlockPosition, facing: BinFacing) -> Self {
         Self {
             position,
@@ -117,7 +122,7 @@ impl OutputBin {
             cellar_shelf: false,
             large_grain_jar: false,
             legacy_ingots: 0,
-            slots: [None; 27],
+            slots: Self::vacant(),
             cooldown: 0,
             facing,
             lid: Lid::default(),
@@ -193,7 +198,7 @@ impl OutputBin {
     /// A storage UI does not imply a chest mesh. Other fixtures have
     /// their own world geometry (including their own facing and openings).
     pub fn uses_chest_model(&self) -> bool {
-        self.is_wooden_box() || self.is_ceramic_jar() || self.state() == crate::content::OUTPUT_BIN
+        self.is_wooden_box() || self.state() == crate::content::STONE_BOUND_CHEST
     }
 
     pub fn spice_shelves(&self) -> Option<[Option<crate::content::Item>; 10]> {
@@ -272,7 +277,7 @@ impl OutputBin {
         } else if self.cellar_shelf {
             crate::content::CELLAR_SHELF + self.facing as crate::BlockState
         } else {
-            crate::content::OUTPUT_BIN
+            crate::content::STONE_BOUND_CHEST
         }
     }
 
@@ -322,10 +327,10 @@ impl OutputBin {
         &mut self.slots[..count]
     }
 
-    pub(crate) fn reserved_slots(&self) -> u32 {
+    pub(crate) fn reserved_slots(&self) -> u64 {
         self.preparations
             .keys()
-            .fold(0, |mask, &i| mask | (1u32 << i))
+            .fold(0, |mask, &i| mask | (1u64 << i))
     }
 
     pub(crate) fn empty_slot(&self) -> Option<usize> {
@@ -364,7 +369,7 @@ impl OutputBin {
         result
     }
 
-    fn empty(slots: &[Option<Stack>; 27]) -> bool {
+    fn empty(slots: &[Option<Stack>]) -> bool {
         slots.iter().all(Option::is_none)
     }
 
@@ -373,6 +378,15 @@ impl OutputBin {
     }
 
     pub(crate) fn restore_contents(&mut self) -> Result<(), &'static str> {
+        let capacity = self.station().storage_slots();
+        if self.slots.len() == 27 && capacity > 27 {
+            let mut slots = Self::vacant();
+            slots[..27].copy_from_slice(&self.slots);
+            self.slots = slots;
+        }
+        if self.slots.len() < capacity {
+            return Err("Invalid storage size");
+        }
         let count = self.legacy_ingots;
         if count != 0 {
             if count > Item::Iron.capacity() || !Self::empty(&self.slots) {
@@ -438,6 +452,8 @@ impl OutputBin {
             + u8::from(self.cellar_shelf)
             + u8::from(self.large_grain_jar)
             <= 1
+            && self.slots.len() >= self.station().storage_slots()
+            && self.slots.len() <= CHEST_SLOTS
             && self.preparations.len() <= self.station().storage_slots()
             && (self.preparations.is_empty()
                 || self.kitchen_drawer
@@ -497,7 +513,7 @@ impl OutputBin {
             && let Some(source) = furnaces.get_mut(index)
             && source.next_cycle_ticks(rules).is_some()
             && source.output > 0
-            && deposit_to(&mut self.slots, Stack::new(Item::Iron, 1)) == 0
+            && deposit_to(self.slots_mut(), Stack::new(Item::Iron, 1)) == 0
         {
             source.output -= 1;
         }
@@ -894,6 +910,7 @@ mod kitchen_models {
         let at = BlockPosition([1, 1, 1]);
         assert!(OutputBin::new(at, BinFacing::North).uses_chest_model());
         assert!(OutputBin::wooden_box(at, BinFacing::North).uses_chest_model());
+        assert!(!OutputBin::ceramic_jar(at).uses_chest_model());
         for &fixture in crate::kitchen::Fixture::ALL {
             if fixture.has_storage() {
                 for facing in crate::HorizontalFacing::ALL {

@@ -49,8 +49,8 @@ use engine_core::{
     Motion, Outcome, Player, SECTION_MATERIALS, SectionPosition, SlotAction, SurvivalAction,
     TICK_INTERVAL, block_name,
     content::{
-        CRAFTING_TABLE, FURNACE, HOPPER, Item, MODULE_SMELTER, OUTPUT_BIN, SIGNAL_SWITCH,
-        SIGNAL_SWITCH_ON, Stack, WOODEN_BOX, is_farmland,
+        CRAFTING_TABLE, FURNACE, HOPPER, Item, MODULE_SMELTER, SIGNAL_SWITCH, SIGNAL_SWITCH_ON,
+        STONE_BOUND_CHEST, Stack, WOODEN_BOX, is_farmland,
     },
 };
 use engine_store::WorldStore;
@@ -481,7 +481,7 @@ struct PackPress {
     double: Option<Stack>,
     bag: u64,
     grid: u16,
-    container: u32,
+    container: u64,
     quick_drag_slots: Vec<InventorySlot>,
 }
 
@@ -524,7 +524,7 @@ impl PackPress {
         match slot {
             InventorySlot::Bag(i) => self.bag |= 1_u64 << i,
             InventorySlot::Grid(i) => self.grid |= 1_u16 << i,
-            InventorySlot::Container(i) => self.container |= 1_u32 << i,
+            InventorySlot::Container(i) => self.container |= 1_u64 << i,
             InventorySlot::Result
             | InventorySlot::Equipment(_)
             | InventorySlot::Offhand
@@ -5932,11 +5932,11 @@ mod tests {
         let bread = Some(Item::Bread);
         let ground = Some(engine_core::content::STONE);
         assert_eq!(
-            choose_use(Some(OUTPUT_BIN), false, true, [bread, stone]),
+            choose_use(Some(STONE_BOUND_CHEST), false, true, [bread, stone]),
             (Hand::Main, HeldUse::Interact)
         );
         assert_eq!(
-            choose_use(Some(OUTPUT_BIN), true, true, [stone, bread]),
+            choose_use(Some(STONE_BOUND_CHEST), true, true, [stone, bread]),
             (Hand::Main, HeldUse::Place)
         );
         assert_eq!(
@@ -5973,11 +5973,11 @@ mod tests {
             (Hand::Main, HeldUse::Place)
         );
         assert_eq!(
-            choose_use(Some(OUTPUT_BIN), true, true, [jar, None]),
+            choose_use(Some(STONE_BOUND_CHEST), true, true, [jar, None]),
             (Hand::Main, HeldUse::Place)
         );
         assert_eq!(
-            choose_use(Some(OUTPUT_BIN), false, true, [jar, None]),
+            choose_use(Some(STONE_BOUND_CHEST), false, true, [jar, None]),
             (Hand::Main, HeldUse::Interact)
         );
     }
@@ -6006,7 +6006,7 @@ mod tests {
 
     #[test]
     fn sneak_placement_with_a_hopper_bypasses_container_interaction() {
-        for block in [OUTPUT_BIN, HOPPER, FURNACE, MODULE_SMELTER] {
+        for block in [STONE_BOUND_CHEST, HOPPER, FURNACE, MODULE_SMELTER] {
             let hopper = Some(Item::Hopper);
             assert_eq!(
                 choose_use(Some(block), false, false, [hopper, None]),
@@ -6066,7 +6066,7 @@ fn choose_use(
                     ..=engine_core::content::WOODEN_PRESS_FILTERED_WEST
                 | engine_core::content::WOOD_TIMBER_MACHINE
                     ..=engine_core::content::WOOD_TIMBER_MACHINE_PART_WEST
-                | OUTPUT_BIN
+                | STONE_BOUND_CHEST
                 | WOODEN_BOX
                 | engine_core::content::CELLAR_SHELF..=engine_core::content::CELLAR_SHELF_WEST
                 | engine_core::content::GRAIN_CABINET..=engine_core::content::GRAIN_CABINET_WEST

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AIR, BlockEdit, BlockPosition, BlockSample, BlockState, DenseSection, World,
-    content::{self, COAL_BLOCK, FIRE, GLASS_PANE, HOPPER, OUTPUT_BIN, WOOD_SLAB},
+    content::{self, COAL_BLOCK, FIRE, GLASS_PANE, HOPPER, STONE_BOUND_CHEST, WOOD_SLAB},
 };
 
 const INTERVAL: u64 = 30;
@@ -40,7 +40,7 @@ impl FireShape {
         if below.is_some_and(|state| {
             fuel(state).0 != 0
                 || (content::is_solid(state)
-                    && !matches!(state, OUTPUT_BIN | HOPPER | GLASS_PANE)
+                    && !matches!(state, STONE_BOUND_CHEST | HOPPER | GLASS_PANE)
                     && content::vertical_bounds(state)[1] == 1.0)
         }) {
             return Some(Self([false, false, false, false, false, true]));

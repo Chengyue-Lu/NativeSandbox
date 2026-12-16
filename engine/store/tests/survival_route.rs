@@ -1426,6 +1426,145 @@ fn early_t1_storage_milling_and_irrigation_persist_without_graduating() {
 }
 
 #[test]
+fn stone_bound_chest_requires_the_advanced_table_and_preserves_the_last_row() {
+    use engine_core::content::{ADVANCED_WORKBENCH, DIRT, STONE_BOUND_CHEST};
+    let bench = BlockPosition([5, 1, 9]);
+    let at = BlockPosition([7, 1, 6]);
+    let mut scene = Game::stone_age_world(1122).snapshot();
+    scene.stream = None;
+    let mut blocks = vec![AIR; SECTION_BLOCKS];
+    for x in 0..16 {
+        for z in 0..16 {
+            blocks[BlockPosition([x, 0, z]).split().1.offset()] = DIRT;
+        }
+    }
+    blocks[bench.split().1.offset()] = ADVANCED_WORKBENCH;
+    scene.sections.insert(bench.split().0, blocks);
+    scene.player.feet = [5.5, 1.0, 6.5];
+    let mut game = Game::restore(scene).unwrap();
+    for (item, count) in [
+        (Item::Lumber, 3),
+        (Item::RoughMasonry, 5),
+        (Item::Wheat, 64),
+        (Item::StonePick, 1),
+    ] {
+        game.step(
+            Motion::default(),
+            &[Action::Control(ControlAction::GiveDirectItem {
+                item,
+                count,
+            })],
+        );
+    }
+    let table = CraftingStation::AdvancedTable(bench);
+    let entries = engine_core::guide::entries(true, None);
+    let mut recipes = entries
+        .iter()
+        .filter(|entry| entry.gets(Item::StoneBoundChest));
+    let recipe = recipes.next().unwrap();
+    assert!(recipes.next().is_none());
+    for station in [CraftingStation::Player, CraftingStation::Table(bench)] {
+        assert!(recipe.transfer_for(station).is_none());
+    }
+    let inv = |station, action| SurvivalAction::Inventory { station, action };
+    aim_at(&mut game, bench.0);
+    action(
+        &mut game,
+        inv(
+            table,
+            SlotAction::FillRecipe(recipe.transfer_for(table).unwrap()),
+        ),
+        "",
+    );
+    let take = inv(table, SlotAction::Quick(InventorySlot::Result));
+    action(&mut game, take, "Workbench order started");
+    advance(&mut game, recipe.ticks.unwrap() + 1);
+    aim_at(&mut game, bench.0);
+    action(&mut game, take, "Workbench output taken");
+    assert_eq!(count(&game, Item::Lumber), 0);
+    assert_eq!(count(&game, Item::RoughMasonry), 0);
+    let mut scene = game.snapshot();
+    scene.player.feet = [7.5, 2.1, 6.5];
+    scene.player.vertical_speed = 0.0;
+    scene.player.horizontal_motion = [0.0; 2];
+    scene.player.pitch = -1.5;
+    game = Game::restore(scene).unwrap();
+    let selected = slot(&game, Item::StoneBoundChest);
+    action(&mut game, SurvivalAction::Place(selected), "Block placed");
+    assert_eq!(game.world().block(at), Some(STONE_BOUND_CHEST));
+    aim_at(&mut game, at.0);
+    let open = Action::Survival(SurvivalAction::OpenChest(at));
+    assert_eq!(
+        game.step(Motion::default(), &[open]).outcomes,
+        [Outcome::ChestOpened(at)]
+    );
+    let chest = CraftingStation::Chest(at);
+    assert_eq!((chest.storage_rows(), chest.storage_columns()), (4, 9));
+    let wheat = slot(&game, Item::Wheat);
+    let click = |slot| inv(chest, SlotAction::Click(slot, false));
+    action(&mut game, click(InventorySlot::Bag(wheat)), "");
+    action(
+        &mut game,
+        inv(
+            chest,
+            SlotAction::Drag {
+                bag: 0,
+                grid: 0,
+                container: (1 << 31) | (1 << 35),
+                one_each: false,
+            },
+        ),
+        "",
+    );
+    let file = Scratch::new();
+    let mut store = WorldStore::open(&file.0).unwrap();
+    store.save(&game).unwrap();
+    let mut game = store.load().unwrap().unwrap();
+    let mode = game.survival().unwrap();
+    assert_eq!(mode.stone_age_progress().unwrap().first_grain_storage, None);
+    assert!(!mode.farming_task_achieved(engine_core::FarmingTask::Reserve));
+    let slots = mode.output_bin(at).unwrap().slots();
+    assert_eq!(slots.len(), 36);
+    for index in [31, 35] {
+        let stack = slots[index].unwrap();
+        assert_eq!((stack.item, stack.count), (Item::Wheat, 32));
+    }
+    action(
+        &mut game,
+        inv(chest, SlotAction::Quick(InventorySlot::Container(35))),
+        "",
+    );
+    assert_eq!(count(&game, Item::Wheat), 32);
+    action(&mut game, SurvivalAction::CloseChest(at), "");
+    assert!(
+        !game
+            .survival()
+            .unwrap()
+            .output_bin(at)
+            .unwrap()
+            .lid_is_open()
+    );
+    aim_at(&mut game, at.0);
+    let pick = slot(&game, Item::StonePick);
+    action(
+        &mut game,
+        SurvivalAction::Mine(pick),
+        "Block mined - move close to pick up",
+    );
+    let mode = game.survival().unwrap();
+    assert!(mode.output_bin(at).is_none());
+    let dropped = |item| {
+        mode.drops()
+            .iter()
+            .filter(|drop| drop.stack.item == item)
+            .map(|drop| drop.stack.count)
+            .sum::<u16>()
+    };
+    assert_eq!(dropped(Item::StoneBoundChest), 1);
+    assert_eq!(dropped(Item::Wheat), 32);
+}
+
+#[test]
 fn t1_cabinet_recipe_stores_farm_produce_and_records_only_a_real_deposit() {
     use engine_core::content::{ADVANCED_WORKBENCH, DIRT, is_grain_cabinet};
 
@@ -8530,7 +8669,9 @@ fn ordinary_blocks_displace_water_sources_and_submerged_plants_through_normal_pl
 #[test]
 fn direct_catalog_inventory_and_placement_reopen_in_sqlite() {
     let catalog: Vec<_> = DIRECT_ITEMS.iter().filter_map(|&(_, item)| item).collect();
-    assert_eq!(catalog.len(), 59);
+    assert_eq!(catalog.len(), 58);
+    assert!(!DIRECT_ITEMS.iter().any(|(id, _)| *id == "minecraft:chest"));
+    assert!(!catalog.contains(&Item::StoneBoundChest));
     for batch in catalog.chunks(BAG_SIZE) {
         let mut game = Game::survival_world(1122);
         let ration = slot(&game, Item::EmergencyRation);
@@ -8865,7 +9006,14 @@ fn world_coordinate_control_has_the_same_results_at_section_boundaries() {
 #[test]
 fn output_bin_keeps_contents_and_transfer_timing_in_sqlite() {
     let mut game = Game::runtime_lab();
-    craft(&mut game, Item::OutputBin);
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveCatalogItem {
+            item: Item::StoneBoundChest,
+            count: 1,
+            remaining_durability: None,
+        })],
+    );
     aim_from_lab_floor(&mut game, [6, 0, 5]);
     let bin = game
         .aim()
@@ -8873,7 +9021,7 @@ fn output_bin_keeps_contents_and_transfer_timing_in_sqlite() {
         .block
         .checked_offset(game.aim().unwrap().face)
         .unwrap();
-    let slot = slot(&game, Item::OutputBin);
+    let slot = slot(&game, Item::StoneBoundChest);
     action(&mut game, SurvivalAction::Place(slot), "Block placed");
     advance(&mut game, 220);
     let output_bin = |game: &Game| {
@@ -8900,11 +9048,18 @@ fn output_bin_keeps_contents_and_transfer_timing_in_sqlite() {
 #[test]
 fn output_bin_interaction_reverses_and_restores_lid_motion() {
     let mut game = Game::runtime_lab();
-    craft(&mut game, Item::OutputBin);
+    game.step(
+        Motion::default(),
+        &[Action::Control(ControlAction::GiveCatalogItem {
+            item: Item::StoneBoundChest,
+            count: 1,
+            remaining_durability: None,
+        })],
+    );
     aim_from_lab_floor(&mut game, [6, 0, 5]);
     let hit = game.aim().unwrap();
     let target = hit.block.checked_offset(hit.face).unwrap();
-    let selected = slot(&game, Item::OutputBin);
+    let selected = slot(&game, Item::StoneBoundChest);
     action(&mut game, SurvivalAction::Place(selected), "Block placed");
     aim_from_lab_floor(&mut game, target.0);
     action(&mut game, SurvivalAction::Load(0), "Output bin opened");

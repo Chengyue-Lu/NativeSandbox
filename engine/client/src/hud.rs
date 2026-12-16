@@ -8,7 +8,7 @@ use bytemuck::{Pod, Zeroable};
 use engine_core::{
     ActiveStatus, BlockState, CraftingStation, Game, HotbarPickup, InventorySlot, RayHit, Season,
     SmelterModule, StatusKind, TICK_INTERVAL, WORLD_DAY_TICKS, Weather, WeatherKind, block_name,
-    content::{FIRE, FluidKind, Item, MODULE_SMELTER, OUTPUT_BIN, Stack, is_plant},
+    content::{FIRE, FluidKind, Item, MODULE_SMELTER, STONE_BOUND_CHEST, Stack, is_plant},
 };
 use winit::{dpi::PhysicalPosition, keyboard::KeyCode};
 
@@ -552,7 +552,7 @@ fn probe_block_name(state: BlockState) -> &'static str {
         return "阴干土坯";
     }
     match state {
-        OUTPUT_BIN => "箱子",
+        STONE_BOUND_CHEST => "石框储物箱",
         block::SIEVE_FRAME => "空筛架",
         block::SIEVE => "手筛",
         state if block::is_butcher_rack(state) => "木架钩",
@@ -3701,8 +3701,8 @@ impl Canvas {
                 );
                 return;
             }
-            OUTPUT_BIN => {
-                self.custom_block_icon([x, y, size], crate::mesh::bin_model, 0.875, &CHEST);
+            STONE_BOUND_CHEST => {
+                self.custom_block_icon([x, y, size], crate::mesh::stone_chest_model, 0.875, &CHEST);
                 return;
             }
             engine_core::content::WOODEN_BOX => {
@@ -4410,7 +4410,8 @@ impl Canvas {
                     "棉布背包  已装备，包内减重一半"
                 }
                 CraftingStation::CottonBackpack(_) => "棉布背包  装备后减重",
-                _ => "Chest",
+                CraftingStation::Chest(_) => "石框储物箱",
+                _ => "储物",
             };
             self.text(grid_x, y + 12.0 * s, title, [0.10, 0.10, 0.09, 1.0]);
             if let CraftingStation::CeramicJar(at) = station
@@ -5750,7 +5751,7 @@ mod icon_tests {
         );
 
         for (above, below) in [
-            (InventorySlot::Container(18), InventorySlot::Bag(9)),
+            (InventorySlot::Container(27), InventorySlot::Bag(9)),
             (InventorySlot::Bag(27), InventorySlot::Bag(0)),
         ] {
             let [x, y, w, h] = layout.slot_hit_rect(station, above);
@@ -5794,7 +5795,7 @@ mod icon_tests {
             (CraftingStation::SeedBag(std::num::NonZeroU64::MIN), 18),
             (
                 CraftingStation::Chest(engine_core::BlockPosition([0; 3])),
-                27,
+                36,
             ),
         ];
         for scale in [
@@ -6370,13 +6371,28 @@ mod icon_tests {
     }
 
     #[test]
-    fn chest_icon_shows_the_latch_and_body() {
-        let mut hud = canvas();
-        hud.block_icon([5.0, 5.0, 24.0], OUTPUT_BIN);
-        let latch = crate::materials::BIN_LATCH;
-        let front = crate::materials::bin_layer([0, 0, -1], false);
-        assert!(hud.vertices.iter().any(|v| v.tile == latch));
-        assert!(hud.vertices.iter().any(|v| v.tile == front));
+    fn stone_chest_preview_uses_the_same_atlas_as_the_hinged_model() {
+        let stack = Stack::new(Item::StoneBoundChest, 1);
+        assert_eq!(probe_item(STONE_BOUND_CHEST), Some(stack.item));
+        assert!(crate::materials::inventory_sprite(stack).is_none());
+        let atlas = crate::materials::face_layer(STONE_BOUND_CHEST, 0);
+        let rect = [4.0, 4.0, 36.0, 36.0];
+        let mut probe = canvas();
+        probe.block_icon([5.0, 5.0, 24.0], STONE_BOUND_CHEST);
+        let mut entry = canvas();
+        entry.catalog_icon(rect, stack.item);
+        let mut bag = canvas();
+        bag.stack(rect, stack);
+        let mut hotbar = canvas();
+        hotbar.stack_with_size(rect, stack, ItemIconSize::Regular, None);
+        let projected = probe.vertices.iter().filter(|v| v.tile == atlas).count();
+        assert!(projected > 18);
+        for view in [entry, bag, hotbar] {
+            assert_eq!(
+                view.vertices.iter().filter(|v| v.tile == atlas).count(),
+                projected
+            );
+        }
     }
 
     #[test]

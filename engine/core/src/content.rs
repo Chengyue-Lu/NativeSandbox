@@ -25,7 +25,7 @@ pub const SAND: BlockState = 20;
 pub const MODULE_SMELTER: BlockState = 21;
 pub const FROSTED_GLASS: BlockState = 22;
 pub const LAMP: BlockState = 23;
-pub const OUTPUT_BIN: BlockState = 24;
+pub const STONE_BOUND_CHEST: BlockState = 24;
 pub const SPRING: BlockState = 25;
 pub const SHALLOW_FLOW_MIN: BlockState = 26;
 pub const SHALLOW_FLOW_MAX: BlockState = 29;
@@ -669,7 +669,7 @@ const NAMES: &[&str] = &[
     "sandbox:module_smelter",
     "sandbox:frosted_glass",
     "sandbox:lamp",
-    "sandbox:output_bin",
+    "sandbox:stone_bound_chest",
     "sandbox:spring",
     "sandbox:shallow_flow_1",
     "sandbox:shallow_flow_2",
@@ -1594,6 +1594,11 @@ pub const GRAIN_JAR_BOUNDS: [[f32; 3]; 2] = [
     [15.0 / 16.0, 1.0, 15.0 / 16.0],
 ];
 
+pub const STONE_CHEST_BOUNDS: [[f32; 3]; 2] = [
+    [1.0 / 16.0, 0.0, 1.0 / 16.0],
+    [15.0 / 16.0, 14.0 / 16.0, 15.0 / 16.0],
+];
+
 pub const WOODEN_BOX_BOUNDS: [[f32; 3]; 2] = [
     [2.0 / 16.0, 0.0, 2.0 / 16.0],
     [14.0 / 16.0, 0.5, 14.0 / 16.0],
@@ -1614,6 +1619,7 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
         TANNING_VAT => [0.0, 13.0 / 16.0],
         ROOT_WATER_OUTLET | ROOT_WATER_OUTLET_Z => [0.0, 11.0 / 16.0],
         CHICKEN_NEST | CHICKEN_NEST_WITH_EGG => CHICKEN_NEST_BOUNDS.map(|corner| corner[1]),
+        STONE_BOUND_CHEST => STONE_CHEST_BOUNDS.map(|corner| corner[1]),
         WOODEN_BOX => WOODEN_BOX_BOUNDS.map(|corner| corner[1]),
         state if crate::shelter::is_part(state) && !crate::shelter::is_post(state) => {
             crate::shelter::ROOF_BOUNDS.map(|corner| corner[1])
@@ -1671,6 +1677,7 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         WILD_GRASS | FERN | BUSH | SEAGRASS | RIVER_GRASS => [[0.1, 0.0, 0.1], [0.9, 0.8, 0.9]],
         _ if is_flower(state) || is_sapling(state) => [[0.1, 0.0, 0.1], [0.9, 0.85, 0.9]],
         TORCH => [[0.36, 0.0, 0.36], [0.64, 0.75, 0.64]],
+        STONE_BOUND_CHEST => STONE_CHEST_BOUNDS,
         WOODEN_BOX => WOODEN_BOX_BOUNDS,
         WOODEN_BELLOWS..=WOODEN_BELLOWS_WEST => {
             let across_x = (state - WOODEN_BELLOWS).is_multiple_of(2);
@@ -1885,7 +1892,7 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         _ if is_leaves(state) && item == Some(Item::Hoe) => 2,
         FROSTED_GLASS => 6,
         _ if is_leaves(state) => 6,
-        OUTPUT_BIN | HOPPER => 45,
+        STONE_BOUND_CHEST | HOPPER => 45,
         _ => 1,
     }
 }
@@ -1965,7 +1972,7 @@ items! {
     Wheat => ("minecraft:wheat", Produce),
     Bread => ("minecraft:bread", Food),
     Sand => ("minecraft:sand", Terrain),
-    OutputBin => ("minecraft:chest", Container),
+    StoneBoundChest => ("sandbox:stone_bound_chest", Container),
     WoodenBox => ("sandbox:wooden_box", Container),
     SignalSwitch => ("sandbox:signal_switch", Mechanism),
     SignalWire => ("sandbox:signal_wire", Mechanism),
@@ -2525,7 +2532,7 @@ impl Item {
             Self::Wheat => "Wheat",
             Self::Bread => "Bread",
             Self::Sand => "Sand",
-            Self::OutputBin => "Output bin",
+            Self::StoneBoundChest => "Stone-bound chest",
             Self::WoodenBox => "Wooden box",
             Self::SignalSwitch => "Signal switch",
             Self::SignalWire => "Signal wire",
@@ -3014,7 +3021,7 @@ impl Item {
             Self::IronOre => Some(IRON_ORE),
             Self::Furnace => Some(FURNACE),
             Self::Sand => Some(SAND),
-            Self::OutputBin => Some(OUTPUT_BIN),
+            Self::StoneBoundChest => Some(STONE_BOUND_CHEST),
             Self::WoodenBox => Some(WOODEN_BOX),
             Self::SaltySand => Some(SALTY_SAND),
             Self::SignalSwitch => Some(SIGNAL_SWITCH),
@@ -3282,7 +3289,7 @@ impl Item {
 }
 
 /// The first group uses the reference names at the catalog boundary and native IDs in saves.
-pub const DIRECT_ITEMS: [(&str, Option<Item>); 60] = [
+pub const DIRECT_ITEMS: [(&str, Option<Item>); 59] = [
     ("minecraft:air", None),
     (Item::Stone.id(), Some(Item::Stone)),
     (Item::GrassBlock.id(), Some(Item::GrassBlock)),
@@ -3321,7 +3328,6 @@ pub const DIRECT_ITEMS: [(&str, Option<Item>); 60] = [
     (Item::ClayBall.id(), Some(Item::ClayBall)),
     (Item::Paper.id(), Some(Item::Paper)),
     (Item::Book.id(), Some(Item::Book)),
-    (Item::OutputBin.id(), Some(Item::OutputBin)),
     (Item::CraftingTable.id(), Some(Item::CraftingTable)),
     (Item::Furnace.id(), Some(Item::Furnace)),
     (Item::Hopper.id(), Some(Item::Hopper)),
@@ -4635,7 +4641,8 @@ pub struct Recipe {
 }
 
 const RETIRED_SPRING_RECIPE: usize = 8;
-static RECIPES: [Recipe; 19] = [
+const RETIRED_CHEST_RECIPE: usize = 6;
+static RECIPES: [Recipe; 18] = [
     Recipe {
         ingredients: &[Stack::new(Item::Log, 1)],
         result: Stack::lumber(WoodSpecies::Oak, 4),
@@ -4664,11 +4671,6 @@ static RECIPES: [Recipe; 19] = [
     Recipe {
         ingredients: &[Stack::new(Item::Wheat, 3)],
         result: Stack::new(Item::Bread, 1),
-        remainders: &[],
-    },
-    Recipe {
-        ingredients: &[Stack::new(Item::Stone, 4), Stack::new(Item::Lumber, 2)],
-        result: Stack::new(Item::OutputBin, 1),
         remainders: &[],
     },
     Recipe {
@@ -4701,7 +4703,12 @@ static RECIPES: [Recipe; 19] = [
         remainders: &[Stack::new(Item::Cup, 1)],
     },
     Recipe {
-        ingredients: &[Stack::new(Item::Iron, 5), Stack::new(Item::OutputBin, 1)],
+        // Lab-only hopper retains the old total cost without a craftable vanilla chest.
+        ingredients: &[
+            Stack::new(Item::Iron, 5),
+            Stack::new(Item::Stone, 4),
+            Stack::new(Item::Lumber, 2),
+        ],
         result: Stack::new(Item::Hopper, 1),
         remainders: &[],
     },
@@ -4756,16 +4763,19 @@ pub fn recipe_entries(item: Option<Item>) -> impl Iterator<Item = (usize, &'stat
                     || recipe.ingredients.iter().any(|stack| stack.item == item)
                     || recipe.remainders.iter().any(|stack| stack.item == item)
             })
-            .then_some((index + usize::from(index >= RETIRED_SPRING_RECIPE), recipe))
+            .then(|| {
+                let id = index + usize::from(index >= RETIRED_CHEST_RECIPE);
+                (id + usize::from(id >= RETIRED_SPRING_RECIPE), recipe)
+            })
         })
 }
 
 pub(crate) fn recipe_by_id(id: usize) -> Option<&'static Recipe> {
-    if id == RETIRED_SPRING_RECIPE {
+    if matches!(id, RETIRED_CHEST_RECIPE | RETIRED_SPRING_RECIPE) {
         return None;
     }
     RECIPES
-        .get(id - usize::from(id > RETIRED_SPRING_RECIPE))
+        .get(id - usize::from(id > RETIRED_SPRING_RECIPE) - usize::from(id > RETIRED_CHEST_RECIPE))
         .filter(|recipe| !recipe.result.item.is_retired())
 }
 
@@ -4801,9 +4811,12 @@ mod tests {
         let related: Vec<_> = recipe_entries(Some(Item::Lumber))
             .map(|(index, _)| index)
             .collect();
-        assert_eq!(related, [0, 1, 6, 7, 10, 11, 15]);
+        assert_eq!(related, [0, 1, 7, 10, 11, 13, 15]);
         assert_eq!(recipe_entries(Some(Item::Sand)).count(), 0);
         assert!(recipe_by_id(RETIRED_SPRING_RECIPE).is_none());
+        assert!(recipe_by_id(RETIRED_CHEST_RECIPE).is_none());
+        assert!(direct_item("minecraft:chest").is_none());
+        assert!(recipe_entries(Some(Item::StoneBoundChest)).next().is_none());
         assert!(
             recipe_entries(None)
                 .all(|(id, recipe)| std::ptr::eq(recipe_by_id(id).unwrap(), recipe))

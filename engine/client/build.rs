@@ -44,6 +44,7 @@ const T0_MODELED_STATES: &[u32] = &[
     engine_core::content::SHELTER_POST,
     engine_core::content::SHELTER_ROOF,
     engine_core::content::GRAIN_CABINET,
+    engine_core::content::STONE_BOUND_CHEST,
     engine_core::content::ADVANCED_WORKBENCH,
     engine_core::content::WOODEN_WATERWHEEL,
     engine_core::content::SHORT_AXLE,

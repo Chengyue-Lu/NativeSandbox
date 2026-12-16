@@ -15,8 +15,8 @@ use engine_core::{
     content::{
         ACTUATOR, ACTUATOR_ON, COAL_ORE, COBBLESTONE, CROP, DIRT, FARMLAND, FIRE, FOUNDATION,
         FROSTED_GLASS, FURNACE, FluidKind, GRASS, HOPPER, IRON_ORE, LAMP, LAVA_FLOW_MAX,
-        LAVA_FLOW_MIN, LAVA_SOURCE, LEAVES, LOG, MODULE_SMELTER, OBSIDIAN, OUTPUT_BIN, PLANKS,
-        RIPE_CROP, SAND, SIGNAL_SWITCH, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, STONE,
+        LAVA_FLOW_MIN, LAVA_SOURCE, LEAVES, LOG, MODULE_SMELTER, OBSIDIAN, PLANKS, RIPE_CROP, SAND,
+        SIGNAL_SWITCH, SIGNAL_SWITCH_ON, SIGNAL_WIRE, SIGNAL_WIRE_MAX, STONE, STONE_BOUND_CHEST,
         WILD_GRASS, YOUNG_CROP,
     },
     content::{Item, Stack},
@@ -47,27 +47,7 @@ const CUBE_STATES: [BlockState; 11] = [
     CRAFTING_TABLE,
 ];
 const LIT_FRONT: u32 = PALETTE_LAYERS + CUBE_STATES.len() as u32 * 6;
-pub const BIN_LID_SIDE: u32 = LIT_FRONT + 1;
-pub const BIN_LID_FACE: u32 = LIT_FRONT + 2;
-pub const BIN_LATCH: u32 = LIT_FRONT + 3;
-const BIN_LID_UNDER: u32 = BIN_LATCH + 7;
-pub const BIN_BODY_FACES: [u32; 6] = [
-    OUTPUT_BIN * FACES + BOTTOM,
-    OUTPUT_BIN * FACES + TOP,
-    OUTPUT_BIN * FACES + SIDE,
-    BIN_LATCH + 1,
-    BIN_LATCH + 2,
-    BIN_LATCH + 3,
-];
-pub const BIN_LID_FACES: [u32; 6] = [
-    BIN_LID_UNDER,
-    BIN_LID_FACE,
-    BIN_LID_SIDE,
-    BIN_LATCH + 4,
-    BIN_LATCH + 5,
-    BIN_LATCH + 6,
-];
-const WATER_FLOW: u32 = BIN_LID_UNDER + 1;
+const WATER_FLOW: u32 = LIT_FRONT + 1;
 const LAVA_FLOW: u32 = WATER_FLOW + 1;
 const ITEM_START: u32 = LAVA_FLOW + 1;
 pub(crate) const ITEM_TILES: &[(Item, &str, [u8; 3])] = &[
@@ -835,7 +815,7 @@ pub fn stack_sprite(stack: Stack) -> Option<u32> {
 }
 
 pub(crate) fn inventory_sprite(stack: Stack) -> Option<u32> {
-    if stack.item == Item::StrawBed
+    if matches!(stack.item, Item::StrawBed | Item::StoneBoundChest)
         || stack.item.block().is_some_and(|state| {
             engine_core::content::carcass_item(state).is_some()
                 || engine_core::content::is_trough(state)
@@ -909,31 +889,6 @@ fn farmland_tone(level: u8) -> usize {
         0 => 0,
         1..=3 => 1,
         _ => 2,
-    }
-}
-
-pub fn bin_layer(normal: [i32; 3], lid: bool) -> u32 {
-    let face = CUBE_FACES
-        .iter()
-        .position(|&(_, direction)| direction == normal)
-        .expect("bin model uses axis-aligned faces");
-    if lid {
-        BIN_LID_FACES[face]
-    } else {
-        BIN_BODY_FACES[face]
-    }
-}
-
-pub(crate) fn bin_tile_size(layer: u32) -> [usize; 2] {
-    if layer == BIN_LATCH {
-        [2, 4]
-    } else if BIN_BODY_FACES[..2].contains(&layer) || BIN_LID_FACES[..2].contains(&layer) {
-        [14, 14]
-    } else if BIN_BODY_FACES[2..].contains(&layer) {
-        [14, 10]
-    } else {
-        debug_assert!(BIN_LID_FACES[2..].contains(&layer));
-        [14, 5]
     }
 }
 
@@ -1071,7 +1026,7 @@ fn default_palette() -> [Rgba; PALETTE_LAYERS as usize] {
             engine_core::content::SALTY_SAND => [216, 202, 168],
             FROSTED_GLASS => [172, 209, 204],
             LAMP => [234, 177, 96],
-            OUTPUT_BIN => [163, 114, 43],
+            STONE_BOUND_CHEST => [117, 108, 94],
             _ if FluidKind::at(state) == Some(FluidKind::Water) => [66, 143, 174],
             SIGNAL_SWITCH => [107, 102, 128],
             SIGNAL_SWITCH_ON => [170, 132, 75],
@@ -1221,11 +1176,6 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
                     }
                     FROSTED_GLASS if x == 0 || y == 0 || x == 15 || y == 15 => grain + 26,
                     LAMP if x < 2 || y < 2 || x > 13 || y > 13 => grain - 48,
-                    OUTPUT_BIN if x == 0 || y == 0 || x == 15 || y == 15 => {
-                        color = [42, 34, 24, 255];
-                        grain
-                    }
-                    OUTPUT_BIN if face == SIDE && y % 5 == 0 => grain - 16,
                     _ if FluidKind::at(state) == Some(FluidKind::Water)
                         && (x + y * 3) % 11 == 0 =>
                     {
@@ -1314,45 +1264,6 @@ fn bake(palette: &[Rgba; PALETTE_LAYERS as usize]) -> Vec<u8> {
     }
     let front = face_layer(FURNACE, 0) as usize * TILE_BYTES;
     pixels.extend_from_within(front..front + TILE_BYTES);
-    for normal_y in [0, 1] {
-        let face = face_layer(OUTPUT_BIN, normal_y) as usize * TILE_BYTES;
-        pixels.extend_from_within(face..face + TILE_BYTES);
-    }
-    for _ in 0..TILE_BYTES / 4 {
-        pixels.extend([154, 154, 154, 255]);
-    }
-    let side = face_layer(OUTPUT_BIN, 0) as usize * TILE_BYTES;
-    for _ in 0..6 {
-        pixels.extend_from_within(side..side + TILE_BYTES);
-    }
-    let under = face_layer(OUTPUT_BIN, -1) as usize * TILE_BYTES;
-    pixels.extend_from_within(under..under + TILE_BYTES);
-    for (layer, shade) in [(face_layer(OUTPUT_BIN, 1), 0), (BIN_LID_UNDER, 72)] {
-        for y in 2..14 {
-            for x in 2..14 {
-                let pixel = (layer as usize * TILE_BYTES) + (y * TILE_EDGE as usize + x) * 4;
-                pixels[pixel..pixel + 4].copy_from_slice(&[shade, shade * 2 / 3, shade / 3, 255]);
-            }
-        }
-    }
-    let edge = TILE_EDGE as usize;
-    for layer in BIN_BODY_FACES
-        .into_iter()
-        .chain(BIN_LID_FACES)
-        .chain([BIN_LATCH])
-    {
-        let [width, height] = bin_tile_size(layer);
-        let start = layer as usize * TILE_BYTES;
-        let original: [u8; TILE_BYTES] = pixels[start..start + TILE_BYTES].try_into().unwrap();
-        let fit = |index, extent| (index * (edge - 1) + (extent - 1) / 2) / (extent - 1);
-        for y in 0..height {
-            for x in 0..width {
-                let from = (fit(y, height) * edge + fit(x, width)) * 4;
-                let to = start + (y * edge + x) * 4;
-                pixels[to..to + 4].copy_from_slice(&original[from..from + 4]);
-            }
-        }
-    }
     for kind in [FluidKind::Water, FluidKind::Lava] {
         let start = face_layer(kind.source(), 0) as usize * TILE_BYTES;
         pixels.extend_from_within(start..start + TILE_BYTES);
@@ -1962,8 +1873,10 @@ mod tests {
                 }
             }
         }
-        assert_ne!(tile(&pixels, OUTPUT_BIN, 1), tile(&pixels, OUTPUT_BIN, 0));
-        assert_ne!(tile(&pixels, OUTPUT_BIN, 0), tile(&pixels, PLANKS, 0));
+        assert_ne!(
+            tile(&pixels, STONE_BOUND_CHEST, 0),
+            tile(&pixels, PLANKS, 0)
+        );
     }
 
     #[test]

@@ -50,7 +50,9 @@ fn visit(
         }
         let shape = match state {
             state if crate::cellar::is_shelf(state) => crate::cellar::shelf_bounds(state),
-            content::WOODEN_BOX => content::WOODEN_BOX_BOUNDS,
+            content::WOODEN_BOX | content::STONE_BOUND_CHEST => {
+                content::selection_bounds(state, None)
+            }
             state if content::is_large_grain_jar(state) => content::GRAIN_JAR_BOUNDS,
             state if content::is_trough(state) => content::selection_bounds(state, None),
             state if is_solid(state) => {

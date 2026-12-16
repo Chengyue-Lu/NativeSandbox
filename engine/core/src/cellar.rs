@@ -97,7 +97,7 @@ pub(crate) fn shell(state: BlockState) -> Shell {
         || crate::kitchen::is_kitchen(state)
         || matches!(
             state,
-            OUTPUT_BIN | WOODEN_BOX | CRAFTING_TABLE | DRYING_RACK
+            STONE_BOUND_CHEST | WOODEN_BOX | CRAFTING_TABLE | DRYING_RACK
         ))
         || !is_solid(state)
         || vertical_bounds(state) != [0.0, 1.0]

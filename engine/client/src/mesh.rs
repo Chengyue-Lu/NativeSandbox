@@ -25,7 +25,7 @@ use engine_core::{
     TroughContents, WATER_CAPACITY, World, WorldBounds,
     content::{
         self, BUSH, CROP, FARMLAND, FERN, FIRE, FROSTED_GLASS, FluidKind, GLASS, GLASS_PANE,
-        HOPPER, ICE, OUTPUT_BIN, RIPE_CROP, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, STONE,
+        HOPPER, ICE, RIPE_CROP, RIVER_GRASS, SEA_PICKLE, SEAGRASS, SNOW, STONE, STONE_BOUND_CHEST,
         TINTED_GLASS, TORCH, WILD_GRASS, WOOD_SLAB, YOUNG_CROP,
     },
     crop_stage_for_block,
@@ -34,10 +34,7 @@ use engine_core::{
 
 use crate::{
     light::{Cell, EDGE, Halo, PADDING},
-    materials::{
-        BIN_LATCH, MELON_VINE, TILE_EDGE, bin_layer, bin_tile_size, crop_layer, flow_layer,
-        stack_sprite, surface_layer,
-    },
+    materials::{MELON_VINE, crop_layer, flow_layer, stack_sprite, surface_layer},
     profile::elapsed_us,
     view::Interest,
 };
@@ -63,7 +60,7 @@ impl Voxel for Cell {
             None
             | Some(
                 AIR
-                | OUTPUT_BIN
+                | STONE_BOUND_CHEST
                 | content::WOODEN_BOX
                 | content::GRAIN_CABINET..=content::GRAIN_CABINET_WEST
                 | content::CELLAR_SHELF..=content::CELLAR_SHELF_WEST
@@ -2545,7 +2542,7 @@ fn pane(vertices: &mut Vec<Vertex>, cells: &[Cell], cell: [u32; 3], base: [f32; 
                 state == GLASS_PANE
                     || (content::is_solid(state)
                         && FluidKind::at(state).is_none()
-                        && !matches!(state, HOPPER | OUTPUT_BIN | content::WOODEN_BOX)
+                        && !matches!(state, HOPPER | STONE_BOUND_CHEST | content::WOODEN_BOX)
                         && !content::is_leaves(state)
                         && content::vertical_bounds(state)[1] == 1.0)
             })
@@ -3865,45 +3862,34 @@ pub fn entity_cube() -> Vec<Vertex> {
     vertices
 }
 
-pub fn bin_model() -> Vec<Vertex> {
-    let mut vertices = Vec::new();
-    let lo = 1.0 / 16.0;
-    let hi = 15.0 / 16.0;
-    let joint = 10.0 / 16.0;
-    // The top tile contains the continuous rim and the dark interior of the open box.
-    cuboid(
-        &mut vertices,
-        [lo, 0.002, lo],
-        [hi, joint - 0.0005, hi],
-        |_| true,
-        |normal| bin_layer(normal, false),
-    );
-    let moving = vertices.len();
-    cuboid(
-        &mut vertices,
-        [lo, joint, lo],
-        [hi, 0.875, hi],
-        |_| true,
-        |normal| bin_layer(normal, true),
-    );
-    cuboid(
-        &mut vertices,
-        [7.0 / 16.0, 7.0 / 16.0, 0.005],
-        [9.0 / 16.0, 11.0 / 16.0, lo],
-        |n| n[2] != 1,
-        |_| BIN_LATCH,
-    );
-    for vertex in &mut vertices[moving..] {
-        // The bin pipeline uses this attribute to select hinged pieces.
-        vertex.light_levels = 1 << 20;
-    }
-    for vertex in &mut vertices {
-        for (uv, size) in vertex.uv.iter_mut().zip(bin_tile_size(vertex.layer)) {
-            // Stay inside the active rectangle when sampling the outer edge.
-            *uv *= (size as f32 - 0.0001) / TILE_EDGE as f32;
+pub fn stone_chest_model() -> &'static [Vertex] {
+    static MODEL: OnceLock<Vec<Vertex>> = OnceLock::new();
+    MODEL.get_or_init(|| {
+        let layer = crate::materials::face_layer(STONE_BOUND_CHEST, 0);
+        let model = crate::visual_assets::world_model(STONE_BOUND_CHEST).and_then(|source| {
+            serde_json::from_slice::<crate::block_model::BlockModel>(source).ok()
+        });
+        let Some(model) = model else {
+            let [min, max] = content::STONE_CHEST_BOUNDS;
+            return bound_model_or_box(STONE_BOUND_CHEST, layer, min, max);
+        };
+        // Classify whole elements at the Y10 hinge. Splitting by vertex would
+        // pull the stone rim along with the lid as the chest opens.
+        let (lid, body) = model
+            .elements
+            .into_iter()
+            .partition(|part| part.from[1] >= 10.0);
+        let mut vertices = block_model_geometry(crate::block_model::BlockModel { elements: body });
+        let joint = vertices.len();
+        vertices.extend(block_model_geometry(crate::block_model::BlockModel {
+            elements: lid,
+        }));
+        for (i, vertex) in vertices.iter_mut().enumerate() {
+            vertex.layer = layer;
+            vertex.light_levels = u32::from(i >= joint) << 20;
         }
-    }
-    vertices
+        vertices
+    })
 }
 
 pub fn wooden_box_model() -> &'static [Vertex] {
@@ -6532,30 +6518,34 @@ mod tests {
     }
 
     #[test]
-    fn bin_body_has_four_unsplit_outer_faces_and_a_matching_lid_footprint() {
-        let model = bin_model();
-        let low = 1.0 / 16.0;
-        let high = 15.0 / 16.0;
-        for (fixed, across) in [(0, 2), (2, 0)] {
-            for side in [low, high] {
-                assert!(model.chunks_exact(6).any(|face| {
-                    face.iter()
-                        .all(|v| v.light_levels == 0 && v.position[fixed] == side)
-                        && face.iter().any(|v| v.position[across] == low)
-                        && face.iter().any(|v| v.position[across] == high)
+    fn stone_chest_keeps_the_rim_fixed_and_rotates_the_whole_lid() {
+        let model = stone_chest_model();
+        let layer = crate::materials::face_layer(STONE_BOUND_CHEST, 0);
+        let [lo, hi] = content::STONE_CHEST_BOUNDS;
+        for vertex in model {
+            assert_eq!(vertex.layer, layer);
+            for axis in 0..3 {
+                assert!((lo[axis]..=hi[axis]).contains(&vertex.position[axis]));
+            }
+        }
+        for (flags, bottom, top) in [(0, 0.0, 0.625), (1 << 20, 0.625, 0.875)] {
+            let heights = model
+                .iter()
+                .filter(|v| v.light_levels == flags)
+                .map(|v| v.position[1]);
+            assert_eq!(heights.clone().reduce(f32::min), Some(bottom));
+            assert_eq!(heights.reduce(f32::max), Some(top));
+            // Both pieces meet at the rear hinge, including at full opening.
+            for side in [-1.0, 1.0] {
+                assert!(model.iter().any(|v| {
+                    let [x, y, z] = v.position;
+                    v.light_levels == flags
+                        && y == 10.0 / 16.0
+                        && z == 15.0 / 16.0
+                        && (x - 0.5) * side > 0.
                 }));
             }
         }
-        assert!(
-            model
-                .iter()
-                .all(|v| v.position.iter().all(|p| (0.0..1.0).contains(p)))
-        );
-        assert!(
-            model
-                .iter()
-                .any(|v| v.light_levels == 1 << 20 && v.position == [low, 0.875, low])
-        );
     }
 
     #[test]

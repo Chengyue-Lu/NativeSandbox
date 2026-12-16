@@ -22,10 +22,10 @@ use serde_json::Value;
 use zip::{ZipArchive, result::ZipError};
 
 use crate::materials::{
-    ANIMAL_TILES, BIN_BODY_FACES, BIN_LATCH, BIN_LID_FACES, CRACK_STAGES, CRACK_START, CUBE_FACES,
-    ITEM_TILES, LARGE_ICON_BYTES, LARGE_ICON_EDGE, LargeIcons, TILE_BYTES, TILE_EDGE,
-    bin_tile_size, bound_icon_items, color_birch_leaves, default_large_icons, default_pixels,
-    face_layer, flow_layer, is_item_icon_layer, item_tile, seed_layer, surface_layer, wheat_layer,
+    ANIMAL_TILES, CRACK_STAGES, CRACK_START, CUBE_FACES, ITEM_TILES, LARGE_ICON_BYTES,
+    LARGE_ICON_EDGE, LargeIcons, TILE_BYTES, TILE_EDGE, bound_icon_items, color_birch_leaves,
+    default_large_icons, default_pixels, face_layer, flow_layer, is_item_icon_layer, item_tile,
+    seed_layer, surface_layer, wheat_layer,
 };
 
 type PackResult<T> = Result<T, Box<dyn std::error::Error>>;
@@ -430,53 +430,6 @@ fn cube<R: Read + Seek>(
     }
 }
 
-fn bake_bin_atlas<R: Read + Seek>(
-    archives: &mut [ZipArchive<R>],
-    pixels: &mut [u8],
-) -> PackResult<()> {
-    let path = "assets/minecraft/textures/entity/chest/normal.png";
-    let Some(bytes) = entry(archives, path)? else {
-        return Ok(());
-    };
-    let image = png(&bytes)?;
-    if image.width != image.height || !image.width.is_multiple_of(64) {
-        return Err(
-            format!("chest texture requires a square multiple of 64 pixels: {path}").into(),
-        );
-    }
-    let scale = image.width / 64;
-    let faces = |top_y, side_y, side_height| {
-        [
-            ([14, top_y, 14, 14], false),
-            ([28, top_y, 14, 14], false),
-            ([42, side_y, 14, side_height], true),
-            ([14, side_y, 14, side_height], true),
-            ([28, side_y, 14, side_height], true),
-            ([0, side_y, 14, side_height], true),
-        ]
-    };
-    let regions = BIN_BODY_FACES
-        .into_iter()
-        .zip(faces(19, 33, 10))
-        .chain(BIN_LID_FACES.into_iter().zip(faces(0, 14, 5)))
-        .chain([(BIN_LATCH, ([4, 1, 2, 4], true))]);
-    for (layer, ([u, v, width, height], flip_y)) in regions {
-        let edge = TILE_EDGE as usize;
-        debug_assert_eq!(bin_tile_size(layer), [width, height]);
-        let offset = layer as usize * TILE_BYTES;
-        for y in 0..height {
-            let row = if flip_y { height - 1 - y } else { y };
-            for x in 0..width {
-                let sx = (u + x) * scale + scale / 2;
-                let sy = (v + row) * scale + scale / 2;
-                let target = offset + (y * edge + x) * 4;
-                pixels[target..target + 4].copy_from_slice(&image.pixels[sy * image.width + sx]);
-            }
-        }
-    }
-    Ok(())
-}
-
 fn bake_pack<R: Read + Seek>(
     archives: &mut [ZipArchive<R>],
     external_archives: usize,
@@ -535,7 +488,6 @@ fn bake_pack<R: Read + Seek>(
     if models == 0 {
         return Err("resource archive has no supported cube models; add a base archive for texture-only packs".into());
     }
-    bake_bin_atlas(archives, &mut pixels)?;
     bake_direct_tiles(archives, external_archives, &mut pixels, &mut large_icons)?;
     color_birch_leaves(&mut pixels);
     bake_farmland_tones(&mut pixels);
@@ -1328,42 +1280,6 @@ mod tests {
     fn rejects_invalid_resource_names_and_unmapped_archives() {
         assert!(asset_path("../outside", "textures", "block/", "png").is_err());
         assert!(bake_pack(&mut [archive(&[])], 1).is_err());
-    }
-
-    #[test]
-    fn chest_atlas_keeps_lid_top_underside_and_interior_separate() {
-        let mut bytes = Vec::new();
-        let mut encoder = png::Encoder::new(&mut bytes, 64, 64);
-        encoder.set_color(png::ColorType::Rgba);
-        let coordinates: Vec<_> = (0_u8..64)
-            .flat_map(|y| (0_u8..64).flat_map(move |x| [x, y, 0, 255]))
-            .collect();
-        encoder
-            .write_header()
-            .unwrap()
-            .write_image_data(&coordinates)
-            .unwrap();
-        let mut files = [archive(&[(
-            "assets/minecraft/textures/entity/chest/normal.png",
-            &bytes,
-        )])];
-        let mut baked = default_pixels();
-        bake_bin_atlas(&mut files, &mut baked).unwrap();
-        for (layer, x, y) in [
-            (BIN_LID_FACES[0], 14, 0),
-            (BIN_LID_FACES[1], 28, 0),
-            (BIN_BODY_FACES[1], 28, 19),
-            (BIN_LID_FACES[2], 42, 18),
-            (BIN_BODY_FACES[2], 42, 42),
-            (BIN_LATCH, 4, 4),
-        ] {
-            let offset = layer as usize * TILE_BYTES;
-            assert_eq!(&baked[offset..offset + 4], &[x, y, 0, 255]);
-            let [width, _] = bin_tile_size(layer);
-            for column in 0..width {
-                assert_eq!(baked[offset + column * 4], x + column as u8);
-            }
-        }
     }
 
     #[test]

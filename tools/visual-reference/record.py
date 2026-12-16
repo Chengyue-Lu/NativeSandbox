@@ -40,7 +40,7 @@ def prepare(save, replay):
     blocks[2, 2, 7] = "stone"
     bins = [(6, 1, 5), (8, 1, 5)]
     for point in bins:
-        blocks[point] = "output_bin"
+        blocks[point] = "stone_bound_chest"
     furnace, hopper = (9, 1, 4), (9, 2, 4)
     blocks[furnace] = "furnace"
     blocks[hopper] = "hopper"

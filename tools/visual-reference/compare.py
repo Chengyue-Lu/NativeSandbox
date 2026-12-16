@@ -47,9 +47,9 @@ def arrange_sample(save, front=False):
         (8, 1, 3): "fire",
         (9, 1, 3): "fire",
         (8, 1, 4): "stone",
-        (3, 2, 4): "output_bin",
-        (5, 2, 4): "output_bin",
-        (8, 2, 4): "output_bin",
+        (3, 2, 4): "stone_bound_chest",
+        (5, 2, 4): "stone_bound_chest",
+        (8, 2, 4): "stone_bound_chest",
     }
     with sqlite3.connect(save) as db:
         stored = db.execute("SELECT data FROM section WHERE x=0 AND y=0 AND z=0").fetchone()

@@ -9,7 +9,7 @@ use crate::{
     SurvivalAction, World, WorldBounds, block_name,
     content::{
         FROSTED_GLASS, FURNACE, FluidKind, GRAIN_CABINET, GRAIN_CABINET_WEST, HOPPER, Item, LAMP,
-        MODULE_SMELTER, OUTPUT_BIN, STONE, WOODEN_BOX, is_solid,
+        MODULE_SMELTER, STONE, STONE_BOUND_CHEST, WOODEN_BOX, is_solid,
     },
     terrain::{self, geology},
 };
@@ -1755,7 +1755,7 @@ impl Game {
                     state if crate::content::is_sapling(state) => {
                         sapling_blocks.insert(position);
                     }
-                    OUTPUT_BIN | WOODEN_BOX | GRAIN_CABINET..=GRAIN_CABINET_WEST => {
+                    STONE_BOUND_CHEST | WOODEN_BOX | GRAIN_CABINET..=GRAIN_CABINET_WEST => {
                         bin_blocks.insert(position);
                     }
                     state

@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use engine_core::{
     AIR, BlockPosition, Game, GameSnapshot, Motion, SECTION_BLOCKS, SectionPosition, Survival,
-    content::{FURNACE, GRASS, HOPPER, Item, LEAVES, LOG, OUTPUT_BIN, SPRING, STONE, Stack},
+    content::{FURNACE, GRASS, HOPPER, Item, LEAVES, LOG, SPRING, STONE, STONE_BOUND_CHEST, Stack},
 };
 use serde_json::{Value, json};
 
@@ -326,7 +326,7 @@ pub fn fixture(load: Load, wide: bool) -> Result<Game> {
         let position = machine(index);
         let bin = position.checked_offset([1, 0, 0]).unwrap();
         put(&mut snapshot, position, FURNACE);
-        put(&mut snapshot, bin, OUTPUT_BIN);
+        put(&mut snapshot, bin, STONE_BOUND_CHEST);
         bins.push(json!({"position":bin, "ingots":0, "cooldown":if load.staggered { index % 8 } else { 0 }}));
         let progress = if load.staggered && index >= links {
             index % 40
@@ -352,7 +352,7 @@ pub fn fixture(load: Load, wide: bool) -> Result<Game> {
     for index in 0..load.boxes.saturating_sub(load.furnaces) {
         let bin = stress_site(index, 400, 1);
         clear_site(&mut snapshot, bin);
-        put(&mut snapshot, bin, OUTPUT_BIN);
+        put(&mut snapshot, bin, STONE_BOUND_CHEST);
         bins.push(json!({"position":bin, "ingots":0, "cooldown":0}));
     }
     for group in 0..(load.hoppers - links) / 4 {

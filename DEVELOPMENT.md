@@ -28,6 +28,18 @@ cargo build --release --locked -p engine-client
 
 试玩版的外部美术绑定按物品或方块 ID 对照共享 [资源清单](../MC_Pixel_Studio/assets/bindings.json)。物品界面优先使用独立图标，缺图标时使用模型的侧上投影。正式出包检查最终图集与模型，缺少可用表现时按物品 ID 报错，并在生成 ZIP 前停止。开发侧可用 `engine-client.exe --check-item-visuals` 复核。换图后正常重建即可。 [登记与格式](../MC_Pixel_Studio/assets/README.md#按-id-绑定游戏资源)
 
+### T1 石框储物箱复核
+
+生存和实验场共用石框箱的 36 格、朝向、箱盖和内容物。石框箱接替旧方块编号 24。状态与物品均登记为 `sandbox:stone_bound_chest`，原版箱不再占用物品或实验配方条目。旧配方号 6 留空。实验场漏斗直接收取原材料，西侧炉口自动出料仅用于启用铁冶炼的实验规则。背包、快捷栏、图鉴和准星共用世界模型的闭盖投影。
+
+```powershell
+cargo test --release --locked -p engine-core advanced_recipe_access
+cargo test --release --locked -p engine-store --test survival_route stone_bound_chest
+cargo test --release --locked -p engine-client -- stone_chest held_seeds
+```
+
+生存回放从已有高级台和指定材料开始。检查第 32、36 格拖分、存读、快速取出、拆箱分开掉落以及普通储物不计粮仓。模型检查主体、活动盖与铰轴接触，实机另看开盖内侧和手持遮挡。储物箱不改变原有仓储任务的计量。
+
 ### 发布 Native Sandbox 生存试玩版
 
 从集成检出打包。确认工作区测试、同版存读档和物品外观通过后，从项目主线的 `development` 运行发布脚本。`publish-playtest.ps1` 根据脚本所在仓库的父目录定位统一入口，位于其他目录的检出只提供已验收的 ZIP。
