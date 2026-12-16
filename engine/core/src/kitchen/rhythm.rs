@@ -3,12 +3,12 @@ use super::CutStyle;
 use serde::{Deserialize, Serialize};
 
 impl CutStyle {
-    pub const DURATION_MS: u64 = 6500;
+    pub const DURATION_MS: u64 = 4000;
     pub const fn beats(self) -> &'static [u64] {
         match self {
-            Self::Slice => &[1500, 3500, 5500],
-            Self::Shred => &[1300, 2700, 4100, 5500],
-            Self::Dice => &[1300, 2500, 4300, 5500],
+            Self::Slice => &[900, 2100, 3300],
+            Self::Shred => &[900, 1700, 2500, 3300],
+            Self::Dice => &[900, 1550, 2650, 3300],
         }
     }
 }
@@ -22,6 +22,10 @@ pub struct CutRhythm {
     pub gold_mask: u8,
 }
 impl CutRhythm {
+    // The kitchen's other timing windows are independent of the knife.
+    pub const GOLD_MS: u64 = 150;
+    pub const HIT_MS: u64 = 300;
+
     pub(crate) fn new(style: CutStyle, start_ms: u64, assisted: bool) -> Self {
         Self {
             style,
@@ -45,17 +49,18 @@ impl CutRhythm {
         self.start_ms + CutStyle::DURATION_MS
     }
     pub(crate) fn missed(self, now: u64) -> bool {
-        self.next_ms().is_some_and(|target| now > target + 1000)
+        self.next_ms()
+            .is_some_and(|target| now > target + Self::HIT_MS)
     }
     pub(crate) fn strike(&mut self, now: u64) -> bool {
         let Some(target) = self.next_ms() else {
             return false;
         };
         let delta = now.abs_diff(target);
-        if delta > 1000 {
+        if delta > Self::HIT_MS {
             return false;
         }
-        if delta <= 500 {
+        if delta <= Self::GOLD_MS {
             self.gold_mask |= 1 << self.hits;
         }
         self.hits += 1;
@@ -71,21 +76,37 @@ mod tests {
     #[test]
     fn cut_windows_are_inclusive_and_a_partial_combo_never_counts() {
         for style in CutStyle::ALL {
-            let mut clock = CutRhythm::new(style, 3000, false);
-            assert!(!clock.strike(clock.next_ms().unwrap() - 1001));
-            while let Some(due) = clock.next_ms() {
-                assert!(!clock.gold());
-                assert!(clock.strike(due + 500));
+            assert!(
+                style
+                    .beats()
+                    .windows(2)
+                    .all(|w| w[1] - w[0] > 2 * CutRhythm::HIT_MS)
+            );
+            assert!(style.beats().last().unwrap() + CutRhythm::HIT_MS <= CutStyle::DURATION_MS);
+            for (offset, hit, gold) in [
+                (-301, false, false),
+                (-300, true, false),
+                (-151, true, false),
+                (-150, true, true),
+                (0, true, true),
+                (150, true, true),
+                (151, true, false),
+                (300, true, false),
+                (301, false, false),
+            ] {
+                let mut clock = CutRhythm::new(style, 3000, false);
+                assert_eq!(clock.finish_ms(), 7000);
+                while let Some(due) = clock.next_ms() {
+                    assert!(!clock.gold());
+                    assert!(!clock.missed(due + 300));
+                    assert!(clock.missed(due + 301));
+                    assert_eq!(clock.strike(due.saturating_add_signed(offset)), hit);
+                    if !hit {
+                        break;
+                    }
+                }
+                assert_eq!(clock.gold(), gold);
             }
-            assert!(clock.gold());
-            assert_eq!(clock.finish_ms(), 9500);
-            let mut ordinary = CutRhythm::new(style, 0, false);
-            while let Some(due) = ordinary.next_ms() {
-                assert!(!ordinary.missed(due + 1000));
-                assert!(ordinary.missed(due + 1001));
-                assert!(ordinary.strike(due + 1000));
-            }
-            assert!(!ordinary.gold());
             assert!(!CutRhythm::new(style, 0, true).gold());
         }
     }

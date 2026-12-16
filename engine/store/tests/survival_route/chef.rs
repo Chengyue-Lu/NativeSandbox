@@ -468,10 +468,25 @@ fn a_connected_kitchen_resumes_the_same_meat_wrap_and_records_actual_service() {
 pub(super) fn train(game: &mut Game, at: BlockPosition, technique: kitchen::Technique) {
     use kitchen::Technique::*;
     let start = game.tick();
-    operation(game, at, Cook::BeginPractice(technique), "已开始独立练习");
+    let conn = game.survival().unwrap().chef_connection(game.world(), at);
+    let site = std::iter::once(at)
+        .chain(conn.devices.iter().map(|dev| dev.at))
+        .find(|&p| conn.practice_at(p) == Some(technique))
+        .unwrap_or_else(|| panic!("no local {technique:?} practice at {at:?}"));
+    operation(
+        game,
+        at,
+        Cook::BeginPractice {
+            at: site,
+            cut: (technique == Cutting).then_some(kitchen::CutStyle::Dice),
+        },
+        "已开始独立练习",
+    );
     let actions: Vec<(u64, Beat, Gesture)> = match technique {
-        Cutting => [26, 50, 86, 110]
-            .into_iter()
+        Cutting => kitchen::CutStyle::Dice
+            .beats()
+            .iter()
+            .map(|t| t / 50)
             .map(|i| (i, Beat::Cut, Gesture::Key))
             .collect(),
         Assembly => vec![
@@ -1113,7 +1128,7 @@ fn replication_requires_personal_perfect_and_keeps_its_clock_and_queue_across_re
 fn practice_counts_whole_manual_gold_groups_independently_of_learning() {
     use kitchen::Technique::Cutting;
     let mut game = camp();
-    let (table, _) = kitchen(&mut game);
+    let (table, board) = kitchen(&mut game);
     let reading = |game: &Game| {
         let progress = game.survival().unwrap().chef_progress();
         (
@@ -1126,10 +1141,19 @@ fn practice_counts_whole_manual_gold_groups_independently_of_learning() {
     operation(
         &mut game,
         table,
-        Cook::BeginPractice(Cutting),
+        Cook::BeginPractice {
+            at: board,
+            cut: Some(kitchen::CutStyle::Dice),
+        },
         "已开始独立练习",
     );
-    for (index, time) in [26_u64, 50, 98, 110].into_iter().enumerate() {
+    for (index, time) in kitchen::CutStyle::Dice
+        .beats()
+        .iter()
+        .map(|t| t / 50)
+        .enumerate()
+    {
+        let time = time + if index == 2 { 5 } else { 0 };
         let ticks = (start + time).saturating_sub(game.tick());
         advance(&mut game, ticks as u16);
         operation(
@@ -1147,7 +1171,7 @@ fn practice_counts_whole_manual_gold_groups_independently_of_learning() {
             },
         );
     }
-    // The third beat arrived 600 ms late. Passing the lesson does not count this group.
+    // The third beat arrived 250 ms late. Passing the lesson does not count this group.
     assert_eq!(reading(&game), (true, 0, false));
     for expected in [1, 2, 3, 3] {
         train(&mut game, table, Cutting);
@@ -1611,6 +1635,9 @@ fn kitchen_makes_starter_vinegar_stock_and_burger_sauce_through_real_devices() {
     ] {
         give(&mut game, item, quantity);
     }
+    let (table, _) = kitchen(&mut game);
+    train(&mut game, table, kitchen::Technique::Assembly);
+    aim_down(&mut game, fermenter);
     prepare(&mut game, fermenter, Prep::FirstStarter);
     advance(&mut game, 400);
     let file = Scratch::new();
@@ -2026,7 +2053,7 @@ fn real_cut_and_lesson_share_credit_while_reused_slices_and_assistance_grant_non
     // No recipe owns this cucumber. Choose the intended cut before asking
     // the fluent board to perform it.
     cut_button(&mut g, table, board, true);
-    advance(&mut g, 120);
+    advance(&mut g, (kitchen::CutStyle::DURATION_MS / 50 - 10) as u16);
     let board_view = |g: &Game| {
         g.survival()
             .unwrap()

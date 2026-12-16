@@ -753,6 +753,7 @@ fn brew_vinegar(
         sieve,
         kiln,
         pit,
+        table,
         ..
     } = world;
     let land = nearby(game, *basic);
@@ -819,6 +820,17 @@ fn brew_vinegar(
         kitchen::Fixture::at(game.world(), fermenter),
         Some(kitchen::Fixture::Fermenter)
     );
+    // Independent fermentation has no assembly drill. Learn it at the actual counter.
+    if !game
+        .survival()
+        .unwrap()
+        .chef_progress()
+        .mastered(kitchen::Technique::Assembly)
+    {
+        assert!(aim(game, *table, false));
+        crate::chef::train(game, *table, kitchen::Technique::Assembly);
+        assert!(aim(game, fermenter, false));
+    }
     start_preparation(game, fermenter, PrepRecipe::FirstStarter);
 
     assert!(aim(game, *advanced, false));

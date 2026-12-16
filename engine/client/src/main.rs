@@ -3475,6 +3475,7 @@ impl App {
                 .and_then(|mode| mode.chef_room(panel.anchor))
                 .is_some_and(|room| {
                     room.active_mode() == Some(engine_core::kitchen::Mode::Challenge)
+                        || room.lesson().is_some()
                 })
         {
             self.send_chef_action(panel.anchor, engine_core::kitchen::Action::Cancel);

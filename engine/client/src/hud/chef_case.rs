@@ -351,23 +351,19 @@ pub(super) fn cutting_line(
     s.block(317., 325., 312., 39., DEEP);
     s.block(321., 329., 304., 31., JADE);
     for (i, ms) in beats.iter().enumerate() {
-        let left = if i == 0 {
-            0.
-        } else {
-            (ms + beats[i - 1]) as f32 * 0.5
-        };
-        let right = beats.get(i + 1).map_or(total, |n| (ms + n) as f32 * 0.5);
         let t = *ms as f32;
-        let a = x(left.max(t - 1000.));
-        let b = x(right.min(t + 1000.));
-        s.block(a, 331., b - a - 1., 27., [0.105, 0.297, 0.444, 1.]);
+        let blue = kitchen::CutRhythm::HIT_MS as f32;
+        let gold = kitchen::CutRhythm::GOLD_MS as f32;
+        let a = x(t - blue);
+        let b = x(t + blue);
+        s.block(a, 331., b - a, 27., [0.105, 0.297, 0.444, 1.]);
         let done = i < r.hits as usize;
         let color = if done && r.gold_mask & (1 << i) == 0 {
             SLOT_LIGHT
         } else {
             BRASS
         };
-        s.block(x(t - 500.), 334., x(t + 500.) - x(t - 500.), 21., color);
+        s.block(x(t - gold), 334., x(t + gold) - x(t - gold), 21., color);
         s.block(x(t) - 1., 331., 2., 27., DARK);
         if done {
             for (j, h) in [0., 2., 4., 2., 0., -2., -4.].into_iter().enumerate() {
@@ -387,7 +383,7 @@ pub(super) fn cutting_line(
     caption(c, l.choice(224., 23.), &label, DEEP, 1., false);
     caption(
         c,
-        l.rect(463., 157., 144., 23.),
+        l.rect(404., 157., 126., 23.),
         &format!("切配  {progress}/3"),
         CREAM,
         1.,
@@ -506,22 +502,6 @@ pub(super) fn handoff(l: &Layout, c: &mut Canvas, site: Worksite, title: &str) {
     center_text(l, c, 316., title, DEEP, 1.);
 }
 
-pub(super) fn lessons(l: &Layout, c: &mut Canvas) {
-    let mut s = Surface(l, c);
-    s.plank(314., 191., 316., 178.);
-    use kitchen::Fixture;
-    for (i, f) in [
-        Fixture::Board,
-        Fixture::Grill,
-        Fixture::Stew,
-        Fixture::Rolling,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        icon(c, l.rect(325., 196. + i as f32 * 45., 32., 32.), f.item());
-    }
-}
 /// Keep unoccupied space on the rail clear of fake device tabs.
 pub(super) fn rail(l: &Layout, c: &mut Canvas, n: usize) {
     if n > 8 {

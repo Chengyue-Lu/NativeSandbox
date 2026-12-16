@@ -128,7 +128,6 @@ pub enum Action {
         lane: usize,
         assisted: bool,
     },
-    PracticeCut(CutStyle),
     SelectCut {
         at: BlockPosition,
         lane: usize,
@@ -174,7 +173,10 @@ pub enum Action {
     },
     ResumeBatch,
     Cancel,
-    BeginPractice(Technique),
+    BeginPractice {
+        at: BlockPosition,
+        cut: Option<CutStyle>,
+    },
     Practice {
         beat: Beat,
         gesture: Gesture,
@@ -1347,10 +1349,7 @@ impl Service {
         if self.rooms[index].hand.is_some()
             && matches!(
                 action,
-                Action::Begin { .. }
-                    | Action::BeginBatch { .. }
-                    | Action::BeginPractice(_)
-                    | Action::PracticeCut(_)
+                Action::Begin { .. } | Action::BeginBatch { .. } | Action::BeginPractice { .. }
             )
         {
             return Err("请先放下手中物品");
@@ -1934,32 +1933,22 @@ impl Service {
                 }
                 room.close();
             }
-            Action::BeginPractice(_) | Action::PracticeCut(_) => {
-                let (technique, style) = match action {
-                    Action::BeginPractice(t) => (t, CutStyle::Dice),
-                    Action::PracticeCut(style) => (Technique::Cutting, style),
-                    _ => unreachable!(),
-                };
-                use super::Fixture as F;
-                let equipment = match technique {
-                    Technique::Cutting => Some(F::Board),
-                    Technique::Turning => Some(F::Grill),
-                    Technique::Heat => Some(F::Stew),
-                    Technique::Assembly => None,
-                };
-                if connection.owner() != Some(at) || room.active.is_some() || room.in_use() {
+            Action::BeginPractice { at: site, cut } => {
+                if connection.owner() != Some(at)
+                    || room.active.is_some()
+                    || room.in_use()
+                    || room.lesson.is_some()
+                    || room.served.is_some()
+                    || room.queue.is_some()
+                {
                     return Err("请在空闲的工位练习");
                 }
-                if equipment.is_some_and(|kind| {
-                    !connection.devices.iter().any(|device| {
-                        device.fixture == kind || kind == F::Stew && device.fixture == F::Oven
-                    })
-                }) {
-                    return Err("请在对应厨具旁练习");
+                let technique = connection.practice_at(site).ok_or("当前工位没有练习")?;
+                if (technique == Technique::Cutting) != cut.is_some() {
+                    return Err("刀法练习需要切配板");
                 }
                 room.lesson = Some(Lesson {
-                    cut: (technique == Technique::Cutting)
-                        .then(|| CutRhythm::new(style, now, false)),
+                    cut: cut.map(|style| CutRhythm::new(style, now, false)),
                     technique,
                     started_at: now,
                     next: 0,

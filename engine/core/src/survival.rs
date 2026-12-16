@@ -5463,7 +5463,8 @@ impl Survival {
         if let SurvivalAction::Chef { at, action } = action {
             let access = match action {
                 crate::kitchen::Action::Touch { slot, .. } => slot.at(at),
-                crate::kitchen::Action::Place { at, .. }
+                crate::kitchen::Action::BeginPractice { at, .. }
+                | crate::kitchen::Action::Place { at, .. }
                 | crate::kitchen::Action::Lift { at, .. }
                 | crate::kitchen::Action::ChooseSeasoning { at, .. }
                 | crate::kitchen::Action::Board { at, .. }
@@ -5494,6 +5495,11 @@ impl Survival {
                 .crafting
                 .offhand()
                 .is_some_and(|v| v.item == Item::KitchenCookbook);
+            if matches!(action, crate::kitchen::Action::BeginPractice { .. })
+                && self.chef_prep.busy(access)
+            {
+                return (Outcome::SurvivalMessage("请在空闲的工位练习"), None);
+            }
             let standalone = !has_counter
                 && access == at
                 && crate::kitchen::Service::local_owner(world, at) == Some(at);

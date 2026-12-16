@@ -367,7 +367,7 @@ mod tests {
         let rows = segments(dish);
         assert_eq!(rows.len(), 5);
         assert_eq!(rows.iter().filter(|row| row.lane_no == 1).count(), 2);
-        assert_eq!(rows[0].end_ms, 13000);
+        assert_eq!(rows[0].end_ms, 8000);
         assert_eq!(rows[1].end_ms, 20_000);
         assert_eq!(rows[2].end_ms, 11_500);
         let mut plan = Timeline::default();

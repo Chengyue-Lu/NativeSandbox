@@ -573,11 +573,11 @@ fn oven_pan_and_pot_only_take_matching_inputs_from_the_same_drawer() {
         place(&mut game, p, item);
     }
     train(&mut game, at, kitchen::Technique::Heat);
-    train(&mut game, at, kitchen::Technique::Turning);
     give(&mut game, Item::KitchenFryingPan, 1);
     aim_down(&mut game, grill);
     let pan = slot(&game, Item::KitchenFryingPan);
     action(&mut game, SurvivalAction::Load(pan), "已安装煎烤附件");
+    train(&mut game, at, kitchen::Technique::Turning);
     for item in [
         Item::WheatDough,
         Item::BeefPatty,
@@ -721,7 +721,17 @@ fn a_bowl_matches_actual_materials_and_returns_output_to_the_hand() {
     action(&mut g, mix, "请核对工位上的用料");
     add(&mut g, Item::BoiledWaterCup);
     action(&mut g, mix, "请先练习对应技法");
-    train(&mut g, b, kitchen::Technique::Assembly);
+    operation(
+        &mut g,
+        b,
+        Cook::BeginPractice { at: b, cut: None },
+        "当前工位没有练习",
+    );
+    let rolling = BlockPosition([8, 2, 8]);
+    place(&mut g, BlockPosition([8, 1, 8]), Item::KitchenCounter);
+    place(&mut g, rolling, Item::KitchenRollingBoard);
+    train(&mut g, rolling, kitchen::Technique::Assembly);
+    aim_down(&mut g, b);
     action(&mut g, mix, "备料已开始");
     advance(&mut g, 130);
     action(&mut g, prep(Prep::Pickup { right: true }), "");

@@ -244,6 +244,22 @@ impl Connection {
         Self::scan(world, start)
     }
 
+    /// Only manual skills provided by this specific station are trainable here.
+    pub fn practice_at(&self, at: BlockPosition) -> Option<super::Technique> {
+        use super::Technique::*;
+        let center = self.owner()?;
+        let Some(d) = self.devices.iter().find(|d| d.at == at) else {
+            return (at == center).then_some(Assembly);
+        };
+        match d.fixture {
+            Fixture::Board => Some(Cutting),
+            Fixture::Grill if d.grill == Some(GrillMount::Pan) => Some(Turning),
+            Fixture::Stew | Fixture::Oven => Some(Heat),
+            Fixture::Rolling => Some(Assembly),
+            _ => None,
+        }
+    }
+
     pub fn owner(&self) -> Option<BlockPosition> {
         match self.centers.as_slice() {
             [only] => Some(*only),
@@ -367,6 +383,44 @@ mod tests {
     use super::*;
     use crate::{AIR, BlockEdit, SectionPosition};
 
+    #[test]
+    fn drills_follow_only_the_current_tool_and_mount() {
+        use super::super::Technique::*;
+        let center = BlockPosition([0, 0, 0]);
+        let mut c = Connection {
+            centers: vec![center],
+            ..Default::default()
+        };
+        for (i, (fixture, grill, expected)) in [
+            (Fixture::Board, None, Some(Cutting)),
+            (Fixture::Rolling, None, Some(Assembly)),
+            (Fixture::Stew, None, Some(Heat)),
+            (Fixture::Oven, None, Some(Heat)),
+            (Fixture::Grill, Some(GrillMount::Pan), Some(Turning)),
+            (Fixture::Grill, None, None),
+            (Fixture::Grill, Some(GrillMount::Skewers), None),
+            (Fixture::Fermenter, None, None),
+            (Fixture::Brewery, None, None),
+            (Fixture::AgingRack, None, None),
+            (Fixture::TofuPress, None, None),
+            (Fixture::Cabinet, None, None),
+            (Fixture::Bowl, None, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = BlockPosition([i as i32 + 1, 0, 0]);
+            c.devices.push(ConnectedDevice {
+                at,
+                fixture,
+                steamer: false,
+                grill,
+            });
+            assert_eq!(c.practice_at(at), expected, "{fixture:?}");
+        }
+        assert_eq!(c.practice_at(center), Some(Assembly));
+        assert_eq!(c.practice_at(BlockPosition([42, 0, 0])), None);
+    }
     #[test]
     fn side_connections_cross_sections_follow_alternate_routes_and_detect_conflict() {
         let first = Kitchen {

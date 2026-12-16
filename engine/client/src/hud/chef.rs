@@ -189,7 +189,7 @@ impl Layout {
     }
     fn practice(&self, solo: bool) -> Rect {
         if solo {
-            self.rect(548., 157., 60., 23.)
+            self.rect(545., 157., 63., 23.)
         } else {
             self.rect(728., 30., 59., 24.)
         }
@@ -261,7 +261,7 @@ impl Layout {
         self.rect(if alternate { 532. } else { 359. }, 343., 104., 30.)
     }
     fn cut_drill(&self, i: usize) -> Rect {
-        self.rect(365. + i as f32 * 84., 195., 81., 34.)
+        self.choice(195. + i as f32 * 37., 30.)
     }
     fn gesture(&self) -> Rect {
         self.rect(321.0, 228.0, 306.0, 92.0)
@@ -494,6 +494,41 @@ fn staging_slots(game: &Game, anchor: BlockPosition) -> Vec<Option<Stack>> {
     })
 }
 
+/// The active physical tool determines both what is drawn and what can be clicked.
+fn practice_at(panel: Panel, game: &Game) -> Option<Technique> {
+    let player = game.survival()?;
+    let at = panel.part.unwrap_or(panel.anchor);
+    if panel.planning_challenge
+        || player.chef_preparation(at).is_some()
+        || player.rolling_board(at).is_some_and(|r| r.waiting > 0)
+        || player
+            .chef_room(panel.anchor)
+            .is_some_and(|r| r.served().is_some() || r.cursor().is_some())
+    {
+        return None;
+    }
+    player
+        .chef_connection(game.world(), panel.anchor)
+        .practice_at(at)
+}
+fn practice_options(
+    technique: Technique,
+) -> impl Iterator<Item = (Option<CutStyle>, &'static str)> {
+    let cuts = technique == Technique::Cutting;
+    CutStyle::ALL
+        .into_iter()
+        .filter(move |_| cuts)
+        .map(|style| (Some(style), style.label()))
+        .chain((!cuts).then_some((None, technique.label())))
+}
+fn stop_button(l: &Layout, solo: bool) -> Rect {
+    if solo {
+        l.practice(true)
+    } else {
+        l.rect(697., 30., 89., 24.)
+    }
+}
+
 fn kitchen_sites(panel: Panel, game: &Game) -> Vec<(BlockPosition, Item, &'static str)> {
     let mut sites = if panel.solo {
         Vec::new()
@@ -713,16 +748,21 @@ pub(crate) fn draw(
     }
     let busy = room
         .is_some_and(|r| r.in_use() || active || r.waiting_servings() > 0 || r.lesson().is_some());
-    if !busy {
+    let practice = practice_at(panel, game);
+    if !busy && practice.is_some() {
         l.button(
             &mut canvas,
             l.practice(panel.solo),
-            "练习",
+            if panel.practice_menu {
+                "返回"
+            } else {
+                "练习"
+            },
             panel.practice_menu,
         );
     }
     let challenge = room.and_then(kitchen::Room::active_mode) == Some(Mode::Challenge);
-    if !panel.solo && (!busy || challenge) {
+    if !panel.solo && !panel.practice_menu && (!busy || challenge) {
         l.button(
             &mut canvas,
             l.rect(792.0, 30.0, 48.0, 24.0),
@@ -818,7 +858,7 @@ pub(crate) fn draw(
         &mut canvas,
         if panel.planning_challenge {
             "挑战安排"
-        } else if panel.practice_menu {
+        } else if panel.practice_menu && practice.is_some() {
             "技法练习"
         } else {
             selected.2
@@ -979,49 +1019,47 @@ pub(crate) fn draw(
                 remaining as f64 / 1000.0
             ),
         );
-    } else if panel.practice_menu && !active {
-        case::lessons(&l, &mut canvas);
-        for (i, technique) in Technique::ALL.into_iter().enumerate() {
-            if technique == Technique::Cutting {
-                for (j, style) in CutStyle::ALL.into_iter().enumerate() {
-                    l.button(&mut canvas, l.cut_drill(j), style.label(), false);
-                }
-                let progress = player.unwrap().chef_progress();
-                book::caption(
-                    &mut canvas,
-                    l.rect(427., 157., 180., 23.),
-                    &format!(
-                        "切配  {}  {}/3",
-                        if progress.mastered(technique) {
-                            "已学会"
-                        } else {
-                            "未学习"
-                        },
-                        progress.proficiency(technique)
-                    ),
-                    WHITE,
-                    1.,
-                    true,
-                );
-                continue;
-            }
-            let progress = player.map_or(0, |player| player.chef_progress().proficiency(technique));
-            l.button(
-                &mut canvas,
-                l.rect(365.0, 195.0 + i as f32 * 45.0, 250.0, 34.0),
-                &format!(
-                    "{}　  {}  {progress}/{}",
-                    technique.label(),
-                    if player.is_some_and(|p| p.chef_progress().mastered(technique)) {
-                        "已学会"
-                    } else {
-                        "未学习"
-                    },
-                    kitchen::Progress::PROFICIENCY_TARGET
-                ),
-                false,
-            );
+    } else if panel.practice_menu
+        && !active
+        && let Some(technique) = practice
+    {
+        let player = player.unwrap();
+        let device = player
+            .chef_connection(game.world(), panel.anchor)
+            .devices
+            .into_iter()
+            .find(|d| d.at == selected.0);
+        case::surface(
+            &l,
+            &mut canvas,
+            device.map(|d| d.fixture),
+            device.and_then(|d| d.grill),
+        );
+        for (i, (_, label)) in practice_options(technique).enumerate() {
+            l.button(&mut canvas, l.cut_drill(i), label, false);
         }
+        let progress = player.chef_progress();
+        let status = if progress.fluent(technique) {
+            "熟练"
+        } else if progress.mastered(technique) {
+            "已学会"
+        } else {
+            "未学习"
+        };
+        book::caption(
+            &mut canvas,
+            l.rect(315., 343., 315., 28.),
+            &format!(
+                "{}   ·   {}    {}/{}",
+                technique.label(),
+                status,
+                progress.proficiency(technique),
+                kitchen::Progress::PROFICIENCY_TARGET
+            ),
+            INK,
+            1.08,
+            false,
+        );
     } else if let Some(job) = room.and_then(|r| r.job(selected.0)) {
         local::station(
             &l,
@@ -1099,7 +1137,7 @@ pub(crate) fn draw(
         if busy && !room.in_use() {
             l.button(
                 &mut canvas,
-                l.rect(697.0, 30.0, 89.0, 24.0),
+                stop_button(&l, panel.solo),
                 if room.lesson().is_some() {
                     "结束练习"
                 } else if challenge {
@@ -1208,7 +1246,7 @@ pub(crate) fn draw(
             );
         }
     }
-    if !active {
+    if !active && !panel.practice_menu {
         ports::drag(&l, &mut canvas, panel, game);
     }
     canvas.vertices
@@ -1493,14 +1531,18 @@ pub(crate) fn click(
     let busy = room.is_some_and(|r| {
         r.in_use() || r.recipe().is_some() || r.waiting_servings() > 0 || r.lesson().is_some()
     });
-    if !panel.solo && (!busy || challenge) && hit(l.rect(792.0, 30.0, 48.0, 24.0)) {
+    if !panel.solo
+        && !panel.practice_menu
+        && (!busy || challenge)
+        && hit(l.rect(792.0, 30.0, 48.0, 24.0))
+    {
         return Some(if challenge || panel.planning_challenge {
             Click::ChallengePlan
         } else {
             Click::Bench
         });
     }
-    if !busy && hit(l.practice(panel.solo)) {
+    if !busy && practice_at(panel, game).is_some() && hit(l.practice(panel.solo)) {
         return Some(Click::PracticeMenu);
     }
     if !panel.solo
@@ -1561,7 +1603,7 @@ pub(crate) fn click(
         return Some(Click::TabScroll(start + 1));
     }
     for (i, &(at, _, _)) in sites.iter().skip(start).take(TAB_COUNT).enumerate() {
-        if !panel.solo && hit(l.tab(i)) {
+        if !panel.solo && hit(l.tab(i)) && !room.is_some_and(|r| r.lesson().is_some()) {
             return Some(Click::Site(at));
         }
     }
@@ -1584,9 +1626,10 @@ pub(crate) fn click(
         }
     }
 
-    if let Some(rack) = game
-        .survival()
-        .and_then(|player| player.chef_spice_rack(game.world(), panel.anchor))
+    if !panel.practice_menu
+        && let Some(rack) = game
+            .survival()
+            .and_then(|player| player.chef_spice_rack(game.world(), panel.anchor))
     {
         if (active || panel.pinned) && hit(spice_filter(&l)) {
             return Some(Click::SpiceFilter);
@@ -1625,7 +1668,7 @@ pub(crate) fn click(
     }
 
     let staging = staging_slots(game, panel.anchor);
-    if !panel.solo {
+    if !panel.solo && !panel.practice_menu {
         for (area, _, count, y) in stock_areas(staging.len()) {
             if hit(l.rect(681.0, y, 84., 20.)) {
                 return Some(Click::Area(area));
@@ -1671,7 +1714,7 @@ pub(crate) fn click(
         }
     }
     for bag_slot in 0..BAG_SIZE {
-        if hit(l.bag(bag_slot)) {
+        if !panel.practice_menu && hit(l.bag(bag_slot)) {
             if !quick {
                 return touch(H::Bag(bag_slot));
             }
@@ -1722,7 +1765,7 @@ pub(crate) fn click(
             return Some(Click::Action(Action::ResumeBatch));
         }
         if (active || room.lesson().is_some() || room.waiting_servings() > 0)
-            && hit(l.rect(697.0, 30.0, 89.0, 24.0))
+            && hit(stop_button(&l, panel.solo))
         {
             return Some(Click::Action(Action::Cancel));
         }
@@ -1730,14 +1773,10 @@ pub(crate) fn click(
 
     if !busy {
         if panel.practice_menu {
-            for (j, style) in CutStyle::ALL.into_iter().enumerate() {
-                if hit(l.cut_drill(j)) {
-                    return Some(Click::Action(Action::PracticeCut(style)));
-                }
-            }
-            for (i, technique) in Technique::ALL.into_iter().enumerate() {
-                if i != 0 && hit(l.rect(365.0, 195.0 + i as f32 * 45.0, 250.0, 34.0)) {
-                    return Some(Click::Action(Action::BeginPractice(technique)));
+            let at = panel.part.unwrap_or(panel.anchor);
+            for (i, (cut, _)) in practice_options(practice_at(panel, game)?).enumerate() {
+                if hit(l.cut_drill(i)) {
+                    return Some(Click::Action(Action::BeginPractice { at, cut }));
                 }
             }
         } else if panel.pinned && room.is_none_or(|room| room.served().is_none()) {
@@ -1984,4 +2023,34 @@ pub(crate) fn click(
         gesture: invoke(prompt.beat),
         sub_tick_ms: 0,
     }))
+}
+
+#[cfg(test)]
+mod practice_tests {
+    use super::*;
+    #[test]
+    fn tool_menu_has_only_its_own_actions_and_separate_controls() {
+        assert_eq!(
+            practice_options(Technique::Cutting)
+                .map(|(v, _)| v.unwrap())
+                .collect::<Vec<_>>(),
+            CutStyle::ALL
+        );
+        for t in [Technique::Heat, Technique::Turning, Technique::Assembly] {
+            assert_eq!(practice_options(t).collect::<Vec<_>>(), [(None, t.label())]);
+        }
+        for size in [(960, 540), (1280, 720), (1920, 1080)] {
+            for solo in [false, true] {
+                let l = Layout::for_panel(size, solo, false);
+                let ctrl = l.practice(solo);
+                let status = l.rect(315., 343., 315., 28.);
+                assert!(status[1] > ctrl[1] + ctrl[3]);
+                assert!(l.cut_drill(2)[1] + l.cut_drill(2)[3] < status[1]);
+                let close = l.close(solo);
+                for rect in [ctrl, stop_button(&l, solo)] {
+                    assert!(rect[0] + rect[2] < close[0]);
+                }
+            }
+        }
+    }
 }
