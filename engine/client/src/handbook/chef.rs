@@ -190,7 +190,7 @@ fn done(p: &Progress, i: usize) -> bool {
         _ => p.seen_equipment(NODES[i].icon),
     }
 }
-pub(crate) fn pick(v: &mut View, p: Pick, player: &Survival) {
+pub(crate) fn pick(v: &mut View, p: Pick, player: &Survival, game: &Game) {
     let st = &mut v.kitchen;
     match p {
         Pick::Tab(t) => {
@@ -211,7 +211,13 @@ pub(crate) fn pick(v: &mut View, p: Pick, player: &Survival) {
             v.zoom = 1.;
         }
         Pick::Next => {
-            st.sheet = st.sheet.saturating_add(1).min(12);
+            let (_, missing) = gaps(
+                Award::ALL[st.selection[3]],
+                player.chef_progress(),
+                player,
+                game,
+            );
+            st.sheet = (st.sheet + 1).min(missing.len().saturating_sub(1) / 6);
             return;
         }
         Pick::Previous => {

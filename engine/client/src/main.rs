@@ -3674,7 +3674,9 @@ impl App {
         }
         match target {
             Click::Chapter(chapter) => self.handbook.select_chapter(chapter, progress),
-            Click::Chef(pick) => hud::handbook::chef::pick(&mut self.handbook, pick, mode),
+            Click::Chef(pick) => {
+                hud::handbook::chef::pick(&mut self.handbook, pick, mode, &self.game)
+            }
             Click::Crops(pick) => self.handbook_crop_pick(pick),
             Click::Farming(hud::handbook::farming::Pick::Guide(tab)) => {
                 if !self.open_farming_lookup(tab) {
@@ -4302,6 +4304,11 @@ impl App {
                 self.open_chef(at, Some(at));
                 if let Some(panel) = self.chef.as_mut() {
                     panel.dining = true;
+                    panel.drawer_page = usize::from(
+                        self.game
+                            .survival()
+                            .is_some_and(|mode| mode.table_food_at(at).is_some()),
+                    );
                 }
             }
             return;

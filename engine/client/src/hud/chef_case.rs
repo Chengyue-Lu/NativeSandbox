@@ -295,7 +295,7 @@ pub(super) fn input(l: &Layout) -> Rect {
     l.rect(442., 211., 58., 58.)
 }
 
-fn big_icon(c: &mut Canvas, r: Rect, item: Item) {
+pub(super) fn big_icon(c: &mut Canvas, r: Rect, item: Item) {
     let saved = c.scale;
     c.scale = (r[2].min(r[3]) / 32.).max(c.scale);
     icon(c, r, item);

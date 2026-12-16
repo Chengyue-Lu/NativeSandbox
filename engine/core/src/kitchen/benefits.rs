@@ -70,6 +70,10 @@ impl Benefit {
         };
         seconds * 20 / if stack.half_serving() { 2 } else { 1 }
     }
+    pub fn serving_duration(stack: Stack, first_half: bool, feast: bool) -> u32 {
+        let duration = Self::duration(stack) / if first_half { 2 } else { 1 };
+        if feast { duration * 5 / 4 } else { duration }
+    }
 }
 #[derive(Default, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Effects {
@@ -94,8 +98,7 @@ impl Effects {
         let Some(effect) = Benefit::of(stack.item) else {
             return;
         };
-        let duration = Benefit::duration(stack) / if first_half { 2 } else { 1 };
-        let duration = if feast { duration * 5 / 4 } else { duration };
+        let duration = Benefit::serving_duration(stack, first_half, feast);
         let left = &mut self.left[effect as usize];
         // Refresh a whole meal, or add a share, capped at one full meal of
         // its quality. A weaker serving must never shorten an existing effect.
@@ -124,6 +127,8 @@ mod tests {
             );
         }
         let dish = Stack::new(Item::Burger, 1);
+        assert!(!dish.remainder().can_merge(dish));
+        assert!(!dish.remainder().can_merge(dish.remainder()));
         let base = dish.meal().unwrap();
         for (q, ratio, seconds) in [
             (Quality::Ordinary, 1., 180),

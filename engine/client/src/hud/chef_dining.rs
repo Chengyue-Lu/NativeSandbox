@@ -36,6 +36,19 @@ fn models(game: &Game) -> Vec<Recipe> {
 fn note(l: &Layout, c: &mut Canvas, x: f32, y: f32, w: f32, val: &str) {
     book::caption(c, l.rect(x, y, w, 22.), val, INK, 1., false);
 }
+fn centered(c: &mut Canvas, rect: Rect, value: &str, ink: [f32; 4], weight: f32) {
+    let old = c.scale;
+    c.scale *= weight;
+    c.aligned_label(rect, value, true, ink);
+    c.scale = old;
+}
+fn menu_rows(stats: &kitchen::TableSummary) -> &[kitchen::MenuEntry] {
+    if stats.missing.is_empty() {
+        &stats.dishes
+    } else {
+        &stats.missing
+    }
+}
 pub(super) fn draw(l: &Layout, c: &mut Canvas, p: Panel, g: &Game, notice: Option<&str>) {
     let Some(mode) = g.survival() else {
         return;
@@ -69,44 +82,35 @@ pub(super) fn draw(l: &Layout, c: &mut Canvas, p: Panel, g: &Game, notice: Optio
         &format!("连桌 {} 格   席位 {}/6", stats.cells, stats.courses.len()),
     );
     if let Some(food) = dish {
-        book::icon(c, l.rect(277., 171., 84., 84.), food.item);
+        case::big_icon(c, l.rect(277., 171., 84., 84.), food.item);
         let qty = if kitchen::specialty(food.item) && !food.half_serving() {
             2
         } else {
             1
         };
         let q = food.kitchen_quality().map_or("", |q| q.label());
-        book::caption(
-            c,
-            l.rect(202., 259., 236., 27.),
-            name(food.item),
-            INK,
-            1.22,
-            true,
-        );
+        centered(c, l.rect(202., 259., 236., 27.), name(food.item), INK, 1.22);
         let fresh = mode
             .food_freshness(food)
             .map_or(String::new(), |r| format!("鲜度 {}%", 100 - r.spoilage));
-        book::caption(
+        centered(
             c,
             l.rect(202., 288., 236., 24.),
             &format!("{q}  {qty} 份  {fresh}"),
             INK,
             1.,
-            true,
         );
         if let Some(b) = kitchen::Benefit::of(food.item) {
-            book::caption(
+            centered(
                 c,
                 l.rect(202., 312., 236., 24.),
                 &format!(
                     "{}  每份 {} 秒",
                     b.label(),
-                    kitchen::Benefit::duration(food) / 20 / qty
+                    kitchen::Benefit::serving_duration(food, qty == 2, stats.feast()).div_ceil(20)
                 ),
                 INK,
                 0.98,
-                true,
             );
         }
         l.button(
@@ -122,19 +126,18 @@ pub(super) fn draw(l: &Layout, c: &mut Canvas, p: Panel, g: &Game, notice: Optio
             l.button(c, rect, "", i == p.entry);
             if let Some(r) = r {
                 let [x, y, w, h] = rect;
-                book::icon(
+                case::big_icon(
                     c,
                     [x + w * 0.18, y + h * 0.07, w * 0.64, h * 0.84],
                     r.definition().product,
                 );
             } else {
-                book::caption(
+                centered(
                     c,
                     rect,
                     &format!("{}", i + 1),
                     if p.entry == i { WHITE } else { INK },
                     1.2,
-                    true,
                 );
             }
         }
@@ -217,22 +220,26 @@ pub(super) fn draw(l: &Layout, c: &mut Canvas, p: Panel, g: &Game, notice: Optio
                 format!("缺 {}", absent.join(" "))
             },
         );
-        let first = p.page * 6;
+        let rows = menu_rows(&stats);
+        let page = p.page.min(rows.len().saturating_sub(1) / 6);
+        let first = page * 6;
         note(
             l,
             c,
             500.,
             200.,
             323.,
-            if mode.banquet_menu().is_empty() {
+            if rows.is_empty() {
                 "摆好真菜后可记下桌位与份数"
+            } else if mode.banquet_menu().is_empty() {
+                "本桌菜品 · 份数与桌位"
             } else if stats.missing.is_empty() {
-                "上次记下的菜已齐"
+                "菜单已齐 · 本桌菜品"
             } else {
                 "按上次菜单补菜"
             },
         );
-        for (i, entry) in stats.missing.iter().skip(first).take(6).enumerate() {
+        for (i, entry) in rows.iter().skip(first).take(6).enumerate() {
             let y = 229. + i as f32 * 32.;
             book::icon(c, l.rect(504., y, 26., 26.), entry.item);
             let [x, _, z] = entry.at.0;
@@ -245,7 +252,7 @@ pub(super) fn draw(l: &Layout, c: &mut Canvas, p: Panel, g: &Game, notice: Optio
                 &format!("{}  ×{}    ({x}, {z})", name(entry.item), entry.portions),
             );
         }
-        if stats.missing.len() > 6 {
+        if rows.len() > 6 {
             l.button(c, tabs(l, 0), "上一页", false);
             l.button(c, tabs(l, 2), "下一页", false);
             note(
@@ -254,13 +261,13 @@ pub(super) fn draw(l: &Layout, c: &mut Canvas, p: Panel, g: &Game, notice: Optio
                 626.,
                 439.,
                 76.,
-                &format!("{} / {}", p.page + 1, stats.missing.len().div_ceil(6)),
+                &format!("{} / {}", page + 1, rows.len().div_ceil(6)),
             );
         }
     }
     if let Some(msg) = notice {
         l.bevel(c, l.rect(195., 512., 646., 30.), INK, false);
-        book::caption(c, l.rect(199., 516., 638., 22.), msg, WHITE, 1., true);
+        centered(c, l.rect(199., 516., 638., 22.), msg, WHITE, 1.);
     }
 }
 pub(super) fn click(l: &Layout, p: Panel, g: &Game, hit: impl Fn(Rect) -> bool) -> Option<Click> {
@@ -298,8 +305,7 @@ pub(super) fn click(l: &Layout, p: Panel, g: &Game, hit: impl Fn(Rect) -> bool) 
     let pages = if p.drawer_page == 0 {
         list.len().div_ceil(20)
     } else {
-        mode.table_summary(g.world(), p.anchor)
-            .missing
+        menu_rows(&mode.table_summary(g.world(), p.anchor))
             .len()
             .div_ceil(6)
     };

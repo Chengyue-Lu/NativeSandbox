@@ -4155,7 +4155,8 @@ impl Stack {
 
     pub fn can_merge(self, other: Self) -> bool {
         self.item == other.item
-            && self.attributes.half_serving == other.attributes.half_serving
+            && !self.half_serving()
+            && !other.half_serving()
             && self.attributes.thick_sauce == other.attributes.thick_sauce
             && self.attributes.proofed_in_range == other.attributes.proofed_in_range
             && self.attributes.food_sources == other.attributes.food_sources
