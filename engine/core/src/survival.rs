@@ -54,6 +54,7 @@ use crate::{
 mod carrying;
 mod farming_tasks;
 mod field_achievements;
+mod kitchen_tools;
 pub use carrying::CarryLoad;
 pub(crate) use carrying::backpack_guide;
 pub use farming_tasks::{FarmingTask, GRAIN_RESERVE};
@@ -158,6 +159,10 @@ pub enum SurvivalAction {
     UseCarriedJar(usize),
     RetrieveCampFuel(BlockPosition),
     CampfireShortcut(usize),
+    TakeKitchenTool {
+        at: BlockPosition,
+        item: Item,
+    },
     Drop(usize),
     DropStack(usize),
     ThrowStone(usize),
@@ -6274,6 +6279,17 @@ impl Survival {
                 self.use_animal(aim_player, world, id, slot, tick, sounds)
             }
             SurvivalAction::SetSmelterModule(module) => self.set_smelter_module(module),
+            SurvivalAction::TakeKitchenTool { at, item } => {
+                if aim_player
+                    .aim(world, Some(self))
+                    .and_then(|hit| self.kitchen_tool_at(world, hit.block))
+                    == Some((at, item))
+                {
+                    self.take_kitchen_tool(world, changed, at, item)
+                } else {
+                    Err("请重新对准要取下的厨具")
+                }
+            }
             SurvivalAction::CampfireShortcut(slot) => {
                 self.campfire_shortcut(slot, aim_player, world, changed, sounds)
             }
@@ -6639,24 +6655,7 @@ impl Survival {
         {
             return Err("请先用完或清理厨房半成品");
         }
-        if [Some(block), block.checked_offset([0, 1, 0])]
-            .into_iter()
-            .flatten()
-            .any(|at| {
-                self.chef_prep
-                    .rolling_view(at)
-                    .is_some_and(|v| v.sheets > 0 || v.waiting > 0)
-            })
-        {
-            return Err("请先处理板上的面皮");
-        }
-        if [Some(block), block.checked_offset([0, 1, 0])]
-            .into_iter()
-            .flatten()
-            .any(|at| self.chef.daily_busy(at) || !self.chef_prep.inputs.at(at).is_empty())
-        {
-            return Err("请先完成并取走工位上的食材");
-        }
+        self.check_kitchen_support(world, block, state)?;
         let tool = self.inventory.held(slot);
         let held = tool.map(|stack| stack.item);
         if self.crafting.is_stone_age()
@@ -8586,28 +8585,23 @@ impl Survival {
             } else {
                 self.chef.mount(at)
             };
-            if new.is_some() || self.held(slot).is_none() && old.is_some() {
-                if self.chef.busy(at)
-                    || self.chef_prep.busy(at)
-                    || !self.chef_prep.inputs.at(at).is_empty()
-                {
-                    return Err("请先清空灶上用料和成品");
-                }
+            if let Some(new) = new {
+                self.check_kitchen_tool(at)?;
                 if at
                     .checked_offset([0, 1, 0])
                     .is_some_and(|p| Fixture::at(world, p) == Some(Fixture::Steamer))
                 {
                     return Err("请先取下蒸屉");
                 }
-                if new == Some(GrillMount::Pot)
+                if new == GrillMount::Pot
                     && at.checked_offset([0, 1, 0]).and_then(|p| world.block(p)) != Some(crate::AIR)
                 {
                     return Err("灶上需要留出锅口空间");
                 }
-                if new == old {
+                if Some(new) == old {
                     return Err("这件锅具已就位");
                 }
-                let state = if new == Some(GrillMount::Pot) {
+                let state = if new == GrillMount::Pot {
                     Fixture::Stew
                 } else {
                     Fixture::Grill
@@ -8621,9 +8615,7 @@ impl Survival {
                     return Err("灶体位置不可用");
                 }
                 let original = self.held(slot);
-                if new.is_some() {
-                    Stack::take_from(self.held_mut(slot), 1);
-                }
+                Stack::take_from(self.held_mut(slot), 1);
                 if let Some(utensil) = old
                     && self.inventory.deposit(Stack::new(utensil.item(), 1)) != 0
                 {
@@ -8633,13 +8625,12 @@ impl Survival {
                 // The mounted pot occupies the top of the shared stove. Its
                 // block state supplies the collision/support for a steam basket.
                 self.chef
-                    .replace_mount(at, new.filter(|v| *v != GrillMount::Pot));
+                    .replace_mount(at, (new != GrillMount::Pot).then_some(new));
                 self.rules.apply(world, changed, &[edit]);
                 changed.insert(at.split().0);
                 return Ok(match new {
-                    Some(GrillMount::Pot) => "已装上厨房煮锅",
-                    Some(_) => "已安装煎烤附件",
-                    None => "已取下锅具",
+                    GrillMount::Pot => "已装上厨房煮锅",
+                    GrillMount::Pan | GrillMount::Skewers => "已安装煎烤附件",
                 });
             }
         }

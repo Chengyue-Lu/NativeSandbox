@@ -1070,11 +1070,20 @@ fn replication_requires_personal_perfect_and_keeps_its_clock_and_queue_across_re
         .iter()
         .position(Option::is_none)
         .unwrap();
-    action(
-        &mut game,
-        SurvivalAction::Mine(empty),
-        "Block mined - move close to pick up",
+    let blocked = "挑战或代工正在使用这件厨具";
+    let detach = inputs::take_tool(&game, board);
+    action(&mut game, detach, blocked);
+    action(&mut game, SurvivalAction::Mine(empty), blocked);
+    assert!(remaining(&game).unwrap().1);
+    assert_eq!(
+        kitchen::Fixture::at(game.world(), board),
+        Some(kitchen::Fixture::Board)
     );
+    // An external loss of the tool must still pause the queue until reconnection.
+    let mut broken = game.snapshot();
+    let (section, cell) = board.split();
+    broken.sections.get_mut(&section).unwrap()[cell.offset()] = AIR;
+    game = Game::restore(broken).unwrap();
     advance(&mut game, 1);
     let (paused, working) = remaining(&game).unwrap();
     assert!(!working);

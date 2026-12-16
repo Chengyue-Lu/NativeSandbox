@@ -849,11 +849,216 @@ fn local_appliances_and_removable_mounts_need_no_hub_or_recipe() {
     touch(&mut game, stove, H::Inlet(stove, None), false);
     aim_down(&mut game, stove);
     let pan = slot(&game, Item::KitchenFryingPan);
-    action(
-        &mut game,
-        SurvivalAction::Load(pan),
-        "请先清空灶上用料和成品",
-    );
+    action(&mut game, SurvivalAction::Load(pan), "请先取走工位上的用料");
     assert_eq!(F::at(game.world(), stove), Some(F::Stew));
     assert_eq!(count(&game, Item::KitchenFryingPan), 1);
+}
+
+fn aim_at_base(g: &mut Game, base: BlockPosition) {
+    let [x, y, z] = base.0.map(|v| v as f32);
+    let mut snap = g.snapshot();
+    snap.player.feet = [x + 0.5, y, z + 2.5];
+    snap.player.yaw = 0.;
+    snap.player.pitch = -0.53;
+    snap.player.horizontal_motion = [0.; 2];
+    snap.player.vertical_speed = 0.;
+    *g = Game::restore(snap).unwrap();
+    assert_eq!(g.aim().unwrap().block, base);
+}
+
+pub(super) fn take_tool(g: &Game, hit: BlockPosition) -> SurvivalAction {
+    let (at, item) = g
+        .survival()
+        .unwrap()
+        .kitchen_tool_at(g.world(), hit)
+        .expect("removable tool");
+    SurvivalAction::TakeKitchenTool { at, item }
+}
+#[test]
+fn kitchen_detach_top_first_revalidates_the_layer_and_keeps_the_base() {
+    use kitchen::Fixture as F;
+    let mut g = camp();
+    let stove = BlockPosition([7, 1, 8]);
+    let basket = BlockPosition([7, 2, 8]);
+    place(&mut g, stove, Item::KitchenBoilingPot);
+    let before = g.world().block(stove);
+    place(&mut g, basket, Item::KitchenSteamer);
+    let take = take_tool(&g, stove);
+    assert_eq!(take, take_tool(&g, basket));
+    aim_down(&mut g, basket);
+    action(&mut g, take, "已取下蒸屉");
+    assert_eq!(count(&g, Item::KitchenSteamer), 1);
+    assert_eq!(count(&g, Item::KitchenBoilingPot), 0);
+    assert_eq!(g.world().block(stove), before);
+    assert_eq!(g.world().block(basket), Some(AIR));
+    aim_down(&mut g, stove);
+    action(&mut g, take, "请重新对准要取下的厨具");
+    assert_eq!(count(&g, Item::KitchenSteamer), 1);
+    aim_down(&mut g, stove);
+    let selected = slot(&g, Item::KitchenSteamer);
+    action(&mut g, SurvivalAction::Place(selected), "Block placed");
+    aim_at_base(&mut g, stove);
+    assert_eq!(g.aim().unwrap().block, stove);
+    action(&mut g, take, "已取下蒸屉");
+    assert_eq!(g.world().block(stove), before);
+    let take = take_tool(&g, stove);
+    action(&mut g, take, "已取下厨具");
+    assert_eq!(count(&g, Item::KitchenBoilingPot), 1);
+    assert_eq!(F::at(g.world(), stove), Some(F::Grill));
+    for item in [Item::KitchenFryingPan, Item::KitchenSkewers] {
+        give(&mut g, item, 1);
+        aim_down(&mut g, stove);
+        let hand = slot(&g, item);
+        action(&mut g, SurvivalAction::Load(hand), "已安装煎烤附件");
+        let take = take_tool(&g, stove);
+        action(&mut g, take, "已取下厨具");
+        assert_eq!(count(&g, item), 1);
+        assert_eq!(F::at(g.world(), stove), Some(F::Grill));
+        assert!(
+            g.survival()
+                .unwrap()
+                .kitchen_tool_at(g.world(), stove)
+                .is_none()
+        );
+    }
+}
+#[test]
+fn kitchen_detach_never_interrupts_steam_or_charges_a_full_bag() {
+    let mut g = camp();
+    let stove = BlockPosition([7, 1, 8]);
+    let basket = BlockPosition([7, 2, 8]);
+    place(&mut g, stove, Item::KitchenBoilingPot);
+    place(&mut g, basket, Item::KitchenSteamer);
+    give(&mut g, Item::Egg, 1);
+    let egg = slot(&g, Item::Egg);
+    operation(
+        &mut g,
+        stove,
+        Cook::Place {
+            at: stove,
+            source: Source::Bag(egg),
+        },
+        "已放入工位",
+    );
+    let take = take_tool(&g, basket);
+    aim_down(&mut g, basket);
+    action(&mut g, take, "请先取走工位上的用料");
+    action(&mut g, SurvivalAction::Mine(35), "请先取走工位上的用料");
+    assert_eq!(g.survival().unwrap().chef_inputs(stove).len(), 1);
+    operation(
+        &mut g,
+        stove,
+        Cook::Lift { at: stove, slot: 0 },
+        "已取回材料",
+    );
+    while g
+        .survival()
+        .unwrap()
+        .inventory()
+        .slots()
+        .iter()
+        .any(Option::is_none)
+    {
+        give(&mut g, Item::Dirt, Item::Dirt.capacity().min(64));
+    }
+    aim_down(&mut g, basket);
+    action(&mut g, take, "背包已满，厨具留在原位");
+    assert_eq!(count(&g, Item::KitchenSteamer), 0);
+    assert_eq!(
+        kitchen::Fixture::at(g.world(), basket),
+        Some(kitchen::Fixture::Steamer)
+    );
+}
+#[test]
+fn kitchen_detach_protects_a_working_bowl_and_its_support_until_every_output_is_taken() {
+    let mut g = camp();
+    let base = BlockPosition([7, 1, 8]);
+    let bowl = BlockPosition([7, 2, 8]);
+    let (hub, _) = kitchen(&mut g);
+    place(&mut g, base, Item::KitchenCounter);
+    place(&mut g, bowl, Item::KitchenMixingBowl);
+    train(&mut g, hub, kitchen::Technique::Assembly);
+    give(&mut g, Item::FineFlour, 2);
+    give(&mut g, Item::BoiledWaterCup, 1);
+    aim_down(&mut g, bowl);
+    start_prep(&mut g, bowl, kitchen::PrepRecipe::DirectDough);
+    let take = take_tool(&g, base);
+    assert_eq!(take, take_tool(&g, bowl));
+    action(&mut g, take, "厨具正在加工，请先完成或停止加工");
+    aim_at_base(&mut g, base);
+    assert_eq!(g.aim().unwrap().block, base);
+    action(
+        &mut g,
+        SurvivalAction::Mine(35),
+        "厨具正在加工，请先完成或停止加工",
+    );
+    advance(&mut g, 130);
+    aim_down(&mut g, bowl);
+    action(&mut g, take, "请先取走成品和返还的器具");
+    let prep = |action| SurvivalAction::ChefPrep { at: bowl, action };
+    action(&mut g, prep(Prep::Pickup { right: false }), "");
+    operation(&mut g, hub, Cook::Settle, "");
+    assert_eq!(count(&g, Item::DirectDough), 2);
+    action(&mut g, take, "请先取走成品和返还的器具");
+    action(&mut g, prep(Prep::Pickup { right: false }), "");
+    operation(&mut g, hub, Cook::Settle, "");
+    action(&mut g, take, "已取下厨具");
+    assert_eq!(count(&g, Item::KitchenMixingBowl), 1);
+    assert_eq!(count(&g, Item::Cup), 1);
+    assert_eq!(
+        kitchen::Fixture::at(g.world(), base),
+        Some(kitchen::Fixture::Counter)
+    );
+    assert!(
+        !g.survival()
+            .unwrap()
+            .chef_connection(g.world(), hub)
+            .devices
+            .iter()
+            .any(|d| d.at == bowl)
+    );
+}
+
+#[test]
+fn kitchen_detach_respects_rack_stock_and_only_the_tool_being_practised() {
+    let mut g = camp();
+    let (hub, board) = kitchen(&mut g);
+    install_spice_rack(&mut g, hub);
+    give(&mut g, Item::FineSalt, 1);
+    fill_spice_rack(&mut g, hub, Item::FineSalt);
+    let rack = g
+        .survival()
+        .unwrap()
+        .chef_spice_rack(g.world(), hub)
+        .unwrap()
+        .position;
+    aim_down(&mut g, rack);
+    let take = take_tool(&g, rack);
+    action(&mut g, take, "请先清空并关好架子");
+    assert_eq!(count(&g, Item::KitchenSpiceRack), 0);
+    take_spice(&mut g, hub, Item::FineSalt);
+    aim_down(&mut g, board);
+    operation(
+        &mut g,
+        hub,
+        Cook::BeginPractice {
+            at: board,
+            cut: Some(kitchen::CutStyle::Slice),
+        },
+        "已开始独立练习",
+    );
+    let board_take = take_tool(&g, board);
+    action(&mut g, board_take, "请先结束这件厨具的练习");
+    aim_down(&mut g, rack);
+    action(&mut g, take, "已取下厨具");
+    assert_eq!(count(&g, Item::KitchenSpiceRack), 1);
+    assert!(g.survival().unwrap().output_bin(rack).is_none());
+    assert!(
+        g.survival()
+            .unwrap()
+            .chef_room(hub)
+            .unwrap()
+            .lesson()
+            .is_some()
+    );
 }

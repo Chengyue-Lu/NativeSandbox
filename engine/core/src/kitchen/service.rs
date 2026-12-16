@@ -707,6 +707,7 @@ impl Order {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Lesson {
+    at: BlockPosition,
     cut: Option<CutRhythm>,
     technique: Technique,
     started_at: u64,
@@ -1181,12 +1182,59 @@ impl Service {
             r.boards.retain(|b| b.at != at);
         }
     }
-    pub(crate) fn daily_busy(&self, at: BlockPosition) -> bool {
-        self.rooms.iter().any(|room| {
-            room.is_cutting(at)
-                || room.job(at).is_some()
-                || room.anchor == at && room.hand.is_some()
-        })
+    pub(crate) fn can_detach(&self, at: BlockPosition) -> Result<(), &'static str> {
+        for r in &self.rooms {
+            if r.lesson.is_some_and(|lesson| lesson.at == at) {
+                return Err("请先结束这件厨具的练习");
+            }
+            if r.active.is_some() && (r.anchor == at || r.stations().any(|(_, site, _)| site == at))
+            {
+                return Err("挑战或代工正在使用这件厨具");
+            }
+            if r.is_cutting(at) || r.job(at).is_some() {
+                return Err("请先完成并取走工位上的食材");
+            }
+            if r.anchor == at
+                && (r.hand.is_some()
+                    || r.queue.is_some()
+                    || r.served.is_some()
+                    || !r.returns.is_empty())
+            {
+                return Err("请先结束排队并收好厨台物品");
+            }
+        }
+        Ok(())
+    }
+    // A bridge may be removed if another path still reaches every active tool.
+    pub(crate) fn can_break_link(&self, world: &World<DenseSection>, at: BlockPosition) -> bool {
+        for room in self
+            .rooms
+            .iter()
+            .filter(|r| r.active.is_some() || r.lesson.is_some())
+        {
+            let before = Connection::scan(world, room.anchor);
+            if before.owner() != Some(room.anchor) {
+                continue;
+            }
+            let after = Connection::scan_without(world, room.anchor, Some(at));
+            for site in room
+                .stations()
+                .map(|(_, site, _)| site)
+                .chain(room.lesson.map(|l| l.at))
+            {
+                if before.devices.iter().any(|d| d.at == site)
+                    && !after.devices.iter().any(|d| d.at == site)
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    pub(crate) fn forget_tool(&mut self, at: BlockPosition) {
+        for room in &mut self.rooms {
+            room.spice_choices.retain(|c| c.at != at && c.rack != at);
+        }
     }
     pub(crate) fn busy(&self, at: BlockPosition) -> bool {
         self.rooms.iter().any(|room| room.occupied(at))
@@ -1948,6 +1996,7 @@ impl Service {
                     return Err("刀法练习需要切配板");
                 }
                 room.lesson = Some(Lesson {
+                    at: site,
                     cut: cut.map(|style| CutRhythm::new(style, now, false)),
                     technique,
                     started_at: now,

@@ -4169,6 +4169,20 @@ impl App {
                 .map(|state| (hit.block, state))
         });
         let sneaking = self.input.held(self.video.controls, Control::Sneak);
+        if sneaking
+            && let Some((hit, _)) = target
+            && let Some((at, item)) = self
+                .game
+                .survival()
+                .and_then(|p| p.kitchen_tool_at(self.game.world(), hit))
+        {
+            self.input
+                .push(Action::Survival(SurvivalAction::TakeKitchenTool {
+                    at,
+                    item,
+                }));
+            return;
+        }
         let research_enabled = self
             .game
             .survival()
@@ -4302,10 +4316,6 @@ impl App {
                 })
             {
                 self.queue_held(hand, HeldUse::Interact);
-                return;
-            }
-            if sneaking && main.is_none() && off.is_none() {
-                self.queue_held(Hand::Main, HeldUse::Interact);
                 return;
             }
         }
@@ -4990,7 +5000,7 @@ impl ApplicationHandler for App {
                         return;
                     }
                     if !event.repeat {
-                        if key == KeyCode::Escape {
+                        if key == KeyCode::Escape || control == Some(Control::Inventory) {
                             self.close_chef();
                         } else {
                             let beat = match control {

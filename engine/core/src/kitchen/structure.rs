@@ -104,6 +104,18 @@ impl Fixture {
         matches!(self.role(), Role::Fixed | Role::Worktop | Role::Independent)
     }
 
+    /// These are portable kitchen tools. Furniture and fixed bodies stay in place.
+    pub fn removable_tool(self) -> bool {
+        matches!(self.role(), Role::Rack | Role::Worktop | Role::SteamBasket)
+            || matches!(
+                self,
+                Self::Pot | Self::TofuPress | Self::AgingRack | Self::Fermenter | Self::Brewery
+            )
+    }
+    pub fn countertop(self) -> bool {
+        self.role() == Role::Counter
+    }
+
     pub fn requires_top(self) -> bool {
         matches!(self.role(), Role::Worktop | Role::SteamBasket)
     }
@@ -297,6 +309,14 @@ impl Connection {
     }
 
     pub fn scan(world: &World<DenseSection>, start: BlockPosition) -> Self {
+        Self::scan_without(world, start, None)
+    }
+
+    pub(super) fn scan_without(
+        world: &World<DenseSection>,
+        start: BlockPosition,
+        removed: Option<BlockPosition>,
+    ) -> Self {
         let mut queue = VecDeque::from([start]);
         let mut seen = BTreeSet::new();
         let mut centers = BTreeSet::new();
@@ -305,7 +325,7 @@ impl Connection {
         let mut pantries = BTreeSet::new();
 
         while let Some(at) = queue.pop_front() {
-            if !seen.insert(at) {
+            if Some(at) == removed || !seen.insert(at) {
                 continue;
             }
             let Some(block) = world.block(at) else {
