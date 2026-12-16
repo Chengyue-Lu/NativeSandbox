@@ -56,7 +56,7 @@ const DEVELOPER: &[(usize, &str)] = &[
     (5, "Create geology world"),
     (NEXT_WORLD, "Next saved world"),
     (SKIN_OPTION, "Player skin"),
-    (CREATE, "Create survival world"),
+    (CREATE, "Create playtest world"),
     (EXIT, "Quit"),
 ];
 
