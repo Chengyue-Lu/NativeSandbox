@@ -1536,6 +1536,18 @@ fn heat_button(l: &Layout) -> Rect {
 fn vinegar_button(l: &Layout, all: bool) -> Rect {
     l.rect(if all { 483. } else { 329. }, 259., 136., 31.)
 }
+fn load_caption(
+    site: kitchen::Worksite,
+    prompt: Option<kitchen::Prompt>,
+    required: &[Item],
+) -> &'static str {
+    match site {
+        kitchen::Worksite::Oven => "入炉",
+        kitchen::Worksite::Steam if prompt.is_some_and(|p| p.beat == Beat::Steam) => "上屉",
+        _ if !required.is_empty() && required.iter().all(|&i| i == Item::BoiledWaterCup) => "加水",
+        _ => "入锅",
+    }
+}
 fn draw_heat_station(
     l: &Layout,
     c: &mut Canvas,
@@ -1580,11 +1592,7 @@ fn draw_heat_station(
             l.button(
                 c,
                 heat_button(l),
-                match lane.site {
-                    kitchen::Worksite::Oven => "入炉",
-                    kitchen::Worksite::Steam => "上屉",
-                    _ => "入锅",
-                },
+                load_caption(lane.site, prompt, &heat.required),
                 true,
             );
         }
@@ -2298,6 +2306,24 @@ pub(crate) fn click(
 
 #[cfg(test)]
 mod practice_tests {
+    #[test]
+    fn the_steamer_loads_water_before_it_takes_a_filled_cup() {
+        let caption = |beat, items: &[Item]| {
+            load_caption(
+                kitchen::Worksite::Steam,
+                Some(kitchen::Prompt {
+                    beat,
+                    due_ms: None,
+                    needs_other_lane: false,
+                }),
+                items,
+            )
+        };
+        assert_eq!(caption(Beat::HeatMedium, &[Item::BoiledWaterCup]), "加水");
+        assert_eq!(caption(Beat::HeatHigh, &[Item::BoiledWaterCup; 2]), "加水");
+        assert_eq!(caption(Beat::Steam, &[Item::Ramekin]), "上屉");
+        assert_eq!(caption(Beat::Steam, &[Item::CleanedWholeFish]), "上屉");
+    }
     use super::*;
     #[test]
     fn tool_menu_has_only_its_own_actions_and_separate_controls() {

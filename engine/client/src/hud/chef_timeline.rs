@@ -216,7 +216,8 @@ impl Timeline {
                     _ => segment.lane.title,
                 }
             } else {
-                segment.lane.steps[segment.start].beat.label()
+                let step = segment.lane.steps[segment.start];
+                step.action.unwrap_or_else(|| step.beat.label())
             };
             super::book::caption(
                 canvas,
