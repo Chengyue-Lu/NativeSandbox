@@ -15,6 +15,7 @@ pub use shelf::{SHELF_SLOTS, ShelfAction, ShelfSlot, ShelfView};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
+    Ignite,
     Shelf(ShelfAction),
     Put { bag_slot: usize, all: bool },
     Take(usize),
@@ -325,10 +326,7 @@ impl Recipe {
         self.definition().retained
     }
     pub fn needs_fire(self) -> bool {
-        matches!(
-            self.definition().site,
-            Fixture::Stew | Fixture::Grill | Fixture::Oven
-        )
+        self.definition().site.has_firebox()
     }
 
     fn natural_rate(self, temperature: i16) -> u32 {
@@ -366,6 +364,7 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
+    #[cfg(test)]
     fn new(
         at: BlockPosition,
         recipe: Recipe,
@@ -412,11 +411,6 @@ impl Batch {
         }
         for &item in definition.retained {
             returns.push(pull(staged, &|stack| stack.item == item)?);
-        }
-        if recipe.needs_fire() {
-            pull(staged, &|stack| {
-                stack.item == Item::Charcoal || stack.item.is_raw_log()
-            })?;
         }
         for s in &mut inputs {
             *s = food.relocate(*s, Storage::Working);
@@ -730,6 +724,7 @@ impl Preparations {
         action: Action,
         site: Fixture,
         inventory: &mut Inventory,
+        fires: &mut super::fire::Fires,
     ) -> Result<&'static str, &'static str> {
         let index = self.batches.binary_search_by_key(&at, |batch| batch.at);
         match action {
@@ -756,6 +751,27 @@ impl Preparations {
             Action::Take(slot) => return self.inputs.take_raw(at, slot, inventory),
             _ => {}
         }
+        if action == Action::Ignite {
+            if !site.has_firebox() || self.busy(at) {
+                return Err("需要空闲的炉灶");
+            }
+            if fires.preheat(at).is_some() {
+                return Err("灶火尚未熄灭");
+            }
+            if fires.left(at) > 0 {
+                fires.arm(at);
+                return Ok("已用余火预热");
+            }
+            let mut row = self.inputs.at(at).to_vec();
+            let piece = tray::pull(&mut row, &inventory.food, |s| {
+                super::kitchen_burn_ticks(s.item).is_some()
+            })
+            .ok_or("请放入原木或木炭")?;
+            fires.feed(at, piece.item);
+            fires.arm(at);
+            self.inputs.set(at, row);
+            return Ok("已点火");
+        }
         if let Action::Operate(op) = action {
             let slots = self.inputs.view(at, &inventory.food);
             let recipe = Recipe::resolve(site, op, &slots).ok_or("这组材料和操作无法加工")?;
@@ -766,8 +782,26 @@ impl Preparations {
                 return Err("这个工序需要相应厨具");
             }
             let i = index.err().ok_or("先取出本批成品")?;
-            self.batches
-                .insert(i, Batch::new(at, recipe, inventory, &mut self.inputs)?);
+            let mut staged = self.inputs.at(at).to_vec();
+            let fuel = if recipe.needs_fire() && fires.left(at) < recipe.ticks() {
+                Some(
+                    tray::pull(&mut staged, &inventory.food, |s| {
+                        super::kitchen_burn_ticks(s.item).is_some()
+                    })
+                    .ok_or("灶火不足，请加原木或木炭")?,
+                )
+            } else {
+                None
+            };
+            let batch = Batch::from_load(at, 0, recipe, &mut inventory.food, &mut staged)?;
+            if let Some(piece) = fuel {
+                fires.feed(at, piece.item);
+            }
+            if recipe.needs_fire() {
+                fires.use_site(at);
+            }
+            self.inputs.set(at, staged);
+            self.batches.insert(i, batch);
             return Ok("备料已开始");
         }
         let i = index.map_err(|_| "这里没有备料工序")?;
@@ -776,7 +810,8 @@ impl Preparations {
             Action::Collect(count) => batch.reclaim(inventory, count)?,
             Action::Continue => batch.continue_batch(inventory)?,
             Action::Cancel => batch.cancel(inventory)?,
-            Action::Put { .. }
+            Action::Ignite
+            | Action::Put { .. }
             | Action::Take(_)
             | Action::Roll { .. }
             | Action::CutNoodles
@@ -878,7 +913,22 @@ pub(crate) fn uses_stock(item: Item) -> bool {
 
 pub(crate) fn guide(entries: &mut Vec<Entry>) {
     for rule in DEFINITIONS {
-        let mut parts = vec![Part::one(Role::Station, rule.site.item(), 1)];
+        let mut parts = match rule.site {
+            Fixture::Stew | Fixture::Grill => vec![
+                Part::one(Role::Station, Item::KitchenStove, 1),
+                Part::one(
+                    Role::Tool,
+                    if rule.site == Fixture::Stew {
+                        Item::KitchenBoilingPot
+                    } else {
+                        Item::KitchenFryingPan
+                    },
+                    1,
+                ),
+            ],
+            f => vec![Part::one(Role::Station, f.item(), 1)],
+        };
+        super::guide_hearth(&mut parts, rule.recipe.needs_fire());
         parts.extend(
             rule.inputs
                 .iter()
@@ -897,10 +947,26 @@ pub(crate) fn guide(entries: &mut Vec<Entry>) {
         let mut entry =
             Entry::from_rule(Method::Processing, "在厨具备料", "kitchen/prep.rs", parts);
         entry.ticks = u16::try_from(rule.ticks).ok();
-        entry.note = if rule.inputs.iter().any(|i| rule.recipe.measured(i.item)) {
-            "调味按小份扣。取成品时收回余料，用完最后一份返杯。"
-        } else {
-            "放入原料后，按匹配的工序加工。"
+        entry.note = match rule.recipe {
+            Recipe::FirstStarter => "细粉加熟水留出第一份酵种。续种需另留一份。",
+            Recipe::BrewStarter => "熟米饭和酵种发酵得酒曲，酿米酒和调味品都要用。",
+            Recipe::AgedVinegar => "清香米醋留在原桶，点继续酿造。",
+            Recipe::FullyRisen => "半发面留在原容器，点继续发酵。",
+            Recipe::Aging => "熟成架上每格单独计时。鲜奶酪放满两日。",
+            Recipe::CenturyEgg => "石灰岩经大陶窑烧成生石灰，再加水制熟石灰。",
+            Recipe::ChickenJelly
+            | Recipe::BeefJelly
+            | Recipe::PorkJelly
+            | Recipe::MuttonJelly
+            | Recipe::SoupJelly => "熟成架冷凝一份汤。可与奶酪分格同时加工。",
+            Recipe::Tofu | Recipe::PotatoStarch => "用滤布压滤。水力石磨接水后可磨浆。",
+            Recipe::BeefStock => "出汤后别忘了取出熟牛肉，可接兰州牛肉面。",
+            Recipe::CookedHam => "先用陶罐腌肉，再到装了煎盘的灶上煎熟。",
+            _ if rule.inputs.iter().any(|i| rule.recipe.measured(i.item)) => {
+                "调味按小份扣。取成品时收回余料，用完最后一份返杯。"
+            }
+            _ if rule.recipe.needs_fire() => "原木可烧 150 秒，木炭 300 秒。余火可接着加工。",
+            _ => rule.recipe.operation().label(),
         };
         entries.push(entry);
     }

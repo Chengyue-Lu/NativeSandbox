@@ -951,7 +951,11 @@ pub(crate) fn draw(
                 page.portions = 1;
                 page.planning_challenge = true;
             }
-            draw_recipe_leaf(&l, &mut canvas, page, player.chef_progress(), busy);
+            let need = page
+                .planning_challenge
+                .then(|| player.chef_cold_sites(game.world(), page.anchor, page.recipe))
+                .flatten();
+            draw_recipe_leaf(&l, &mut canvas, page, player.chef_progress(), busy, need);
         }
     } else if !panel.solo {
         l.button(&mut canvas, l.rect(603., 30., 84., 24.), "查看食谱", false);
@@ -1355,6 +1359,34 @@ pub(crate) fn draw(
             );
         } else {
             ports::draw(&l, &mut canvas, game, panel, &mut hovered);
+        }
+    }
+    if !panel.planning_challenge
+        && !panel.practice_menu
+        && let Some(player) = player
+    {
+        let ticks = player.chef_fire_ticks(selected.0);
+        if ticks > 0 {
+            let rect = l.rect(431., 292., 62., 20.);
+            if let Some(wet) = player.chef_preheat(selected.0) {
+                let status = if wet >= 60 {
+                    "已上汽"
+                } else if wet > 0 {
+                    "待上汽"
+                } else {
+                    "已点火"
+                };
+                let badge = l.rect(330., 292., 62., 20.);
+                l.bevel(&mut canvas, badge, SELECTED, false);
+                canvas.aligned_label(badge, status, true, WHITE);
+            }
+            l.bevel(&mut canvas, rect, [0.26, 0.14, 0.08, 1.], false);
+            canvas.aligned_label(
+                rect,
+                &format!("{} 秒", ticks.div_ceil(20)),
+                true,
+                [1., 0.82, 0.42, 1.],
+            );
         }
     }
     if !panel.solo {

@@ -326,6 +326,12 @@ impl Run {
             })
     }
 
+    pub(crate) fn locked_ticks(&self) -> u32 {
+        let ms = self
+            .replication_ms()
+            .unwrap_or_else(|| u64::from(self.definition().perfect_ms.unwrap_or(0)) + OVERTIME_MS);
+        ms.div_ceil(50) as u32 + 1
+    }
     pub(crate) fn replication_ms(&self) -> Option<u64> {
         self.replication.map(|progress| progress.remaining_ms)
     }

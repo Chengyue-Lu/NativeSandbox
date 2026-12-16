@@ -671,3 +671,100 @@ fn preserve_evidence(game: &Game, variable: &str) {
 fn natural_opening_reaches_kitchen_harvest_and_first_roasted_fish() {
     preserve_evidence(&open_naturally(), "CHEF_NATURAL_WORLD");
 }
+
+fn scout_crop(
+    game: &Game,
+    from: BlockPosition,
+    crop: BlockState,
+) -> Vec<(BlockPosition, BlockState)> {
+    let center = from.split().0.coordinates();
+    let terrain = game.terrain_preview().unwrap();
+    let radius = if crop == content::WILD_WATERMELON {
+        64
+    } else {
+        48
+    };
+    for ring in 0_i32..=radius {
+        for dz in -ring..=ring {
+            for dx in -ring..=ring {
+                if dx.abs().max(dz.abs()) != ring {
+                    continue;
+                }
+                let [x, z] = [center[0] + dx, center[2] + dz];
+                let Some(column) = terrain.column([x, z]) else {
+                    continue;
+                };
+                let prepared = column.prepare();
+                let mut found = Vec::new();
+                for y in prepared.surface_mesh_sections() {
+                    let section = prepared.section(y).unwrap();
+                    let [wx, wy, wz] = engine_core::SectionPosition::new([x, y, z])
+                        .unwrap()
+                        .origin()
+                        .0;
+                    for (i, &state) in section.states().iter().enumerate() {
+                        if state == crop {
+                            let at = BlockPosition([
+                                wx + (i % 16) as i32,
+                                wy + (i / 256) as i32,
+                                wz + ((i / 16) % 16) as i32,
+                            ]);
+                            if game.world().block(at).is_none_or(|actual| actual == state) {
+                                found.push((at, state));
+                            }
+                        }
+                    }
+                }
+                if !found.is_empty() {
+                    return found;
+                }
+            }
+        }
+    }
+    panic!("no natural {crop:?} within {radius} terrain columns of {from:?}");
+}
+
+#[test]
+fn natural_culinary_garden_can_take_every_species_from_the_world() {
+    // Start from the same seed as the kitchen route. Walk substitutes may
+    // only move the observer. No item, crop, tool or terrain is injected.
+    let initial = Game::stone_age_world(1122);
+    let spawn = BlockPosition(initial.player().feet.map(|n| n.floor() as i32));
+    let mut found = Vec::new();
+    for crop in CropKind::ALL {
+        let mut game = Game::restore(initial.snapshot()).unwrap();
+        let wild = crop.blocks()[0];
+        let at = (0..12)
+            .find_map(|_| {
+                let plants = scout_crop(&game, spawn, wild);
+                let at = mine(&mut game, &plants, |s| s == wild, None);
+                if crop == CropKind::Cotton {
+                    collect(&mut game, at, |s| s.item == Item::CottonBoll);
+                    if count(&game, Item::CottonBoll) == 0 {
+                        return None;
+                    }
+                    craft(&mut game, CraftingStation::Player, Item::CottonLint);
+                    assert_eq!(count(&game, Item::CottonLint), 1);
+                }
+                let planted = |s: content::Stack| match crop.planting_item() {
+                    Item::Seeds => s.seed_line().is_some_and(|line| line.crop == crop),
+                    item => s.item == item,
+                };
+                collect(&mut game, at, planted);
+                game.survival()
+                    .unwrap()
+                    .inventory()
+                    .slots()
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .any(planted)
+                    .then_some(at)
+            })
+            .unwrap_or_else(|| panic!("no seed: {crop:?}"));
+        let [x, y, z] = at.0;
+        eprintln!("HARVEST {crop:?} {x} {y} {z}");
+        found.push(crop);
+    }
+    assert_eq!(found.len(), CropKind::ALL.len());
+}

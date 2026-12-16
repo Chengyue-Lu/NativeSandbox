@@ -8,6 +8,8 @@ mod gallery;
 mod inputs;
 #[path = "chef_storage.rs"]
 mod physical_storage;
+#[path = "chef_routes.rs"]
+mod routes;
 #[path = "chef_samples.rs"]
 mod samples;
 pub(crate) use inputs::start_prep;

@@ -254,7 +254,7 @@ fn day(p: Process, job: Option<&StationJob>, mixed: bool) -> Pattern {
             put(&mut out, site, i);
         }
     }
-    if rule.hot() && job.is_none_or(|j| j.heat().is_none() && j.index() == 0) {
+    if rule.hot() {
         fuel(&mut out, 1);
     }
     let initial = job

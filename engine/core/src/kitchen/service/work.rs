@@ -57,6 +57,68 @@ impl Process {
 }
 
 impl StationJob {
+    pub fn heat_needed_ticks(&self) -> u32 {
+        let r = self.process.rule();
+        if !r.hot() || self.ready() {
+            return 0;
+        }
+        let i = self.index();
+        if r.steps[i].beat == Beat::Take
+            || r.steps[i].beat == Beat::Serve
+            || i > 0 && self.setting.is_none()
+        {
+            return 0;
+        }
+        let rest = r.steps[i + 1..]
+            .iter()
+            .map(|s| s.wait_ms.div_ceil(50))
+            .sum::<u32>();
+        let direct = if i == 0 {
+            self.process.total_heat_ms().div_ceil(50)
+        } else {
+            self.heat_left
+        };
+        rest.max(direct).max(1)
+    }
+    // Opening the firebox before loading is an explicit choice. Once the
+    // load has succeeded start the normal first heat setting, without an
+    // extra click. Subsequent heat changes are still the player's job.
+    fn on_preheated_stove(&mut self, fires: &mut Fires, food: &mut FoodBook) {
+        let Some(wet) = fires.preheat(self.at) else {
+            return;
+        };
+        let Some(first) = self.current() else {
+            return;
+        };
+        if !self.process.rule().hot()
+            || !first.inputs.is_empty()
+            || first.wait_ms != 0
+            || !matches!(
+                first.beat,
+                Beat::HeatLow
+                    | Beat::HeatMedium
+                    | Beat::HeatHigh
+                    | Beat::Steam
+                    | Beat::Bake
+                    | Beat::BakeLow
+                    | Beat::BakeHigh
+            )
+        {
+            return;
+        }
+        fires.use_site(self.at);
+        if self.heat_needed_ticks() > fires.left(self.at) {
+            return;
+        }
+        self.next = 1;
+        self.heat_left = self.process.total_heat_ms().div_ceil(50);
+        self.setting = Some(first.beat);
+        self.prepare_step();
+        if self.current().is_some_and(|s| s.beat == Beat::Steam) {
+            self.remaining_ticks = self.remaining_ticks.saturating_sub(wet);
+        }
+        self.relocate(food, self.remaining_ticks > 0 || self.heat_left > 0);
+    }
     fn timed(&self) -> bool {
         self.current().is_some_and(|s| {
             s.wait_ms > 0 || s.beat == Beat::Turn && self.process.total_heat_ms() > 0
@@ -371,6 +433,7 @@ impl Room {
             job.prepare_step();
             self.returns.append(&mut debit.returns);
             job.add(debit, &mut inv.food);
+            job.on_preheated_stove(pantry.fires, &mut inv.food);
             self.jobs.push(job);
             self.return_to_kitchen(&mut inv.food, pantry.bins, pantry.staging);
             return Ok("食材已放入工位");
@@ -470,7 +533,10 @@ impl Room {
                     job.mistake = true;
                     return Err("动作未完成，可以重做");
                 }
-                let fuel = usize::from(rule.hot() && job.next == 0 && job.setting.is_none());
+                // Validate a new heated segment, never charge again to plate,
+                // remove or cool food. Waiting for a player burns real time too.
+                let heat = job.heat_needed_ticks();
+                let add_fire = heat > pantry.fires.left(at);
                 let vessel = match rule.result {
                     Output::Dish(recipe)
                         if beat == Beat::Serve && job.vessel != recipe.definition().vessel =>
@@ -479,7 +545,7 @@ impl Room {
                     }
                     _ => None,
                 };
-                if !spec.inputs.is_empty() || fuel != 0 || vessel.is_some() {
+                if !spec.inputs.is_empty() || add_fire || vessel.is_some() {
                     let mut debit = pantry.draw(
                         owner,
                         &mut self.spice_choices,
@@ -487,7 +553,7 @@ impl Room {
                         &inv.food,
                         spec.inputs,
                         intake::Transfer {
-                            fuel,
+                            ignite: if add_fire { vec![at] } else { vec![] },
                             reserve: vessel,
                             distinct_fruit: job.process == Process::Fruit,
                             first_fruit: job.items.first().map(|s| s.item),

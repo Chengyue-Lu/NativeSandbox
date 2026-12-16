@@ -277,52 +277,7 @@ fn fire_serving_plate(world: &mut NaturalKitchen, river: &[(BlockPosition, Block
     assert_eq!(count(game, Item::DinnerPlate), 1);
 }
 
-fn scout_crop(
-    game: &Game,
-    from: BlockPosition,
-    crop: BlockState,
-) -> Vec<(BlockPosition, BlockState)> {
-    let center = from.split().0.coordinates();
-    let terrain = game.terrain_preview().unwrap();
-    for ring in 0_i32..=48 {
-        for dz in -ring..=ring {
-            for dx in -ring..=ring {
-                if dx.abs().max(dz.abs()) != ring {
-                    continue;
-                }
-                let [x, z] = [center[0] + dx, center[2] + dz];
-                let Some(column) = terrain.column([x, z]) else {
-                    continue;
-                };
-                let prepared = column.prepare();
-                let mut found = Vec::new();
-                for y in prepared.surface_mesh_sections() {
-                    let section = prepared.section(y).unwrap();
-                    let [wx, wy, wz] = engine_core::SectionPosition::new([x, y, z])
-                        .unwrap()
-                        .origin()
-                        .0;
-                    for (i, &state) in section.states().iter().enumerate() {
-                        if state == crop {
-                            let at = BlockPosition([
-                                wx + (i % 16) as i32,
-                                wy + (i / 256) as i32,
-                                wz + ((i / 16) % 16) as i32,
-                            ]);
-                            if game.world().block(at).is_none_or(|actual| actual == state) {
-                                found.push((at, state));
-                            }
-                        }
-                    }
-                }
-                if !found.is_empty() {
-                    return found;
-                }
-            }
-        }
-    }
-    panic!("no natural {crop:?} within 48 terrain columns of {from:?}");
-}
+use crate::chef_opening::scout_crop;
 
 pub(super) fn complete_sushi(
     world: &mut NaturalKitchen,

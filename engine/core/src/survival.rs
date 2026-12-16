@@ -4456,6 +4456,22 @@ impl Survival {
     pub fn chef_challenge_inputs(&self, at: BlockPosition) -> Vec<crate::kitchen::SlotView> {
         self.chef_prep.challenge.view(at, &self.inventory.food)
     }
+    pub fn chef_preheat(&self, at: BlockPosition) -> Option<u32> {
+        self.chef.fires.preheat(at)
+    }
+    pub fn chef_fire_ticks(&self, at: BlockPosition) -> u32 {
+        self.chef.fires.left(at)
+    }
+    pub fn chef_cold_sites(
+        &self,
+        world: &World<DenseSection>,
+        at: BlockPosition,
+        recipe: crate::kitchen::Recipe,
+    ) -> Option<usize> {
+        let mut connection = self.chef_connection(world, at);
+        connection.devices.retain(|d| !self.chef_prep.busy(d.at));
+        self.chef.fires.challenge_fuel(&connection, at, recipe)
+    }
     pub fn chef_inputs(&self, at: BlockPosition) -> Vec<crate::kitchen::SlotView> {
         self.chef_prep.inputs.view(at, &self.inventory.food)
     }
@@ -5484,7 +5500,13 @@ impl Survival {
                             .inputs
                             .set(at, vec![crate::kitchen::TrayIngredient::Raw(s)]);
                     }
-                    let result = self.chef_prep.do_action(at, action, f, &mut self.inventory);
+                    let result = self.chef_prep.do_action(
+                        at,
+                        action,
+                        f,
+                        &mut self.inventory,
+                        &mut self.chef.fires,
+                    );
                     if board.is_some() {
                         if result.is_ok() {
                             self.chef.consume_raw_board(at);
@@ -5553,9 +5575,13 @@ impl Survival {
                     Err("需要揉面板")
                 }
                 Some(_) if matches!(action, PrepAction::TakeSheet) => Err("需要揉面板"),
-                Some(site) => self
-                    .chef_prep
-                    .do_action(at, action, site, &mut self.inventory),
+                Some(site) => self.chef_prep.do_action(
+                    at,
+                    action,
+                    site,
+                    &mut self.inventory,
+                    &mut self.chef.fires,
+                ),
                 None => Err("需要靠近相应的备料设备"),
             };
             if result.is_ok()
@@ -7415,6 +7441,7 @@ impl Survival {
         } else {
             drops_for(state)?
         };
+        self.chef.fires.remove(block);
         produce.extend(self.chef_prep.release(block));
         produce.extend(self.chef.take_display(block));
         self.chef.exhibition.remove(block);
@@ -7494,6 +7521,7 @@ impl Survival {
                 *drop = stack;
             }
             produce.extend(drops);
+            self.chef.fires.remove(above);
             produce.extend(self.chef_prep.release(above));
             edits.push(BlockEdit {
                 position: above,
@@ -11269,8 +11297,13 @@ impl Survival {
         }
         self.update_food_time(next_tick);
         if self.crafting.is_stone_age() {
-            self.chef
-                .tick(world, &mut self.inventory.food, &mut self.bins, next_tick);
+            self.chef.tick(
+                world,
+                &mut self.inventory.food,
+                &mut self.bins,
+                next_tick,
+                &self.chef_prep.inputs,
+            );
             self.chef_prep
                 .tick(self.seed, next_tick, world, &mut self.inventory.food);
         }

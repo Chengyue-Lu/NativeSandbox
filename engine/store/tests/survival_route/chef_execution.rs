@@ -40,7 +40,7 @@ fn four_oil_batches_use_one_cup_and_return_it_once_even_across_save() {
         train(&mut g, at, T::Turning);
         give(&mut g, Item::PeanutOil, 1);
         give(&mut g, aromatic, 1);
-        give(&mut g, Item::Charcoal, 5);
+        give(&mut g, Item::Charcoal, 1);
         let cups = count(&g, Item::Cup);
         start_prep(&mut g, at, recipe);
         action(
@@ -70,6 +70,7 @@ fn four_oil_batches_use_one_cup_and_return_it_once_even_across_save() {
             assert!(g.survival().unwrap().chef_inputs(at).is_empty());
         }
         assert_eq!(count(&g, Item::Charcoal), 0);
+        assert!(g.survival().unwrap().chef_fire_ticks(at) > 0);
     }
 }
 
@@ -125,7 +126,9 @@ fn searing_is_manual_until_three_groups_then_turns_in_background_without_skippin
     }
     for (i, turn) in [120, 315, 315, 0, 315].into_iter().enumerate() {
         put_pantry(&mut g, hub, Item::BeefPatty);
-        put_pantry(&mut g, hub, Item::Charcoal);
+        if i == 0 {
+            put_pantry(&mut g, hub, Item::Charcoal);
+        }
         let load = if i == 4 {
             W::LoadManual(P::Sear)
         } else {
@@ -266,7 +269,7 @@ fn heat_assist_waits_for_real_water_then_changes_fire_once_without_a_second_fuel
         advance(&mut g, 340);
         assert_eq!(job(&g, t, at).current().unwrap().beat, Beat::Add);
         assert_eq!(drawer_count(&g, t, Item::BoiledWaterCup), 1);
-        assert_eq!(drawer_count(&g, t, Item::Charcoal), 0);
+        assert_eq!(drawer_count(&g, t, Item::Charcoal), u16::from(assisted));
         station_step(
             &mut g,
             t,
@@ -295,4 +298,277 @@ fn heat_assist_waits_for_real_water_then_changes_fire_once_without_a_second_fuel
         collect(&mut g, t, at);
     }
     assert_eq!(count(&g, Item::Potstickers), 2);
+}
+
+#[test]
+fn cold_and_preheated_pots_time_the_same_egg_from_the_last_condition() {
+    let mut g = camp();
+    let (t, _) = kitchen(&mut g);
+    let pot = BlockPosition([7, 1, 6]);
+    place(&mut g, pot, Item::KitchenBoilingPot);
+    train(&mut g, t, T::Heat);
+    for item in [Item::Egg, Item::BoiledWaterCup, Item::Charcoal] {
+        put_pantry(&mut g, t, item);
+    }
+    let mut cold = Game::restore(g.snapshot()).unwrap();
+    load(&mut cold, t, pot, P::BoilEgg);
+    advance(&mut cold, 45);
+    assert_eq!(job(&cold, t, pot).index(), 0);
+    station_step(
+        &mut cold,
+        t,
+        pot,
+        W::Perform(Beat::HeatMedium, Gesture::Key),
+        "完成一步",
+    );
+    operation(
+        &mut g,
+        t,
+        Cook::Place {
+            at: pot,
+            source: kitchen::Source::Drawer(2),
+        },
+        "已放入工位",
+    );
+    aim_down(&mut g, pot);
+    action(
+        &mut g,
+        SurvivalAction::ChefPrep {
+            at: pot,
+            action: A::Ignite,
+        },
+        "已点火",
+    );
+    advance(&mut g, 45);
+    let mut g = reload(&g);
+    assert!(
+        g.survival()
+            .unwrap()
+            .chef_room(t)
+            .unwrap()
+            .job(pot)
+            .is_none()
+    );
+    aim_down(&mut g, t);
+    load(&mut g, t, pot, P::BoilEgg);
+    assert_eq!(job(&g, t, pot).index(), 1);
+    assert_eq!(
+        job(&g, t, pot).remaining_ms(),
+        job(&cold, t, pot).remaining_ms()
+    );
+    assert!(
+        g.survival().unwrap().chef_fire_ticks(pot) < cold.survival().unwrap().chef_fire_ticks(pot)
+    );
+    finish_task(&mut g, t, pot);
+    collect(&mut g, t, pot);
+    assert_eq!(count(&g, Item::BoiledEgg), 1);
+}
+
+#[test]
+fn kitchen_preparation_inputs_really_match_their_operations_and_release_outputs() {
+    use kitchen::Fixture as F;
+    // Test the handoff separately from generation: start at the declared
+    // ingredients, not the finished intermediate. No recipe-selection command.
+    for recipe in R::all() {
+        if recipe.is_continuation() || recipe.fixture() == F::AgingRack {
+            continue;
+        }
+        let mut g = camp();
+        let (hub, _) = kitchen(&mut g);
+        let base = BlockPosition([4, 1, 4]);
+        let f = recipe.fixture();
+        let at = if f.requires_top() {
+            place(&mut g, base, Item::KitchenCounter);
+            base.checked_offset([0, 1, 0]).unwrap()
+        } else {
+            base
+        };
+        if f == F::Grill {
+            pan(&mut g, at);
+        } else {
+            place(&mut g, at, f.item());
+        }
+        if let Some(skill) = recipe.skill() {
+            let practice = if matches!(skill, T::Heat | T::Turning) {
+                at
+            } else {
+                hub
+            };
+            aim_down(&mut g, practice);
+            train(&mut g, practice, skill);
+        }
+        for (i, n) in recipe
+            .ingredients()
+            .chain(recipe.tools().iter().map(|&i| (i, 1)))
+        {
+            give(
+                &mut g,
+                i,
+                n.div_ceil(u16::from(kitchen::seasoning_capacity(i).unwrap_or(1))),
+            );
+        }
+        if recipe.needs_fire() {
+            give(&mut g, Item::Charcoal, 1);
+        }
+        eprintln!("PREP {recipe:?}");
+        prepare(&mut g, at, recipe);
+        assert_eq!(
+            g.survival().unwrap().chef_preparation(at).unwrap().recipe,
+            recipe
+        );
+        complete_preparation(&mut g, at);
+        assert!(count(&g, recipe.product()) > 0, "{recipe:?}");
+        for &tool in recipe.tools() {
+            assert_eq!(count(&g, tool), 1, "{recipe:?}");
+        }
+    }
+}
+
+#[test]
+fn preheating_two_cups_only_shortens_the_wait_for_steam() {
+    let (mut g, t) = samples::stocked(Recipe::SteamedFish);
+    let at = g
+        .survival()
+        .unwrap()
+        .chef_connection(g.world(), t)
+        .devices
+        .iter()
+        .find(|d| d.steamer)
+        .unwrap()
+        .at;
+    cut(&mut g, t, Item::CleanedWholeFish, kitchen::CutStyle::Slice);
+    let r = P::SteamWhole.rule();
+    let water = &r.load[1..2];
+    let mut moves = placements(&g, t, at, water, 1, None, false);
+    moves.push(SurvivalAction::ChefPrep {
+        at,
+        action: A::Ignite,
+    });
+    aim_down(&mut g, t);
+    replay(&mut g, moves, "已点火");
+    advance(&mut g, 60);
+    let mut g = reload(&g);
+    assert_eq!(g.survival().unwrap().chef_preheat(at), Some(60));
+    let rest = [r.load[0], r.load[2]];
+    let mut moves = placements(&g, t, at, &rest, 0, None, false);
+    moves.push(SurvivalAction::Chef {
+        at: t,
+        action: work(at, W::Load(P::SteamWhole)),
+    });
+    replay(&mut g, moves, "食材已放入工位");
+    let j = job(&g, t, at);
+    assert_eq!(j.current().unwrap().beat, Beat::Steam);
+    assert_eq!(j.remaining_ms(), 0);
+    operation(
+        &mut g,
+        t,
+        work(at, W::Perform(Beat::Steam, Gesture::Key)),
+        "完成一步",
+    );
+    assert!((15950..=16000).contains(&job(&g, t, at).remaining_ms()));
+}
+
+#[test]
+fn hot_challenge_starts_from_real_embers_and_cancel_never_refunds_them() {
+    let recipe = Recipe::EightTreasureCongee;
+    let (mut g, t) = samples::stocked(recipe);
+    let stove = device(&g, t, kitchen::Fixture::Stew);
+    let needed = |g: &Game| g.survival().unwrap().chef_cold_sites(g.world(), t, recipe);
+    assert_eq!(needed(&g), Some(1));
+    give(&mut g, Item::Charcoal, 1);
+    aim_down(&mut g, stove);
+    let bag_slot = slot(&g, Item::Charcoal);
+    action(
+        &mut g,
+        SurvivalAction::ChefPrep {
+            at: stove,
+            action: A::Put {
+                bag_slot,
+                all: false,
+            },
+        },
+        "已放入工位",
+    );
+    action(
+        &mut g,
+        SurvivalAction::ChefPrep {
+            at: stove,
+            action: A::Ignite,
+        },
+        "已点火",
+    );
+    assert_eq!(needed(&g), Some(0));
+    let before = drawer_count(&g, t, Item::Charcoal);
+    aim_down(&mut g, t);
+    begin(&mut g, t, recipe, Mode::Challenge);
+    operation(&mut g, t, Cook::Cancel, "");
+    assert_eq!(drawer_count(&g, t, Item::Charcoal), before);
+    assert!(g.survival().unwrap().chef_fire_ticks(stove) > 5900);
+    advance(&mut g, 5100);
+    assert_eq!(needed(&g), Some(1));
+}
+
+#[test]
+fn every_soup_gels_on_the_rack_and_both_continuations_work_in_place() {
+    let mut g = camp();
+    let at = BlockPosition([6, 1, 5]);
+    place(&mut g, at, Item::KitchenAgingRack);
+    aim_down(&mut g, at);
+    let mut n = 0;
+    for r in R::all().filter(|r| r.fixture() == kitchen::Fixture::AgingRack && *r != R::Aging) {
+        let i = r.ingredients().next().unwrap().0;
+        give(&mut g, i, 1);
+        let bag = slot(&g, i);
+        action(
+            &mut g,
+            shelf_input(at, kitchen::ShelfAction::Load { bag, slot: Some(n) }),
+            "",
+        );
+        n += 1;
+    }
+    advance(&mut g, 1200);
+    for slot in 0..n {
+        action(
+            &mut g,
+            shelf_input(at, kitchen::ShelfAction::Touch { slot, quick: true }),
+            "",
+        );
+    }
+    assert_eq!(count(&g, Item::StockJelly), n as u16);
+    for (from, to, qty, msg) in [
+        (R::HalfRisen, R::FullyRisen, 2, "余量继续发酵"),
+        (R::LightVinegar, R::AgedVinegar, 4, "余量继续醇化"),
+    ] {
+        let mut g = camp();
+        let (t, _) = kitchen(&mut g);
+        train(&mut g, t, T::Assembly);
+        let at = BlockPosition([4, 1, 4]);
+        place(&mut g, at, from.fixture().item());
+        for (i, n) in from.ingredients() {
+            give(&mut g, i, n);
+        }
+        prepare(&mut g, at, from);
+        for _ in 0..512 {
+            let p = g.survival().unwrap();
+            if p.chef_preparation(at).unwrap().ready {
+                break;
+            }
+            if p.hydration() <= 10 || p.food() <= 10. {
+                give(&mut g, Item::CompressedBiscuit, 1);
+                let meal = SurvivalAction::Eat(slot(&g, Item::CompressedBiscuit));
+                action(&mut g, meal, "Compressed biscuit eaten");
+            }
+            advance(&mut g, 400);
+        }
+        action(
+            &mut g,
+            SurvivalAction::ChefPrep {
+                at,
+                action: A::Continue,
+            },
+            msg,
+        );
+        complete_preparation(&mut g, at);
+        assert_eq!(count(&g, to.product()), qty);
+    }
 }

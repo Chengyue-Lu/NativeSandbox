@@ -24,6 +24,14 @@ pub const COOKING_RACK_SURFACE: f32 = 13.0 / 16.0;
 const CHARCOAL_UNITS: u16 = 30;
 const CAMP_FUEL_CAPACITY: u16 = 8 * CHARCOAL_UNITS;
 const LOG_UNITS: u16 = 15;
+pub(crate) fn log_or_charcoal_seconds(item: Item) -> Option<u16> {
+    let units = match item {
+        Item::Charcoal => CHARCOAL_UNITS,
+        log if log.is_raw_log() => LOG_UNITS,
+        _ => return None,
+    };
+    Some(units * SECONDS_PER_FUEL_UNIT)
+}
 const CAMP_LOGS: [Item; 10] = crate::content::ALL_LOGS;
 const CUP_BOIL_SECONDS: u16 = 18;
 const ROAST_SECONDS: u16 = 25;

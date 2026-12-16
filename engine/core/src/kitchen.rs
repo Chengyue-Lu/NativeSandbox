@@ -1,3 +1,5 @@
+mod fire;
+pub use fire::kitchen_burn_ticks;
 mod exhibition;
 pub(crate) use exhibition::Exhibition;
 pub use exhibition::{Course, DiningAction, ExhibitSlots, MenuEntry, TableSummary};
@@ -296,6 +298,30 @@ pub(crate) fn stores(item: Item) -> bool {
         )
 }
 
+// Station roles describe physical blocks. Loose cookware also needs its
+// base, and a mounted pan cannot be substituted with a bare grill.
+fn guide_hearth(parts: &mut Vec<crate::guide::Part>, has_fire: bool) {
+    use crate::guide::{Part, Role};
+    if !has_fire {
+        return;
+    }
+    let fuel = std::iter::once(Item::Charcoal)
+        .chain(crate::content::ALL_LOGS)
+        .filter(|&i| kitchen_burn_ticks(i).is_some())
+        .collect::<Vec<_>>();
+    parts.push(Part::options(Role::Fuel, &fuel, 0));
+}
+fn guide_tool(parts: &mut Vec<crate::guide::Part>, item: Item, role: crate::guide::Role) {
+    use crate::guide::Part;
+    if let Some(part) = parts
+        .iter_mut()
+        .find(|p| p.role == role && p.items == [item])
+    {
+        part.count += 1;
+    } else {
+        parts.push(Part::one(role, item, 1));
+    }
+}
 pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     use crate::guide::{Entry, Method, Part, Role};
     let mut placement = Entry::from_rule(
@@ -330,22 +356,31 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         let definition = recipe.definition();
         let mut parts = vec![Part::one(Role::Station, Item::KitchenTable, 1)];
         for lane in definition.lanes {
-            let item = lane.site.item();
-            if let Some(tool) = lane
-                .site
-                .mount()
-                .map(GrillMount::item)
-                .or_else(|| (lane.site == Worksite::Steam).then_some(Item::KitchenSteamer))
-            {
-                parts.push(Part::one(Role::Tool, tool, 1));
-            }
-            if !parts
-                .iter()
-                .any(|part| part.role == Role::Station && part.items == [item])
-            {
-                parts.push(Part::one(Role::Station, item, 1));
+            match lane.site {
+                Worksite::Table => {}
+                Worksite::Stew | Worksite::Steam => {
+                    guide_tool(&mut parts, Item::KitchenStove, Role::Station);
+                    guide_tool(&mut parts, Item::KitchenBoilingPot, Role::Tool);
+                    if lane.site == Worksite::Steam {
+                        guide_tool(&mut parts, Item::KitchenSteamer, Role::Tool);
+                    }
+                }
+                _ => {
+                    guide_tool(&mut parts, lane.site.item(), Role::Station);
+                    if let Some(m) = lane.site.mount() {
+                        guide_tool(&mut parts, m.item(), Role::Tool);
+                    }
+                }
             }
         }
+        if definition
+            .needs
+            .iter()
+            .any(|need| need.measure == Measure::Seasoning)
+        {
+            guide_tool(&mut parts, Item::KitchenSpiceRack, Role::Station);
+        }
+        guide_hearth(&mut parts, definition.lanes.iter().any(|l| l.site.hot()));
         if let Some(vessel) = definition.vessel {
             parts.push(Part::one(Role::Input, vessel, 1));
         }

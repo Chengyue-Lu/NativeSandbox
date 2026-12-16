@@ -11,6 +11,7 @@ use super::{
     RunResult, Technique, Worksite, run,
 };
 
+use super::fire::Fires;
 mod board;
 mod cursor;
 pub use cursor::HandSlot;
@@ -962,6 +963,7 @@ impl Room {
 
     fn resume_batch(
         &mut self,
+        fires: &mut Fires,
         connection: &Connection,
         progress: &Progress,
         food: &mut FoodBook,
@@ -972,6 +974,7 @@ impl Room {
     ) -> Result<(), &'static str> {
         let batch = self.queue.ok_or("没有等待的下一份")?;
         self.begin(
+            fires,
             None,
             batch.recipe,
             batch.mode,
@@ -1007,6 +1010,7 @@ impl Room {
 
     fn begin(
         &mut self,
+        fires: &mut Fires,
         manual: Option<&mut tray::Inputs>,
         recipe: Recipe,
         mode: Mode,
@@ -1070,12 +1074,18 @@ impl Room {
             manual.map(|s| (s, self.anchor)),
             food,
             &mut intake::Pantry {
+                fires,
                 connection,
                 bins,
                 staging,
                 spice,
             },
         )?;
+        for (_, site, kind) in order.run.workstations() {
+            if kind.hot() {
+                fires.use_site(site);
+            }
+        }
         if working {
             for stack in &mut order.tray {
                 *stack = food.relocate(*stack, Storage::Working);
@@ -1089,6 +1099,8 @@ impl Room {
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct Service {
+    #[serde(default)]
+    pub(crate) fires: Fires,
     #[serde(default)]
     pub(crate) effects: super::benefits::Effects,
     #[serde(default)]
@@ -1106,6 +1118,7 @@ pub(crate) struct Service {
 impl Service {
     pub(crate) fn is_empty(&self) -> bool {
         self.rooms.is_empty()
+            && self.fires.is_empty()
             && self.mounts.is_empty()
             && self.displays.is_empty()
             && self.effects == Default::default()
@@ -1511,6 +1524,7 @@ impl Service {
                 site,
                 action,
                 &mut intake::Pantry {
+                    fires: &mut self.fires,
                     connection,
                     bins,
                     staging,
@@ -1626,6 +1640,7 @@ impl Service {
                     at,
                     source,
                     &mut intake::Pantry {
+                        fires: &mut self.fires,
                         connection,
                         bins,
                         staging,
@@ -1887,6 +1902,7 @@ impl Service {
                 sub_tick_ms,
             } => {
                 room.begin(
+                    &mut self.fires,
                     (mode == Mode::Challenge).then_some(&mut *trays),
                     recipe,
                     mode,
@@ -1916,6 +1932,7 @@ impl Service {
                     return Err("完美挑战只做一份");
                 }
                 room.begin(
+                    &mut self.fires,
                     (mode == Mode::Challenge).then_some(&mut *trays),
                     recipe,
                     mode,
@@ -2049,6 +2066,7 @@ impl Service {
                     return Ok(
                         if room
                             .resume_batch(
+                                &mut self.fires,
                                 connection,
                                 &progress,
                                 &mut inv.food,
@@ -2068,6 +2086,7 @@ impl Service {
             }
             Action::ResumeBatch => {
                 room.resume_batch(
+                    &mut self.fires,
                     connection,
                     &progress,
                     &mut inv.food,
@@ -2187,7 +2206,9 @@ impl Service {
         food: &mut FoodBook,
         bins: &mut [crate::OutputBin],
         tick: u64,
+        inputs: &tray::Inputs,
     ) {
+        self.fires.tick(inputs);
         let now = tick.saturating_mul(50);
         if tick.is_multiple_of(10) {
             let sites: Vec<_> = self

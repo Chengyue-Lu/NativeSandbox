@@ -66,7 +66,7 @@ pub(crate) fn start_prep(g: &mut Game, at: BlockPosition, r: kitchen::PrepRecipe
             }));
         }
     }
-    if r.needs_fire() {
+    if r.needs_fire() && g.survival().unwrap().chef_fire_ticks(at) <= r.ticks() {
         actions.push(prep(Prep::Put {
             bag_slot: pick(&mut bag, burns),
             all: false,
@@ -236,7 +236,10 @@ pub(super) fn station_step(
                 t,
                 at,
                 job.current().unwrap().inputs,
-                usize::from(rule.hot() && job.index() == 0 && job.heat().is_none()),
+                usize::from(
+                    job.heat_needed_ticks()
+                        > g.survival().unwrap().chef_fire_ticks(at).saturating_sub(1),
+                ),
                 vessel,
                 false,
             )
@@ -253,20 +256,11 @@ pub(super) fn station_step(
 pub(super) fn challenge_load(g: &Game, t: BlockPosition, r: Recipe) -> Vec<SurvivalAction> {
     let def = r.definition();
     let needs: Vec<_> = def.needs.iter().copied().map(Input::Stock).collect();
-    let fuel = def
-        .lanes
-        .iter()
-        .filter(|lane| {
-            matches!(
-                lane.site,
-                kitchen::Worksite::Stew
-                    | kitchen::Worksite::Skewers
-                    | kitchen::Worksite::Steam
-                    | kitchen::Worksite::Pan
-                    | kitchen::Worksite::Oven
-            )
-        })
-        .count();
+    let fuel = g
+        .survival()
+        .unwrap()
+        .chef_cold_sites(g.world(), t, r)
+        .unwrap_or_else(|| def.lanes.iter().filter(|v| v.site.hot()).count());
     placements(g, t, t, &needs, fuel, def.vessel, true)
         .into_iter()
         .map(|cmd| match cmd {
@@ -528,7 +522,7 @@ fn a_drawer_a_bag_and_another_stove_never_supply_a_daily_job() {
         &mut g,
         t,
         work(a, W::Perform(Beat::HeatMedium, Gesture::Key)),
-        "每座热工位需要一份原木或木炭",
+        "灶火不足，请加原木或木炭",
     );
     assert_eq!(drawer_count(&g, t, Item::Charcoal), 1);
     operation(&mut g, t, Cook::Lift { at: b, slot: 0 }, "已取回材料");
@@ -1075,4 +1069,48 @@ fn kitchen_detach_respects_rack_stock_and_only_the_tool_being_practised() {
             .lesson()
             .is_some()
     );
+}
+
+#[test]
+fn empty_stoves_spend_ticks_not_dishes_and_keep_their_own_fire_on_reload() {
+    let mut g = camp();
+    let (t, _) = kitchen(&mut g);
+    let a = t.checked_offset([0, 0, -1]).unwrap();
+    let b = t.checked_offset([0, 0, 1]).unwrap();
+    place(&mut g, a, Item::KitchenBoilingPot);
+    place(&mut g, b, Item::KitchenOven);
+    let fire = |g: &Game, at| g.survival().unwrap().chef_fire_ticks(at);
+    let ignite = |at| SurvivalAction::ChefPrep {
+        at,
+        action: Prep::Ignite,
+    };
+    action(&mut g, ignite(a), "请放入原木或木炭");
+    for (at, item, full) in [
+        (a, engine_core::content::ALL_LOGS[0], 3000),
+        (b, Item::Charcoal, 6000),
+    ] {
+        give(&mut g, item, 1);
+        let bag_slot = slot(&g, item);
+        action(
+            &mut g,
+            SurvivalAction::ChefPrep {
+                at,
+                action: Prep::Put {
+                    bag_slot,
+                    all: false,
+                },
+            },
+            "已放入工位",
+        );
+        assert_eq!(fire(&g, at), 0);
+        action(&mut g, ignite(at), "已点火");
+        assert!((full - 1..=full).contains(&fire(&g, at)));
+        action(&mut g, ignite(at), "灶火尚未熄灭");
+        assert_eq!(count(&g, item), 0);
+    }
+    let (left, right) = (fire(&g, a), fire(&g, b));
+    let mut g = Game::restore(g.snapshot()).unwrap();
+    advance(&mut g, left as u16);
+    assert_eq!(fire(&g, a), 0);
+    assert_eq!(fire(&g, b), right - left);
 }

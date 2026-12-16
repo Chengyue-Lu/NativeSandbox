@@ -12,6 +12,7 @@ pub(super) struct Draw {
     pub fresh_vinegar: bool,
 }
 pub(super) struct Pantry<'a> {
+    pub fires: &'a mut Fires,
     pub connection: &'a Connection,
     pub bins: &'a mut [crate::OutputBin],
     pub staging: &'a StorageLinks,
@@ -19,7 +20,7 @@ pub(super) struct Pantry<'a> {
 }
 #[derive(Default)]
 pub(super) struct Transfer {
-    pub fuel: usize,
+    pub ignite: Vec<BlockPosition>,
     pub reserve: Option<Item>,
     pub distinct_fruit: bool,
     pub first_fruit: Option<Item>,
@@ -58,7 +59,7 @@ impl Pantry<'_> {
         challenge: bool,
     ) -> Result<Draw, &'static str> {
         let Transfer {
-            fuel,
+            ignite,
             reserve,
             distinct_fruit,
             first_fruit: other_fruit,
@@ -308,18 +309,24 @@ impl Pantry<'_> {
                 tray::pull(&mut row, food, |s| s.item == item).ok_or("请把所需盛器放到当前工位")?;
             }
         }
-        for _ in 0..fuel {
-            let burn = |s: Stack| s.item == Item::Charcoal || s.item.is_raw_log();
-            if auto {
-                pull_from(&mut storage, burn).ok_or("每座热工位需要一份原木或木炭")?;
+        let mut lighting = Vec::new();
+        for at in ignite {
+            let burn = |s: Stack| crate::kitchen::kitchen_burn_ticks(s.item).is_some();
+            let piece = if auto {
+                pull_from(&mut storage, burn)
             } else {
-                tray::pull(&mut row, food, burn).ok_or("每座热工位需要一份原木或木炭")?;
+                tray::pull(&mut row, food, burn)
             }
+            .ok_or("灶火不足，请加原木或木炭")?;
+            lighting.push((at, piece.item));
         }
         if challenge
             && (!row.is_empty() || choices.iter().any(|c| c.at == station && !used.contains(c)))
         {
             return Err("挑战只收一份，请取回多余用料或取消多选的调料");
+        }
+        for (at, item) in lighting {
+            self.fires.feed(at, item);
         }
         if let Some((slots, at)) = manual {
             slots.set(at, row);
@@ -355,7 +362,7 @@ impl Order {
             .copied()
             .map(Input::Stock)
             .collect::<Vec<_>>();
-        let fuel = def.lanes.iter().filter(|l| l.site.hot()).count();
+        let ignite = pantry.fires.cold_sites(&self.run);
         let challenge = self.run.mode == Mode::Challenge;
         if challenge != manual.is_some() {
             return Err("挑战需要逐份备齐，用料来源不符");
@@ -367,7 +374,7 @@ impl Order {
             food,
             &due,
             Transfer {
-                fuel,
+                ignite,
                 reserve: def.vessel,
                 light_only: challenge && self.run.recipe() == Recipe::SushiPlatter,
                 distinct_fruit: self.run.recipe() == Recipe::SeasonalFruitPlate,
@@ -445,6 +452,7 @@ mod tests {
             ..Default::default()
         };
         let mut pantry = Pantry {
+            fires: &mut Fires::default(),
             connection: &connection,
             bins: &mut [],
             staging: &links,

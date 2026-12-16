@@ -592,7 +592,7 @@ fn same_ingredient_cannot_be_loaded_twice_and_a_missing_late_input_keeps_the_clo
     assert_eq!(drawer_count(&g, t, Item::BoiledWaterCup), 1);
     assert!(g.survival().unwrap().chef_room(t).unwrap().job(b).is_none());
     let ignite = work(a, W::Perform(Beat::HeatMedium, Gesture::Key));
-    operation(&mut g, t, ignite, "每座热工位需要一份原木或木炭");
+    operation(&mut g, t, ignite, "灶火不足，请加原木或木炭");
     advance(&mut g, 210);
     assert_eq!(job(&g, t, a).index(), 0);
     put_pantry(&mut g, t, Item::Charcoal);
@@ -874,8 +874,9 @@ fn rice_and_water_can_be_saved_before_fish_is_even_available() {
         &mut g,
         t,
         work(stove, W::Perform(Beat::HeatHigh, Gesture::Key)),
-        "每座热工位需要一份原木或木炭",
+        "完成一步",
     );
+    assert!(g.survival().unwrap().chef_fire_ticks(stove) > 0);
     assert_eq!(drawer_count(&g, t, Item::Rice), 0);
 }
 

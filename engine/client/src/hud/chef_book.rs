@@ -1,4 +1,6 @@
 //! The portable cookbook and the live recipe slip read the same recipe lanes.
+#[path = "chef_sources.rs"]
+mod sources;
 use super::*;
 use crate::hud::ItemIconSize;
 use kitchen::{Definition, Measure, Need, Worksite};
@@ -47,7 +49,14 @@ fn unit(need: &Need) -> &'static str {
     }
 }
 
-fn ingredients(l: &Layout, c: &mut Canvas, panel: Panel, def: Definition, book: bool) {
+fn ingredients(
+    l: &Layout,
+    c: &mut Canvas,
+    panel: Panel,
+    def: Definition,
+    book: bool,
+) -> Option<String> {
+    let mut hint = None;
     let (x, y, w, pitch) = if book {
         (434., 170., 242., 24.)
     } else {
@@ -69,7 +78,17 @@ fn ingredients(l: &Layout, c: &mut Canvas, panel: Panel, def: Definition, book: 
     {
         let top = y + pitch * i as f32;
         let r = l.rect(x, top, w, pitch);
-        if book && i % 2 == 0 {
+        if book && l.over(r) {
+            fill(c, r, HIGHLIGHT);
+            let item = if panel.recipe == Recipe::SweetSourFish
+                && need.options.contains(&Item::AgedRiceVinegar)
+            {
+                Item::AgedRiceVinegar
+            } else {
+                need.options[0]
+            };
+            hint = sources::source(item, need.origin);
+        } else if book && i % 2 == 0 {
             fill(c, r, [0.70, 0.58, 0.39, 0.16]);
         }
         let label = if let Some(origin) = need.origin_label() {
@@ -135,6 +154,7 @@ fn ingredients(l: &Layout, c: &mut Canvas, panel: Panel, def: Definition, book: 
             GREEN,
         );
     }
+    hint
 }
 
 pub(super) fn site_name(site: Worksite) -> &'static str {
@@ -193,6 +213,7 @@ pub(super) fn draw_recipe_leaf(
     panel: Panel,
     progress: &kitchen::Progress,
     busy: bool,
+    fuel_need: Option<usize>,
 ) {
     let def = definition_of(panel.recipe, panel.prepared);
     super::case::banner(l, c);
@@ -212,7 +233,7 @@ pub(super) fn draw_recipe_leaf(
         false,
     );
     let count = if panel.planning_challenge {
-        let fuel = def.lanes.iter().filter(|v| v.site.hot()).count();
+        let fuel = fuel_need.unwrap_or_else(|| def.lanes.iter().filter(|v| v.site.hot()).count());
         let vessel = def
             .vessel
             .map(|v| format!("{} ×1", name(v)))
@@ -220,7 +241,7 @@ pub(super) fn draw_recipe_leaf(
         if fuel == 0 {
             format!("一份 · {vessel}")
         } else {
-            format!("{vessel}   燃料 ×{fuel}")
+            format!("{vessel}   添燃料 ×{fuel}")
         }
     } else {
         format!("{} 份", panel.portions)
@@ -590,6 +611,7 @@ fn reference(l: &Layout, c: &mut Canvas, p: Panel, filter: &str, search: bool, g
         line(c, 207., &format!("先在练习页学会「{}」", t.label()));
         return;
     }
+    let mut hint = None;
     if r.is_continuation() {
         line(
             c,
@@ -607,6 +629,10 @@ fn reference(l: &Layout, c: &mut Canvas, p: Panel, filter: &str, search: bool, g
             .enumerate()
         {
             let y = 195. + j as f32 * 42.;
+            if l.over(l.rect(440., y, 404., 34.)) {
+                fill(c, l.rect(440., y, 404., 34.), HIGHLIGHT);
+                hint = sources::source(item, None);
+            }
             icon(c, l.rect(444., y, 32., 32.), item);
             let tag = if r.tools().contains(&item) {
                 "   工具"
@@ -636,7 +662,11 @@ fn reference(l: &Layout, c: &mut Canvas, p: Panel, filter: &str, search: bool, g
             if r.needs_fire() { "     需燃料" } else { "" }
         ),
     );
-    if ch == Chapter::Brewing {
+    if let Some(text) = hint {
+        line(c, 531., &text);
+    } else if r.needs_fire() {
+        line(c, 531., "原木 150 秒 · 木炭 300 秒 · 换菜沿用余火");
+    } else if ch == Chapter::Brewing {
         line(c, 531., "实际时间随温度变化。");
     }
 }
@@ -793,7 +823,7 @@ pub(super) fn draw_book(
         1.15,
         false,
     );
-    ingredients(l, c, panel, def, true);
+    let source = ingredients(l, c, panel, def, true);
     fill(c, l.rect(686., 146., 1., 208.), RULE);
     caption(
         c,
@@ -872,7 +902,10 @@ pub(super) fn draw_book(
     } else if panel.prepared {
         caption(c, l.rect(x, y, 135., 25.), "沿用原鸡盘", INK, 1., false);
     }
-    if !def.techniques.is_empty() {
+    if let Some(text) = source {
+        fill(c, l.rect(432., 464., 435., 28.), HIGHLIGHT);
+        caption(c, l.rect(438., 466., 421., 24.), &text, GREEN, 1., false);
+    } else if !def.techniques.is_empty() {
         let skills = def
             .techniques
             .iter()

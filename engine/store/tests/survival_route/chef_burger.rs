@@ -837,3 +837,131 @@ pub(in super::super) fn complete_burger(
         game.tick()
     );
 }
+
+// Reuse the beef, seasoning rack, cooking equipment and rice wine that
+// remain after making a burger. No additional items enter this world.
+pub(in super::super) fn next_supper(
+    world: &mut NaturalKitchen,
+    river: &[(BlockPosition, BlockState)],
+) {
+    let NaturalKitchen {
+        game,
+        table,
+        basic,
+        advanced,
+        ..
+    } = world;
+    assert!(aim(game, *table, false));
+    recover(game, *advanced, Item::RiceWine, None);
+    let land = nearby(game, *basic);
+    make_wood_stock(game, &land, 4, 0);
+    craft(game, CraftingStation::Player, Item::WoodenBox);
+    let chest = nearby_patch(game, *advanced, 14, 1, 1);
+    place(game, chest, Item::WoodenBox);
+    store_items(
+        game,
+        chest,
+        &[
+            Item::Seeds,
+            Item::WheatBran,
+            Item::LongStraw,
+            Item::Wheat,
+            Item::RefractoryBrick,
+            Item::FiredBrick,
+        ],
+    );
+    assert!(aim(game, *table, false));
+    chef::fill_spice_rack(game, *table, Item::RiceWine);
+    super::super::boil_four_cups(world, river);
+    let NaturalKitchen {
+        game,
+        table,
+        basic,
+        stove,
+        ..
+    } = world;
+    let board = game
+        .survival()
+        .unwrap()
+        .chef_connection(game.world(), *table)
+        .devices
+        .iter()
+        .find(|d| d.fixture == kitchen::Fixture::Board)
+        .unwrap()
+        .at;
+    for (crop, target) in [
+        (CropKind::Tomato, 1),
+        (CropKind::Tomato, 2),
+        (CropKind::Onion, 1),
+    ] {
+        let wild = crop.blocks()[0];
+        let places = scout_crop(game, *basic, wild);
+        get_material(game, &places, |s| s == wild, crop.produce(), target);
+    }
+    super::super::super::prepare_at(game, board, PrepRecipe::BeefBrisket, river);
+    super::super::super::prepare_at(game, *stove, PrepRecipe::BeefStock, river);
+    if game.survival().unwrap().chef_preparation(*stove).is_some() {
+        action(
+            game,
+            SurvivalAction::ChefPrep {
+                at: *stove,
+                action: PrepAction::Collect(64),
+            },
+            "领取备料",
+        );
+    }
+    let recipe = Recipe::TomatoBeefBrisket;
+    assert!(aim(game, *table, false));
+    let mut to_stage = vec![
+        Item::BeefBrisket,
+        Item::Tomato,
+        Item::Tomato,
+        Item::Onion,
+        Item::BeefStock,
+        Item::BeefStock,
+        Item::Bowl,
+    ];
+    let n = game
+        .survival()
+        .unwrap()
+        .chef_cold_sites(game.world(), *table, recipe)
+        .unwrap();
+    for _ in 0..n {
+        let land = nearby(game, *basic);
+        to_stage.push(super::super::super::raw_log(game, &land));
+    }
+    assert!(aim(game, *table, false));
+    for item in to_stage {
+        let bag_slot = slot(game, item);
+        chef::operation(
+            game,
+            *table,
+            Cook::Put {
+                bag_slot,
+                area: Area::Staging,
+            },
+            "",
+        );
+    }
+    action(
+        game,
+        SurvivalAction::ChefBookChoice(kitchen::CookbookRequest {
+            recipe,
+            portions: 1,
+            use_prepared: false,
+        }),
+        "菜谱已送到厨台",
+    );
+    super::super::super::preserve_evidence(game, "CHEF_BRISKET_READY_WORLD");
+    chef::cook_order(game, *table, recipe, Mode::Challenge, [0; 4]);
+    chef::operation(game, *table, Cook::Collect, "");
+    assert_eq!(count(game, Item::TomatoBeefBrisket), 1);
+    assert!(
+        game.survival()
+            .unwrap()
+            .chef_progress()
+            .dish(recipe)
+            .first_perfect
+    );
+    super::super::super::preserve_evidence(game, "CHEF_BRISKET_WORLD");
+}

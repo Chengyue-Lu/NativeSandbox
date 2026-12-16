@@ -945,4 +945,6 @@ fn natural_burger_prepares_bread_and_beef_in_its_own_kitchen() {
         assert!(record.first_perfect, "{dish:?}");
     }
     super::preserve_evidence(&game, "CHEF_BURGER_WORLD");
+    world.game = game;
+    serving::burger::next_supper(&mut world, &river);
 }

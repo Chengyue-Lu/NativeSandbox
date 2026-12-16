@@ -73,6 +73,16 @@ pub(super) fn choices(
             rows.push(("停止加工".into(), site, prep(A::Cancel)));
         }
     } else if let Some(f) = fixture {
+        if f.has_firebox() && player.chef_preheat(at).is_none() {
+            if player.chef_fire_ticks(at) > 0 {
+                rows.push(("余火预热".into(), site, prep(A::Ignite)));
+            } else if let Some(piece) = slots
+                .iter()
+                .find(|v| kitchen::kitchen_burn_ticks(v.stack.item).is_some())
+            {
+                rows.push(("点火".into(), piece.stack.item, prep(A::Ignite)));
+            }
+        }
         if f == Fixture::Rolling {
             let q = player.rolling_board(at);
             if q.is_none_or(|w| w.waiting == 0)
