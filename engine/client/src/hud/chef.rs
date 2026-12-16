@@ -7,7 +7,7 @@ use engine_core::{
         self, Action, Area, Beat, BoardView, CutStyle, Gesture, HeatView, Mode, Recipe, Technique,
     },
 };
-use winit::dpi::PhysicalPosition;
+use winit::{dpi::PhysicalPosition, event::MouseButton};
 
 use super::{Canvas, HudVertex, inside};
 use crate::bindings::{Bindings, Control};
@@ -27,6 +27,15 @@ mod timeline;
 use book::{draw_book, draw_recipe_leaf};
 
 type Rect = [f32; 4];
+
+/// A release may only finish a gesture started in this particular panel.
+/// The use button that opened the panel belongs to the world.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Press {
+    button: MouseButton,
+    when: Instant,
+    origin: PhysicalPosition<f64>,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Panel {
@@ -53,10 +62,27 @@ pub(crate) struct Panel {
     pub recipe_page: usize,
     pub tab_scroll: Option<usize>,
     pub area: Area,
-    pub press: Option<(Instant, PhysicalPosition<f64>)>,
+    press: Option<Press>,
 }
 
 impl Panel {
+    pub fn pointer_down(&mut self, button: MouseButton, origin: PhysicalPosition<f64>) {
+        self.press = Some(Press {
+            button,
+            origin,
+            when: Instant::now(),
+        });
+    }
+    pub fn pointer_up(&mut self, button: MouseButton) -> Option<Press> {
+        self.press.take_if(|p| p.button == button)
+    }
+    pub fn cancel_pointer(&mut self) {
+        self.press = None;
+    }
+    fn held(&self) -> Option<(Instant, PhysicalPosition<f64>)> {
+        self.press.map(|p| (p.when, p.origin))
+    }
+
     pub fn return_from_book(&mut self) -> bool {
         let Some((recipe, prepared, portions)) = self.book_return.take() else {
             return false;
@@ -894,7 +920,7 @@ pub(crate) fn draw(
             &mut canvas,
             prompt,
             controls,
-            panel.press,
+            panel.held(),
             game.tick(),
             None,
             None,
@@ -948,7 +974,7 @@ pub(crate) fn draw(
                 &mut canvas,
                 prompt,
                 controls,
-                panel.press,
+                panel.held(),
                 game.tick(),
                 length,
                 Some(heat_button(&l)),
@@ -995,7 +1021,7 @@ pub(crate) fn draw(
             &mut canvas,
             prompt,
             controls,
-            panel.press,
+            panel.held(),
             game.tick(),
             None,
             None,
@@ -1446,13 +1472,18 @@ pub(crate) fn click(
     now: Instant,
     filter: &str,
     quick: bool,
-    right: bool,
+    press: Press,
 ) -> Option<Click> {
     use kitchen::HandSlot as H;
+    let Press {
+        button,
+        when,
+        origin,
+    } = press;
+    let right = button == MouseButton::Right;
     let touch = |slot| Some(Click::Action(Action::Touch { slot, right }));
     let l = Layout::for_panel(size, panel.solo, panel.book);
-    let hit =
-        |rect| inside(rect, point) && panel.press.is_none_or(|(_, origin)| inside(rect, origin));
+    let hit = |rect| inside(rect, point) && inside(rect, origin);
     if panel.book {
         for (i, ch) in book::Chapter::ALL.into_iter().enumerate() {
             if hit(book::tab(&l, i)) {
@@ -1616,7 +1647,7 @@ pub(crate) fn click(
     let manual = !active && !panel.practice_menu && room.is_none_or(|r| r.lesson().is_none());
     let board =
         manual && kitchen::Fixture::at(game.world(), input_at) == Some(kitchen::Fixture::Board);
-    if manual && let Some(click) = ports::interact(&l, game, panel, point, quick, right) {
+    if manual && let Some(click) = ports::interact(&l, game, panel, point, quick, press) {
         return Some(click);
     }
     if active && room.and_then(kitchen::Room::active_mode) == Some(Mode::Challenge) {
@@ -1781,7 +1812,6 @@ pub(crate) fn click(
             }
         } else if panel.pinned && room.is_none_or(|room| room.served().is_none()) {
             if panel.planning_challenge
-                && let Some((_, origin)) = panel.press
                 && timeline::Timeline::contains(&l, origin)
                 && timeline::Timeline::contains(&l, point)
             {
@@ -1978,8 +2008,7 @@ pub(crate) fn click(
         _ => station::key_area(&l),
     };
 
-    let (when, start) = panel.press?;
-    if !inside(action, start) || !inside(action, point) {
+    if !hit(action) {
         return None;
     }
     let coords = |p: PhysicalPosition<f64>| {
@@ -2051,6 +2080,64 @@ mod practice_tests {
                     assert!(rect[0] + rect[2] < close[0]);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+    #[test]
+    fn opening_release_cannot_act_on_a_new_or_reopened_panel() {
+        let at = BlockPosition([7, 2, 6]);
+        let mut board = Panel::new(at, Some(at));
+        board.solo = true;
+        assert!(board.pointer_up(MouseButton::Right).is_none());
+        let point = PhysicalPosition::new(640., 360.);
+        board.pointer_down(MouseButton::Left, point);
+        assert!(board.pointer_up(MouseButton::Right).is_none());
+        let first = board.pointer_up(MouseButton::Left).unwrap();
+        assert_eq!(first.origin, point);
+        assert!(board.pointer_up(MouseButton::Left).is_none());
+        board.pointer_down(MouseButton::Right, point);
+        board.cancel_pointer();
+        assert!(board.pointer_up(MouseButton::Right).is_none());
+        board.pointer_down(MouseButton::Right, point);
+        let mut reopened = Panel::new(at, Some(at));
+        assert!(reopened.pointer_up(MouseButton::Right).is_none());
+    }
+    #[test]
+    fn real_close_needs_both_ends_inside_and_right_split_still_works() {
+        use kitchen::HandSlot;
+        let game = Game::stone_age_world(1122);
+        let size = (1280, 720);
+        let at = BlockPosition([7, 2, 6]);
+        let center = |[x, y, w, h]: Rect| {
+            PhysicalPosition::new(f64::from(x + w * 0.5), f64::from(y + h * 0.5))
+        };
+        for solo in [true, false] {
+            let mut panel = Panel::new(at, None);
+            panel.solo = solo;
+            let l = Layout::for_panel(size, solo, false);
+            let close = center(l.close(solo));
+            let bag = center(l.bag(2));
+            let gesture = |panel: &mut Panel, btn, from, to| {
+                panel.pointer_down(btn, from);
+                let press = panel.pointer_up(btn).unwrap();
+                click(size, *panel, &game, to, Instant::now(), "", false, press)
+            };
+            assert!(gesture(&mut panel, MouseButton::Left, bag, close).is_none());
+            assert!(matches!(
+                gesture(&mut panel, MouseButton::Left, close, close),
+                Some(Click::Close)
+            ));
+            assert!(matches!(
+                gesture(&mut panel, MouseButton::Right, bag, bag),
+                Some(Click::Action(Action::Touch {
+                    slot: HandSlot::Bag(2),
+                    right: true
+                }))
+            ));
         }
     }
 }

@@ -328,15 +328,15 @@ pub(super) fn interact(
     panel: Panel,
     point: PhysicalPosition<f64>,
     quick: bool,
-    right: bool,
+    press: Press,
 ) -> Option<Click> {
+    let right = press.button == MouseButton::Right;
     let (form, slots) = group(game, panel)?;
     let at = panel.part.unwrap_or(panel.anchor);
     let cells = position(l, form, &slots);
     let cell = cells.iter().find(|v| inside(v.rect, point))?;
-    if let Some((_, start)) = panel.press
-        && !inside(cell.rect, start)
-    {
+    let start = press.origin;
+    if !inside(cell.rect, start) {
         let (source, v) = source_at(l, start, game, panel)?;
         if matches!(form, Inlet::Idle(Some(Fixture::Board))) {
             let direct = match source {
@@ -414,7 +414,7 @@ pub(super) fn drag(l: &Layout, c: &mut Canvas, panel: Panel, game: &Game) {
         }
         return;
     }
-    if let Some((_, start)) = panel.press
+    if let Some((_, start)) = panel.held()
         && let Some(pointer) = l.cursor
         && (pointer.x - start.x).hypot(pointer.y - start.y) > 4.
         && let Some((_, s)) = source_at(l, start, game, panel)

@@ -4868,6 +4868,9 @@ impl ApplicationHandler for App {
                 self.save_requested = true;
             }
             WindowEvent::Focused(false) => {
+                if let Some(panel) = self.chef.as_mut() {
+                    panel.cancel_pointer();
+                }
                 self.finish_slider_drag();
                 self.handbook.release_drag();
                 self.modifiers = ModifiersState::empty();
@@ -4927,6 +4930,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorLeft { .. } => {
+                if let Some(panel) = self.chef.as_mut() {
+                    panel.cancel_pointer();
+                }
                 self.cursor = None;
                 if let Some(view) = &mut self.map_view {
                     view.dragging = false;
@@ -5350,14 +5356,18 @@ impl ApplicationHandler for App {
                 ..
             } if self.chef.is_some() => {
                 use hud::chef::Click;
+                let panel = self.chef.as_mut().unwrap();
                 let Some((point, loaded)) = self.cursor.zip(self.window.as_ref()) else {
+                    panel.cancel_pointer();
                     return;
                 };
-                let panel = self.chef.as_mut().unwrap();
                 if state == ElementState::Pressed {
-                    panel.press = Some((Instant::now(), point));
+                    panel.pointer_down(button, point);
                     return;
                 }
+                let Some(press) = panel.pointer_up(button) else {
+                    return;
+                };
                 let action = hud::chef::click(
                     loaded.renderer.size(),
                     *panel,
@@ -5366,10 +5376,9 @@ impl ApplicationHandler for App {
                     Instant::now(),
                     &self.chef_filter,
                     self.modifiers.shift_key(),
-                    button == MouseButton::Right,
+                    press,
                 );
                 self.chef_search = false;
-                panel.press = None;
                 panel.discard_part = None;
                 panel.discard_job = None;
                 match action {
