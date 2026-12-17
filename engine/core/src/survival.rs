@@ -2602,7 +2602,11 @@ impl Survival {
                 }
                 "Fired bricks taken"
             }
-            Item::GlassBottle | Item::GlassCup => "已取出玻璃器皿",
+            Item::GlassBottle | Item::GlassCup => {
+                self.stone_age_progress
+                    .record_farming(FarmingTask::GlassCasting);
+                "已取出玻璃器皿"
+            }
             Item::FiredCupMold | Item::FiredBottleMold => "已取出四联陶模",
             Item::Quicklime => "已取出生石灰",
             Item::CopperToolTip => "已取出铜刀头并返还坩埚",

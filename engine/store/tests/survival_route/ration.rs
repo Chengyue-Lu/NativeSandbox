@@ -395,6 +395,7 @@ fn shared_food_processing_stays_available_without_unlocking_the_starting_ration(
     }
     let file = Scratch::new();
     let mut store = WorldStore::open(&file.0).unwrap();
+    assert!(!FieldAchievement::ACTIVE.contains(&FieldAchievement::PackedRation));
     let ration = slot(&game, Item::CompressedBiscuit);
     action(
         &mut game,

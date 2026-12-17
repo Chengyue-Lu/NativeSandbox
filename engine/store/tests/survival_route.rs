@@ -1490,8 +1490,11 @@ fn stone_bound_chest_requires_the_advanced_table_and_preserves_the_last_row() {
     scene.player.pitch = -1.5;
     game = Game::restore(scene).unwrap();
     let selected = slot(&game, Item::StoneBoundChest);
+    let chest_task = engine_core::FarmingTask::StoneChest;
+    assert!(!game.survival().unwrap().farming_task_achieved(chest_task));
     action(&mut game, SurvivalAction::Place(selected), "Block placed");
     assert_eq!(game.world().block(at), Some(STONE_BOUND_CHEST));
+    assert!(game.survival().unwrap().farming_task_achieved(chest_task));
     aim_at(&mut game, at.0);
     let open = Action::Survival(SurvivalAction::OpenChest(at));
     assert_eq!(
@@ -1522,6 +1525,7 @@ fn stone_bound_chest_requires_the_advanced_table_and_preserves_the_last_row() {
     let mut game = store.load().unwrap().unwrap();
     let mode = game.survival().unwrap();
     assert_eq!(mode.stone_age_progress().unwrap().first_grain_storage, None);
+    assert!(mode.farming_task_achieved(chest_task));
     assert!(!mode.farming_task_achieved(engine_core::FarmingTask::Reserve));
     let slots = mode.output_bin(at).unwrap().slots();
     assert_eq!(slots.len(), 36);
@@ -11424,6 +11428,8 @@ fn glass_bottle_batch_runs_from_refractory_mud_to_a_split_sqlite_pickup() {
     let mut game = store.load().unwrap().unwrap();
     advance(&mut game, 20 * 300);
     assert_eq!(view(&game).contents[2].unwrap().count, 4);
+    let glass_task = engine_core::FarmingTask::GlassCasting;
+    assert!(!game.survival().unwrap().farming_task_achieved(glass_task));
     action(
         &mut game,
         inv(SlotAction::Click(InventorySlot::Container(2), true)),
@@ -11431,6 +11437,13 @@ fn glass_bottle_batch_runs_from_refractory_mud_to_a_split_sqlite_pickup() {
     );
     assert_eq!(count(&game, Item::CastingCrucible), 0);
     assert_eq!(view(&game).contents[2].unwrap().count, 2);
+    assert!(game.survival().unwrap().farming_task_achieved(glass_task));
+    assert!(
+        !game
+            .survival()
+            .unwrap()
+            .farming_task_achieved(engine_core::FarmingTask::Brick)
+    );
     action(&mut game, SurvivalAction::CloseInventory, "");
     store.save(&game).unwrap();
     let mut game = store.load().unwrap().unwrap();
@@ -11439,6 +11452,7 @@ fn glass_bottle_batch_runs_from_refractory_mud_to_a_split_sqlite_pickup() {
         inv(SlotAction::Quick(InventorySlot::Container(2))),
         "已取出玻璃器皿",
     );
+    assert!(game.survival().unwrap().farming_task_achieved(glass_task));
     assert_eq!(count(&game, Item::GlassBottle), 4);
     assert_eq!(count(&game, Item::CastingCrucible), 1);
     assert!(view(&game).contents[2..].iter().all(Option::is_none));

@@ -353,12 +353,12 @@ fn achievement_info(kind: FieldAchievement) -> (&'static str, &'static str, Item
     match kind {
         Irrigated => (
             "水润良田",
-            "同一轮经阀有效喷灌的耕地",
+            "同一轮经阀实供的喷灌和侧灌田格",
             Item::WoodenSprinkler,
         ),
         Grain => (
             "粮仓充盈",
-            "储粮柜和大罐里的麦、稻、豆与花生",
+            "储粮柜和带盖大罐里的净粮，石框箱不计",
             Item::GrainCabinet,
         ),
         Fertilizer => (
@@ -375,7 +375,7 @@ fn achievement_info(kind: FieldAchievement) -> (&'static str, &'static str, Item
         ),
         PackedRation => (
             "有备无患",
-            "用木榨亲自压制封包的压缩饼干",
+            "亲手制成压缩饼干，开局赠品不计",
             Item::CompressedBiscuit,
         ),
     }
@@ -384,7 +384,7 @@ fn achievement_info(kind: FieldAchievement) -> (&'static str, &'static str, Item
 fn draw_achievements(
     canvas: &mut Canvas,
     layout: &Layout,
-    progress: [(FieldAchievement, u32, bool); FieldAchievement::ALL.len()],
+    progress: [(FieldAchievement, u32, bool); FieldAchievement::ACTIVE.len()],
 ) {
     let [x, y, w, h] = layout.board;
     let s = layout.scale;

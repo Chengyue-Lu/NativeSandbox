@@ -14,14 +14,14 @@ pub enum FieldAchievement {
 }
 
 impl FieldAchievement {
-    pub const ALL: [Self; 7] = [
+    // PackedRation keeps its historical bit, but the production route is retired.
+    pub const ACTIVE: [Self; 6] = [
         Self::Irrigated,
         Self::Grain,
         Self::Fertilizer,
         Self::Fertile,
         Self::Optimal,
         Self::Diversity,
-        Self::PackedRation,
     ];
 
     pub const fn goal(self) -> u32 {
@@ -51,10 +51,12 @@ const GRAIN: [Item; 5] = [
 const STOCK_PER_CROP: u16 = 16;
 
 impl Survival {
-    pub fn field_progress(&self) -> [(FieldAchievement, u32, bool); FieldAchievement::ALL.len()] {
+    pub fn field_progress(
+        &self,
+    ) -> [(FieldAchievement, u32, bool); FieldAchievement::ACTIVE.len()] {
         let progress = &self.stone_age_progress;
         let (grain, diversity) = self.field_storage_counts();
-        FieldAchievement::ALL.map(|kind| {
+        FieldAchievement::ACTIVE.map(|kind| {
             let current = match kind {
                 FieldAchievement::Irrigated => self.field_watered,
                 FieldAchievement::Grain => grain,

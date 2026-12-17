@@ -752,12 +752,21 @@ impl Layout {
     fn chapter(&self, index: usize) -> Rect {
         let [x, y, w, _] = self.sidebar;
         let s = self.scale;
+        // Reserve the full chapter list even before T2 opens. Leave the five
+        // milestone lines clear of the fixed field controls at large GUI scale.
+        let available = (self.field_button(0)[1] - y) / s - 14.0 - 104.0;
+        let pitch = (available / Chapter::ALL.len() as f32).min(36.0);
         [
             x + 8.0 * s,
-            y + (14.0 + index as f32 * 36.0) * s,
+            y + (14.0 + index as f32 * pitch) * s,
             w - 16.0 * s,
-            30.0 * s,
+            (pitch - 6.0) * s,
         ]
+    }
+
+    fn graduation_heading(&self) -> f32 {
+        let [_, y, _, h] = self.chapter(Chapter::ALL.len() - 1);
+        y + h + 10.0 * self.scale
     }
 
     fn filter(&self) -> Rect {
@@ -853,11 +862,11 @@ impl Layout {
     }
 
     fn graduation(&self, index: usize) -> Rect {
-        let [x, y, w, _] = self.sidebar;
         let s = self.scale;
+        let [x, _, w, _] = self.sidebar;
         [
             x + 8.0 * s,
-            y + (215.0 + index as f32 * 26.0) * s,
+            self.graduation_heading() + (20.0 + index as f32 * 26.0) * s,
             w - 16.0 * s,
             22.0 * s,
         ]
@@ -1744,11 +1753,11 @@ pub(crate) fn screen(
     } else if view.chapter == Chapter::Kitchen {
         ("厨房", 0, 0)
     } else {
-        let done = FieldAchievement::ALL
+        let done = FieldAchievement::ACTIVE
             .iter()
             .filter(|&&kind| progress.field_achieved(kind))
             .count();
-        ("农业成就", done, FieldAchievement::ALL.len())
+        ("农业成就", done, FieldAchievement::ACTIVE.len())
     };
     if total != 0 {
         canvas.text(
@@ -1778,7 +1787,7 @@ pub(crate) fn screen(
         );
     }
     if view.chapter == StoneAge {
-        let [x, y, _, _] = layout.sidebar;
+        let [x, _, _, _] = layout.sidebar;
         let done = Task::T0_GRADUATION
             .iter()
             .filter(|&&task| progress.achieved(task))
@@ -1786,7 +1795,7 @@ pub(crate) fn screen(
         let required = Task::T0_GRADUATION.len();
         canvas.text(
             x + 10.0 * s,
-            y + 195.0 * s,
+            layout.graduation_heading(),
             &format!("T1 解锁  {done}/{required}"),
             ACTIVE,
         );
@@ -1937,6 +1946,23 @@ mod tests {
         );
         assert_eq!(toasts.frame(now + duration), Some((KilnFired, 0.0, true)));
         assert!(toasts.frame(now + duration * 2).is_none());
+    }
+
+    #[test]
+    fn chapter_buttons_and_graduation_lists_never_share_a_row() {
+        for size in [(640, 480), (1280, 720), (2304, 1440)] {
+            for height in [355.0, 375.0, 470.0, 620.0] {
+                let mut l = Layout::new(size);
+                l.sidebar[3] = height * l.scale;
+                let [_, y, _, h] = l.chapter(Chapter::ALL.len() - 1);
+                assert!(h > 15.0 * l.scale && y + h < l.graduation_heading());
+                let [_, top, _, h] = l.graduation(Task::T0_GRADUATION.len() - 1);
+                assert!(top + h < l.filter()[1]);
+                let bottom = l.graduation(0)[1]
+                    + engine_core::FarmingTask::GRADUATION.len() as f32 * 14.0 * l.scale;
+                assert!(bottom < l.field_button(0)[1]);
+            }
+        }
     }
 
     #[test]

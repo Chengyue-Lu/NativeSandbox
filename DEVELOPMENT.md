@@ -28,6 +28,17 @@ cargo build --release --locked -p engine-client
 
 试玩版的外部美术绑定按物品或方块 ID 对照共享 [资源清单](../MC_Pixel_Studio/assets/bindings.json)。物品界面优先使用独立图标，缺图标时使用模型的侧上投影。正式出包检查最终图集与模型，缺少可用表现时按物品 ID 报错，并在生成 ZIP 前停止。开发侧可用 `engine-client.exe --check-item-visuals` 复核。换图后正常重建即可。 [登记与格式](../MC_Pixel_Studio/assets/README.md#按-id-绑定游戏资源)
 
+### 任务书与交接复核
+
+农耕章的格点和前后关系取自 `../mc_native_plan_v0.2/delivery/t1_radial_layout.json`、`t1_task_relations.csv`。在仓库根目录执行 `python -I -X utf8 tools/sync-t1-task-map.py`，检查生成的 `farming_map.rs`。事件写入和图标、图鉴入口分别见 `survival/farming_tasks.rs`、`survival.rs` 和 `handbook/farming_cards.rs`。结业汇总可先于地图显示已完成的成果。
+
+~~~powershell
+$env:MC_PIXEL_CHECK_PROFILE = 'playtest'
+cargo test --workspace --release --locked -- handbook:: farming_tasks:: stone_bound_chest_requires glass_bottle_batch shared_food_processing_stays
+~~~
+
+六章全开时核对左栏的章节、交接目标和田块入口。全图检查高级工作台的第十三条接续按钮、石框储物箱和玻璃灌注的图鉴。开章时核对五个起点，厨房章核对独立设施和名菜星图。实拍请用独立存档，不改统一试玩世界。
+
 ### T1 玻璃与名菜实物复核
 
 四联模按副存储，四腔占用原窑内四个坯位。空模快烧、玻璃熔制共用窑的温度、鼓风、燃料和冷却。窑格 0、1、2 保留木炭、引火物、装料与成品，大陶窑另有格 3 放装料坩埚。只在最后一件成品取走时返空坩埚。瓶装调料按实物格选择和扣量，烹饪时用原味型匹配。配比和试值见[工序清单](../mc_native_plan_v0.2/gameplay/t1_changes.md#四联陶模与玻璃灌注)。

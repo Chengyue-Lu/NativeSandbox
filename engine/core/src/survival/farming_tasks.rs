@@ -119,6 +119,8 @@ pub enum FarmingTask {
     Lime,
     Warm,
     Coal,
+    StoneChest,
+    GlassCasting,
 }
 
 impl FarmingTask {
@@ -251,6 +253,7 @@ impl StoneAgeProgress {
     pub(super) fn record_farming_placement(&mut self, item: Item) {
         use FarmingTask::*;
         self.record_farming(match item {
+            Item::StoneBoundChest => StoneChest,
             Item::DryingRack => DryRack,
             Item::WoodenPress => Press,
             Item::WoodenLoom => Weaver,
@@ -272,7 +275,33 @@ impl Survival {
                 SieveNote => self.farm_research.has_observation(Observation::BuiltScreen),
                 PeelNote => self.farm_research.has_observation(Observation::PeeledWood),
                 WaterwheelStudy => self.farm_research.complete(Project::Waterwheel),
+                // The kitchen records collection separately from camp and brick oven pickups.
+                Cheese => self.chef.progress.has_made(Item::FreshCheese),
+                Oven => self.chef.progress.has_made(Item::Bread),
+                Pastry => self.chef.progress.has_made(Item::StrawberryPastry),
                 _ => false,
             }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kitchen_pickups_also_count_for_the_matching_farm_cards() {
+        use FarmingTask::*;
+        for (task, item) in [
+            (Cheese, Item::FreshCheese),
+            (Oven, Item::Bread),
+            (Pastry, Item::StrawberryPastry),
+        ] {
+            let mut mode = Survival::new(0);
+            mode.begin_stone_age();
+            assert!(!mode.farming_task_achieved(task));
+            mode.chef.progress.record_product_line(item);
+            assert!(mode.farming_task_achieved(task));
+            assert!(!mode.farming_task_achieved(BakeOven));
+        }
     }
 }

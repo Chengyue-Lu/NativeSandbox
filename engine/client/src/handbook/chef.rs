@@ -9,7 +9,7 @@ struct Node {
     icon: Item,
     point: [f32; 2],
     parent: Option<usize>,
-    reveal: u32,
+    also_from: &'static [usize],
     desc: &'static str,
     goal: &'static str,
 }
@@ -26,33 +26,33 @@ struct Everyday {
 }
 #[rustfmt::skip]
 const NODES:&[Node]=&[
-Node{title:"厨台",icon:KitchenTable,point:[0.,0.],parent:None,reveal:0,desc:"连接厨具，调拌、装配和出餐。",goal:"放好一座完整的双格厨台。"},
-Node{title:"食谱制作",icon:KitchenCookbook,point:[0.,-144.],parent:Some(0),reveal:1,desc:"副手查料，选好菜谱后发给厨台。",goal:"八张纸和一支炭笔装订成书。"},
-Node{title:"操作台面",icon:KitchenCounter,point:[-176.,0.],parent:Some(0),reveal:1,desc:"向侧面延长厨房，台上安放器具。",goal:"接入任一台面，包括抽屉台面和厨柜。"},
-Node{title:"日常出餐",icon:GrainBeanBowl,point:[-176.,-144.],parent:Some(0),reveal:1,desc:"任选一道厨房日常菜。",goal:"十二道日常菜，亲手做好任意一道。"},
-Node{title:"厨柜",icon:KitchenCabinet,point:[-288.,-192.],parent:Some(2),reveal:4,desc:"上面承托厨具，柜内独立收纳。",goal:"接通一件厨柜。"},
-Node{title:"厨房置物",icon:KitchenCombinedRack,point:[-288.,-320.],parent:Some(4),reveal:20,desc:"调料架补货，厨台按份取用。",goal:"调料台、餐具架或组合置物架任一可用。"},
-Node{title:"切配板",icon:KitchenPrepBoard,point:[-352.,0.],parent:Some(2),reveal:4,desc:"切料、改刀，备好肉菜就能卷饼。",goal:"把厨房切配板放在已接通的台面上。"},
-Node{title:"切配",icon:StoneKnife,point:[-528.,0.],parent:Some(6),reveal:64,desc:"按节拍练习切片、切丝与切丁。",goal:"在切配板通过一次独立练习。"},
-Node{title:"和面盆",icon:KitchenMixingBowl,point:[-432.,-192.],parent:Some(2),reveal:4,desc:"拌粉水，做面团或糕糊。",goal:"和面盆通过下方台面接入。"},
-Node{title:"揉面板",icon:KitchenRollingBoard,point:[-592.,-192.],parent:Some(2),reveal:4,desc:"擀皮、拉面，也能练习成形。",goal:"揉面板通过下方台面接入。"},
-Node{title:"手工面",icon:HandmadeNoodles,point:[-592.,-320.],parent:Some(9),reveal:576,desc:"用揉面板切面，领取手工面。",goal:"亲手制出一份手工面。"},
-Node{title:"装锅灶",icon:KitchenBoilingPot,point:[-176.,160.],parent:Some(0),reveal:1,desc:"厨房灶装上煮锅，可接蒸屉。",goal:"接入一座装锅的厨房灶。"},
-Node{title:"蒸屉",icon:KitchenSteamer,point:[-320.,304.],parent:Some(11),reveal:2048,desc:"给炖煮灶添一层蒸屉。",goal:"在接通的炖煮灶装上蒸屉。"},
-Node{title:"控火",icon:KitchenStove,point:[-368.,160.],parent:Some(11),reveal:280576,desc:"调档、保温，再按时取出。",goal:"在任一可练控火的热工位通过练习。"},
-Node{title:"厨房灶",icon:KitchenStove,point:[0.,176.],parent:Some(0),reveal:1,desc:"空闲时可换平煎盘或串烤架。",goal:"接入一座煎烤灶。"},
-Node{title:"平煎盘",icon:KitchenFryingPan,point:[-144.,320.],parent:Some(14),reveal:16384,desc:"煎锅贴或肉饼。",goal:"在接通的煎烤灶装上平煎盘。"},
-Node{title:"串烤架",icon:KitchenSkewers,point:[144.,320.],parent:Some(14),reveal:16384,desc:"按位置翻串，给羊肉上色。",goal:"在接通的煎烤灶装上串烤架。"},
-Node{title:"翻动",icon:KitchenFryingPan,point:[0.,352.],parent:Some(14),reveal:16384,desc:"跟着节拍翻面或翻串。",goal:"在装有煎盘或串架的灶上通过翻动练习。"},
-Node{title:"厨房烤炉",icon:KitchenOven,point:[176.,160.],parent:Some(0),reveal:1,desc:"烤面包，也能在做菜时复烤。",goal:"把厨房烤炉接入厨台。"},
-Node{title:"成形装配",icon:Potstickers,point:[176.,0.],parent:Some(0),reveal:513,desc:"按序叠料，蓄力压制，再拖放到位。",goal:"从厨台的装配区或揉面板通过独立练习。"},
-Node{title:"发酵容器",icon:KitchenFermenter,point:[256.,-160.],parent:Some(0),reveal:1,desc:"养酵种、制酿引，也能发酸菜。",goal:"放好一只发酵容器或用它完成加工。"},
-Node{title:"酿造大桶",icon:KitchenBrewery,point:[480.,-160.],parent:Some(0),reveal:1,desc:"用酿引制酒、醋、酱与酱油。",goal:"放好一只酿造大桶或用它完成加工。"},
-Node{title:"米醋",icon:LightRiceVinegar,point:[608.,-160.],parent:Some(21),reveal:2097152,desc:"用料酒酿成清香或醇厚米醋。",goal:"亲手酿出任一种米醋。"},
-Node{title:"熟成架",icon:KitchenAgingRack,point:[160.,-320.],parent:Some(0),reveal:2048,desc:"鲜奶酪熟成后得到干酪。",goal:"放好熟成架或用它完成加工。"},
-Node{title:"压模器",icon:KitchenTofuPress,point:[352.,-320.],parent:Some(0),reveal:2048,desc:"压制豆腐，也能从薯浆分出淀粉。",goal:"放好压模器或用它完成加工。"},
-Node{title:"豆腐制作",icon:Tofu,point:[544.,-320.],parent:Some(24),reveal:16777216,desc:"亲手做出第一块豆腐。",goal:"亲手用压模器制出豆腐。"},
-Node{title:"餐桌",icon:KitchenDiningTable,point:[-176.,-304.],parent:Some(3),reveal:8,desc:"拼桌、分食，陈列完美菜的模型。",goal:"放好餐桌或在桌上摆出一份真菜。"},
+Node{title:"厨台",icon:KitchenTable,point:[0.,0.],parent:None,also_from:&[],desc:"连接厨具，调拌、装配和出餐。",goal:"放好一座完整的双格厨台。"},
+Node{title:"食谱制作",icon:KitchenCookbook,point:[0.,-144.],parent:Some(0),also_from:&[],desc:"副手查料，可将菜谱发给厨台作备忘。日常做菜可直接投料。",goal:"八张纸和一支炭笔装订成书。"},
+Node{title:"操作台面",icon:KitchenCounter,point:[-176.,0.],parent:Some(0),also_from:&[],desc:"侧接台面可放厨具。抽屉台面扩充暂存，厨柜独立收纳。",goal:"接入任一台面，包括抽屉台面和厨柜。"},
+Node{title:"日常出餐",icon:GrainBeanBowl,point:[-176.,-144.],parent:Some(0),also_from:&[],desc:"任选一道厨房日常菜。",goal:"十二道日常菜，亲手做好任意一道。"},
+Node{title:"厨柜",icon:KitchenCabinet,point:[-288.,-192.],parent:Some(2),also_from:&[],desc:"上面承托厨具，柜内独立收纳。",goal:"接通一件厨柜。"},
+Node{title:"厨房置物",icon:KitchenCombinedRack,point:[-288.,-320.],parent:Some(4),also_from:&[2],desc:"在调料架用空玻璃瓶点同种液体调料，每瓶最多 16 份。",goal:"接入调料架、餐具架或厨房置物架。"},
+Node{title:"切配板",icon:KitchenPrepBoard,point:[-352.,0.],parent:Some(2),also_from:&[],desc:"切料、改刀，备好肉菜就能卷饼。",goal:"把厨房切配板放在已接通的台面上。"},
+Node{title:"切配",icon:StoneKnife,point:[-528.,0.],parent:Some(6),also_from:&[],desc:"切片、切丝、切丁节拍不同。累计三次完美切配可在日常简化操作。",goal:"在切配板通过一次独立练习。"},
+Node{title:"和面盆",icon:KitchenMixingBowl,point:[-432.,-192.],parent:Some(2),also_from:&[],desc:"拌粉水，做面团或糕糊。",goal:"和面盆通过下方台面接入。"},
+Node{title:"揉面板",icon:KitchenRollingBoard,point:[-592.,-192.],parent:Some(2),also_from:&[],desc:"擀皮、拉面，也能练习成形。",goal:"揉面板通过下方台面接入。"},
+Node{title:"手工面",icon:HandmadeNoodles,point:[-592.,-320.],parent:Some(9),also_from:&[6],desc:"用揉面板切面，领取手工面。",goal:"亲手制出一份手工面。"},
+Node{title:"装锅灶",icon:KitchenBoilingPot,point:[-176.,160.],parent:Some(0),also_from:&[],desc:"厨房灶装上煮锅，可再接蒸屉。燃料按燃烧时间消耗。",goal:"接入一座装锅的厨房灶。"},
+Node{title:"蒸屉",icon:KitchenSteamer,point:[-320.,304.],parent:Some(11),also_from:&[],desc:"给炖煮灶添一层蒸屉。",goal:"在接通的炖煮灶装上蒸屉。"},
+Node{title:"控火",icon:KitchenStove,point:[-368.,160.],parent:Some(11),also_from:&[14, 18],desc:"调档、保温，再按时取出。",goal:"在任一可练控火的热工位通过练习。"},
+Node{title:"厨房灶",icon:KitchenStove,point:[0.,176.],parent:Some(0),also_from:&[],desc:"灶上可装煮锅、平煎盘或串烤架。空闲时潜行使用可取下附件。",goal:"接入一座厨房灶。"},
+Node{title:"平煎盘",icon:KitchenFryingPan,point:[-144.,320.],parent:Some(14),also_from:&[],desc:"煎锅贴或肉饼。",goal:"在接通的厨房灶装上平煎盘。"},
+Node{title:"串烤架",icon:KitchenSkewers,point:[144.,320.],parent:Some(14),also_from:&[],desc:"按位置翻串，给羊肉上色。",goal:"在接通的厨房灶装上串烤架。"},
+Node{title:"翻动",icon:KitchenFryingPan,point:[0.,352.],parent:Some(14),also_from:&[],desc:"跟着节拍翻面或翻串。",goal:"在装有煎盘或串架的灶上通过翻动练习。"},
+Node{title:"厨房烤炉",icon:KitchenOven,point:[176.,160.],parent:Some(0),also_from:&[],desc:"烤面包，也能在做菜时复烤。",goal:"把厨房烤炉接入厨台。"},
+Node{title:"成形装配",icon:Potstickers,point:[176.,0.],parent:Some(0),also_from:&[],desc:"按序叠料，蓄力压制，再拖放到位。",goal:"从厨台的装配区或揉面板通过独立练习。"},
+Node{title:"发酵容器",icon:KitchenFermenter,point:[256.,-160.],parent:Some(0),also_from:&[],desc:"养酵种、制酿引，也能发酸菜。",goal:"放好一只发酵容器或用它完成加工。"},
+Node{title:"酿造大桶",icon:KitchenBrewery,point:[480.,-160.],parent:Some(0),also_from:&[],desc:"用酿引制酒、醋、酱与酱油。",goal:"放好一只酿造大桶或用它完成加工。"},
+Node{title:"米醋",icon:LightRiceVinegar,point:[608.,-160.],parent:Some(21),also_from:&[],desc:"用料酒酿成清香或醇厚米醋。",goal:"亲手酿出任一种米醋。"},
+Node{title:"熟成架",icon:KitchenAgingRack,point:[160.,-320.],parent:Some(0),also_from:&[],desc:"六格独立计时。鲜奶酪熟成两天，高汤或肉汤可同时冷凝成汤冻。",goal:"放好熟成架或用它完成加工。"},
+Node{title:"压模器",icon:KitchenTofuPress,point:[352.,-320.],parent:Some(0),also_from:&[],desc:"压制豆腐，也能从薯浆分出淀粉。",goal:"放好压模器或用它完成加工。"},
+Node{title:"豆腐制作",icon:Tofu,point:[544.,-320.],parent:Some(24),also_from:&[],desc:"亲手做出第一块豆腐。",goal:"亲手用压模器制出豆腐。"},
+Node{title:"餐桌",icon:KitchenDiningTable,point:[-176.,-304.],parent:Some(3),also_from:&[],desc:"名菜可分两份，取走一份后盘中减量。完美菜可另摆永久陈列。",goal:"放好餐桌或在桌上摆出一份真菜。"},
 ];
 #[rustfmt::skip]
 const STARS:&[Star]=&[
@@ -103,14 +103,14 @@ Everyday{item:DriedFruit,station:"晾架",needs:"苹果或草莓",leads:"八宝�
 Everyday{item:SaltedPork,station:"小陶罐",needs:"猪肉、精盐",leads:"熟火腿"},
 Everyday{item:PickledCabbage,station:"小陶罐",needs:"卷心菜、精盐",leads:""},
 Everyday{item:Flatbread,station:"营火烤架",needs:"粗麦粉、水",leads:"麦饼卷熟肉"},
-Everyday{item:Bread,station:"砖炉或厨房烤炉",needs:"面包坯",leads:"果酱面包、汉堡、奶酪蛋糕"},
+Everyday{item:Bread,station:"砖炉或厨房烤炉",needs:"小麦面团",leads:"果酱面包、汉堡、奶酪蛋糕"},
 Everyday{item:StrawberryPastry,station:"砖炉或厨房烤炉",needs:"草莓点心坯",leads:""},
 Everyday{item:GrainPotatoCrisp,station:"独立砖炉",needs:"细粉、白饭、烤马铃薯各一份",leads:""},
-Everyday{item:CrispMixedBeans,station:"独立砖炉",needs:"大豆、菜豆、水各一份",leads:""},
+Everyday{item:CrispMixedBeans,station:"独立砖炉",needs:"大豆和菜豆各一份，先在厨台配成双豆烘料",leads:""},
 Everyday{item:DriedVegetableMushrooms,station:"独立砖炉",needs:"胡萝卜、卷心菜、番茄、黄瓜、洋葱、白蘑菇",leads:"鱼汤"},
 Everyday{item:SugaredStrawberries,station:"小陶罐",needs:"草莓、粗糖",leads:"果酱面包"},
 Everyday{item:JamBread,station:"厨台",needs:"面包和浓果膏各一份",leads:""},
-Everyday{item:FreshCheese,station:"炖煮灶",needs:"牛奶一杯、滤布",leads:"干酪、奶酪蛋糕、水果蛋糕"},
+Everyday{item:FreshCheese,station:"陶锅或厨房煮锅",needs:"牛奶一杯、滤布",leads:"干酪、奶酪蛋糕、水果蛋糕"},
 Everyday{item:GrainBeanBowl,station:"原料与工位",needs:"白饭×1、干菜豆×1、胡萝卜或卷心菜×1、熟水×1、盐×1，碗×1。切配板、炖煮灶。",leads:""},
 Everyday{item:MeatWrap,station:"原料与工位",needs:"麦饼×1、烤肉片或熟鸡丝×1、卷心菜或黄瓜×1。浸熟鸡腿或白切鸡可拆丝。切配板、厨台装配区。",leads:""},
 Everyday{item:Potstickers,station:"原料与工位",needs:"直接面团×1、猪肉×1、卷心菜×1、熟水×1、油×1、盐×1，姜×1可选。揉面板、切配板、煎烤灶（平煎盘），餐盘×1。",leads:""},
@@ -124,10 +124,10 @@ Everyday{item:BoiledEgg,station:"原料与工位",needs:"鸡蛋×1、熟水×1�
 Everyday{item:SteamedEgg,station:"原料与工位",needs:"鸡蛋×1、熟水×2、盐×1、葱×1、碗×1。厨台调拌区、炖煮灶（装蒸屉）。",leads:""},
 Everyday{item:MushroomSoup,station:"原料与工位",needs:"白蘑菇×1、卷心菜×1、熟水×2、盐×1、碗×1。炖煮灶。",leads:""},
 Everyday{item:CookedHam,station:"厨房灶与平煎盘",needs:"咸肉",leads:"煲仔饭、扬州炒饭、披萨"},
-Everyday{item:AgedCheese,station:"熟成架",needs:"鲜奶酪",leads:"披萨"},
-Everyday{item:Tofu,station:"炖煮灶和压模器",needs:"豆浆、盐卤、滤布",leads:"皮蛋豆腐、家常豆腐、豆腐汤、麻婆豆腐"},
-Everyday{item:CenturyEgg,station:"带盖发酵容器",needs:"鸡蛋、精盐、熟石灰、黏土",leads:"皮蛋瘦肉粥、皮蛋豆腐"},
-Everyday{item:FermentedCabbage,station:"发酵容器",needs:"卷心菜、精盐",leads:"酸菜鱼"},
+Everyday{item:AgedCheese,station:"熟成架",needs:"鲜奶酪，熟成两天",leads:"披萨"},
+Everyday{item:Tofu,station:"厨房煮锅和压模器",needs:"豆浆×2、盐卤×1，凝乳后配滤布压制",leads:"皮蛋豆腐、家常豆腐、豆腐汤、麻婆豆腐"},
+Everyday{item:CenturyEgg,station:"发酵容器",needs:"鸡蛋×2、精盐×1、熟石灰×1、筛净黏土×1",leads:"皮蛋瘦肉粥、皮蛋豆腐"},
+Everyday{item:FermentedCabbage,station:"发酵容器",needs:"卷心菜×2、精盐×1",leads:"酸菜鱼"},
 ];
 
 const TABS: [&str; 4] = ["厨房与技法", "名菜星图", "日常食录", "成就"];
@@ -164,7 +164,9 @@ impl Page {
         }
     }
     fn shown(&self, i: usize) -> bool {
-        i == 0 || self.known & ((1 << i) | NODES[i].reveal) != 0
+        let node = &NODES[i];
+        let known = |index: usize| self.known & (1 << index) != 0;
+        known(i) || node.parent.is_none_or(known) || node.also_from.iter().copied().any(known)
     }
 }
 fn done(p: &Progress, i: usize) -> bool {
@@ -827,6 +829,9 @@ pub(super) fn draw(
                         theme::GOLD,
                     );
                     say(c, "已解锁永久陈列", theme::COMPLETE);
+                    if let Some(duration) = p.automation_ms(r) {
+                        say(c, &format!("自动制作  {} 秒", duration / 1000), ACTIVE);
+                    }
                 } else {
                     say(
                         c,
@@ -931,7 +936,13 @@ mod tests {
         }
         let mut page = Page::default();
         page.sync(&Progress::default());
-        assert_eq!((0..NODES.len()).filter(|&i| page.shown(i)).count(), 10);
+        assert_eq!((0..NODES.len()).filter(|&i| page.shown(i)).count(), 12);
+        for (i, n) in NODES.iter().enumerate() {
+            if let Some(parent) = n.parent {
+                page.known = 1 << parent;
+                assert!(page.shown(i), "{}", n.title);
+            }
+        }
         assert!(
             NODES
                 .iter()

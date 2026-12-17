@@ -165,6 +165,14 @@ impl View {
         has_task(self.completed, id)
     }
 
+    // A handoff may already be complete on a route the player hasn't opened.
+    // Show that evidence in the sidebar without revealing the rest of its branch.
+    fn milestones(&self) -> impl Iterator<Item = NodeId> + '_ {
+        NodeId::GRADUATION
+            .into_iter()
+            .filter(|&id| self.revealed(id) || self.done(id))
+    }
+
     fn shown(&self, id: NodeId, favorites_only: bool) -> bool {
         self.revealed(id) && (!favorites_only || has_task(self.favorites, id))
     }
@@ -274,9 +282,9 @@ impl View {
             }
             return self
                 .relations(id, view.favorites_only)
-                .find_map(|(id, incoming, index)| {
-                    inside(relation_button(layout, incoming, index), cursor)
-                        .then_some(Pick::Card(id))
+                .find_map(|(other, incoming, index)| {
+                    inside(relation_button(layout, id, incoming, index), cursor)
+                        .then_some(Pick::Card(other))
                 });
         }
         hovered_card(layout, view, cursor).map(Pick::Card)
@@ -395,9 +403,13 @@ fn confirm_button(layout: &Layout) -> Rect {
     [x + w - 132.0 * s, y + 220.0 * s, 115.0 * s, 25.0 * s]
 }
 
-fn relation_button(layout: &Layout, incoming: bool, index: usize) -> Rect {
+fn relation_button(layout: &Layout, id: NodeId, incoming: bool, index: usize) -> Rect {
     let [x, _, w, h] = layout.link(index % 3, 0);
-    let start = if incoming { 248.0 } else { 302.0 };
+    let start = if incoming || matches!(card(id).requires, Prerequisites::All([])) {
+        248.0
+    } else {
+        302.0
+    };
     let y = layout.detail[1] + (start + (index / 3) as f32 * 21.0) * layout.scale;
     [x, y, w, h]
 }
@@ -413,14 +425,15 @@ pub(super) fn draw(
 ) {
     let view = &book.farming;
     let s = layout.scale;
-    let [x, y, _, _] = layout.sidebar;
-    canvas.text(x + 10.0 * s, y + 195.0 * s, "工业化准备", ACTIVE);
+    let [x, _, _, _] = layout.sidebar;
+    canvas.text(
+        x + 10.0 * s,
+        layout.graduation_heading(),
+        "工业化准备",
+        ACTIVE,
+    );
     let [gx, gy, _, _] = layout.graduation(0);
-    for (index, id) in NodeId::GRADUATION
-        .into_iter()
-        .filter(|&id| view.revealed(id))
-        .enumerate()
-    {
+    for (index, id) in view.milestones().enumerate() {
         canvas.text(
             gx + 4.0 * s,
             gy + (index as f32 * 14.0) * s,
@@ -534,6 +547,7 @@ fn draw_detail(
         button(canvas, confirm_button(layout), "了解研究", false);
     }
     for (other, incoming, index) in view.relations(card.id, book.favorites_only) {
+        let area = relation_button(layout, card.id, incoming, index);
         if index == 0 {
             let caption = match (incoming, card.requires) {
                 (false, _) => "接续",
@@ -541,14 +555,8 @@ fn draw_detail(
                 (true, Prerequisites::All(ids)) if ids.len() > 1 => "前序全部完成",
                 (true, _) => "前序",
             };
-            canvas.text(
-                x + 16.0 * s,
-                y + if incoming { 229.0 } else { 283.0 } * s,
-                caption,
-                MUTED,
-            );
+            canvas.text(x + 16.0 * s, area[1] - 19.0 * s, caption, MUTED);
         }
-        let area = relation_button(layout, incoming, index);
         button(
             canvas,
             area,
@@ -600,11 +608,19 @@ mod tests {
     #[test]
     fn approved_radial_grid_is_square_and_both_fit_modes_only_use_revealed_cards() {
         use NodeId::*;
-        assert_eq!(CARDS.len(), 81);
-        assert_eq!(ROUTES.len(), 80);
+        assert_eq!(CARDS.len(), 83);
+        assert_eq!(ROUTES.len(), 82);
         let roots = [Bench, Sickle, DryRack, StoneStove, Compost];
         assert_eq!(reveal(0), flags(&roots));
         assert_eq!(reveal(u128::MAX).count_ones() as usize, CARDS.len());
+        assert_eq!(
+            reveal(flags(&[Bench])) & flags(&[StoneChest, GlassCasting]),
+            flags(&[StoneChest])
+        );
+        assert_ne!(reveal(flags(&[Bench, Kiln])) & task_bit(GlassCasting), 0);
+        for side in [StoneChest, GlassCasting] {
+            assert!(!NodeId::GRADUATION.contains(&side));
+        }
         let kiln_and_oven = reveal(flags(&[Bench, BakeOven, Kiln]));
         assert_eq!(
             kiln_and_oven & flags(&[Oven, Pastry, Warm]),
@@ -612,6 +628,8 @@ mod tests {
         );
         for (id, cell) in [
             (Bench, [-8, 0]),
+            (StoneChest, [-13, 0]),
+            (GlassCasting, [0, 10]),
             (Research, [17, 0]),
             (Paper, [2, 1]),
             (ResearchDesk, [2, -1]),
@@ -733,6 +751,44 @@ mod tests {
     }
 
     #[test]
+    fn early_handoff_evidence_appears_before_the_route_and_only_once() {
+        use NodeId::*;
+        let mut view = book();
+        view.farming.update(flags(&[CoalOut]));
+        assert!(!view.farming.revealed(CoalOut));
+        assert_eq!(view.farming.milestones().collect::<Vec<_>>(), [CoalOut]);
+        view.farming.update(flags(&[Bench, Kiln, Pit, CoalOut]));
+        assert!(view.farming.revealed(CoalOut));
+        assert_eq!(
+            view.farming
+                .milestones()
+                .filter(|&id| id == CoalOut)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn every_related_card_clears_the_footer_and_keeps_its_click_target() {
+        for size in [(640, 480), (1280, 720), (2304, 1440)] {
+            let layout = Layout::new(size);
+            let mut view = book();
+            view.farming.update(u128::MAX);
+            for card in CARDS {
+                view.farming.apply(Pick::Card(card.id));
+                for (id, incoming, i) in view.farming.relations(card.id, false) {
+                    let rect = relation_button(&layout, card.id, incoming, i);
+                    assert!(rect[1] + rect[3] < layout.favorite()[1], "{:?}", card.id);
+                    assert_eq!(
+                        view.farming.click(&layout, &view, point(rect)),
+                        Some(Pick::Card(id))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn recipe_and_related_navigation_keep_the_map_position() {
         let size = (1280, 720);
         let layout = Layout::new(size);
@@ -761,7 +817,7 @@ mod tests {
         assert_eq!(
             click_at(
                 size,
-                point(relation_button(&layout, true, 0)),
+                point(relation_button(&layout, NodeId::Mill, true, 0)),
                 &book,
                 &progress
             ),
