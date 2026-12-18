@@ -57,10 +57,12 @@ fn mixed_farm(berry_seeds: u16) -> Game {
     // the vat and the second elevated water line leading to the metering valve.
     let water = FluidKind::Water;
     for (position, state) in [
-        ([8, 2, 6], water.source()),
-        ([8, 2, 7], water.flow_state(6)),
         ([9, 4, 8], SHORT_AXLE),
-        ([8, 4, 6], water.source()),
+        ([7, 4, 6], water.source()),
+        ([8, 4, 6], WOODEN_FLUME),
+        ([6, 4, 6], DIRT),
+        ([7, 4, 5], DIRT),
+        ([7, 4, 7], DIRT),
         ([9, 4, 6], WOODEN_FLUME),
         ([10, 4, 7], WOODEN_WATER_PIPE_Z),
         ([10, 3, 6], DIRT),
@@ -89,6 +91,7 @@ fn mixed_farm(berry_seeds: u16) -> Game {
             state,
         );
     }
+    crate::wheel_channel(BlockPosition([8, 4, 8]), -2, true, &mut put);
     view.sections.insert(VAT.split().0, blocks);
     let mut survival = serde_json::to_value(view.survival.take().unwrap()).unwrap();
     survival["inventory"]["slots"][9] = json!(Stack::seeds(SeedLine::default(), 4));
@@ -598,6 +601,7 @@ fn stubble_wheat_branches_into_bran_compost_for_a_separate_strawberry_plot() {
             state,
         );
     }
+    crate::wheel_channel(BlockPosition([2, 2, 6]), -3, true, &mut put);
     put(BlockPosition([2, 1, 3]), FluidKind::Water.source());
     put(BlockPosition([2, 1, 4]), FluidKind::Water.flow_state(7));
     put(BlockPosition([3, 2, 6]), SHORT_AXLE);

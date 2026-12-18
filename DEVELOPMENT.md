@@ -59,6 +59,16 @@ cargo test --release --locked --workspace -- spun_cord crafting_cards_and_transf
 cargo test --release --locked -p engine-client -- waterwheel_faces cutting_board_preserves
 ~~~
 
+### 水轮、短轴和负载复核
+
+在平底水道上让水横穿轮面。安装时点河床，轴心留空，轮缘可与流水共格。三格水位须沿轮面连续递减或递增，静水、垂直落水、只在下层流过或缺任一格都无动力。工程管路从底排任一端进水，另一端出水，三个过水格都计入该支路，阀门关断后在下一次供水结算停转。拆轮保留水。检查两种朝向、出区重载、炉窑风箱、提水斗、湿磨、搅拌、木作助力和自然生存制粉。
+
+对准轮心侧面右键装短轴，接轴端装机。观察短轴随轮转动，在轴上看是否接设备，在设备上看供力或停机原因。高级台分别测试空闲、受助力木作、其他工单。断开或装提水斗时木作恢复手工速度。另查柜、架和台面侧放，落点下方无有效支撑应当失败且不扣物品。
+
+~~~powershell
+cargo test --release --locked --workspace -- wheel shaft axle milling_meters buckets_raise natural_sushi
+~~~
+
 ### 任务书与交接复核
 
 农耕章的格点和前后关系取自 `../mc_native_plan_v0.2/delivery/t1_radial_layout.json`、`t1_task_relations.csv`。在仓库根目录执行 `python -I -X utf8 tools/sync-t1-task-map.py`，检查生成的 `farming_map.rs`。事件写入和图标、图鉴入口分别见 `survival/farming_tasks.rs`、`survival.rs` 和 `handbook/farming_cards.rs`。结业汇总可先于地图显示已完成的成果。

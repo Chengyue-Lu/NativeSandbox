@@ -1616,6 +1616,7 @@ fn palm_block_model(item: Item) -> Option<&'static [crate::mesh::Vertex]> {
     match item {
         Item::CuttingBoard => Some(crate::mesh::cutting_board_model()),
         Item::WoodenWaterwheel => Some(crate::mesh::waterwheel_item_model()),
+        Item::ShortAxle => Some(crate::mesh::short_axle_model()),
         Item::StoneBoundChest => Some(crate::mesh::stone_chest_model()),
         _ => None,
     }
@@ -2054,6 +2055,14 @@ mod tests {
         let (_, span, extent) = supported_bounds(model);
         assert!(span.x > 0.9 && span.y > 0.9 && span.z < 0.4 && extent == 1.);
         check_portable_model(Item::WoodenWaterwheel, model);
+    }
+
+    #[test]
+    fn short_axle_is_a_supported_model_with_visible_ends() {
+        let shaft = crate::mesh::short_axle_model();
+        let (_, span, _) = supported_bounds(shaft);
+        assert!(span.x > 0.9 && span.y < 0.4 && span.z < 0.4);
+        check_portable_model(Item::ShortAxle, shaft);
     }
 
     fn check_portable_model(kind: Item, model: &[crate::mesh::Vertex]) {

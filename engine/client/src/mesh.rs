@@ -1273,9 +1273,18 @@ fn capture_cells(
                                         bounds.is_some_and(|bounds| bounds.contains(block))
                                     })
                             {
-                                let state = fluids
-                                    .and_then(|layer| layer[src + index])
-                                    .map_or(state, |fluid| fluid.project(state));
+                                let state = fluids.and_then(|layer| layer[src + index]).map_or(
+                                    state,
+                                    |fluid| {
+                                        // The hub draws the wheel. A wet rim also needs the
+                                        // actual water surface, including its flowing height.
+                                        fluid.project(if content::is_wheel_rim(state) {
+                                            AIR
+                                        } else {
+                                            state
+                                        })
+                                    },
+                                );
                                 *cell = Cell(Some(state));
                             }
                         }
@@ -1900,6 +1909,15 @@ fn add_special_geometry(
                     continue;
                 }
                 let state = cell_at(cells, minimum).0;
+                if state.is_some_and(|s| matches!(s, content::SHORT_AXLE | content::SHORT_AXLE_Z))
+                    && axle_owner(state.unwrap(), |delta| {
+                        cell_at(cells, offset_cell(minimum, delta)).0
+                    })
+                    .is_some()
+                {
+                    // The rotating wheel owns this shaft, including when stopped.
+                    continue;
+                }
                 if let Some(special) = state.filter(|&block| {
                     content::is_flower(block)
                         || content::is_sapling(block)
@@ -4688,6 +4706,34 @@ pub(crate) fn waterwheel_item_model() -> &'static [Vertex] {
     })
 }
 
+pub(crate) fn short_axle_model() -> &'static [Vertex] {
+    static AXLE: OnceLock<Vec<Vertex>> = OnceLock::new();
+    AXLE.get_or_init(|| {
+        let state = content::SHORT_AXLE;
+        bound_model_or_box(
+            state,
+            surface_layer(state, [0, 1, 0], false),
+            [0., 0.375, 0.375],
+            [1., 0.625, 0.625],
+        )
+    })
+}
+
+// Pick one owner even when a single axle sits between two hubs.
+fn axle_owner(
+    state: BlockState,
+    block: impl Fn([i32; 3]) -> Option<BlockState>,
+) -> Option<[i32; 3]> {
+    let (axis, hub) = match state {
+        content::SHORT_AXLE => ([1, 0, 0], content::WOODEN_WATERWHEEL),
+        content::SHORT_AXLE_Z => ([0, 0, 1], content::WOODEN_WATERWHEEL_Z),
+        _ => return None,
+    };
+    [axis, axis.map(|n| -n)]
+        .into_iter()
+        .find(|&d| block(d) == Some(hub))
+}
+
 fn waterwheel_rotor() -> &'static [Vertex] {
     static ROTOR: OnceLock<Vec<Vertex>> = OnceLock::new();
     ROTOR.get_or_init(|| {
@@ -4930,6 +4976,34 @@ pub fn rotating_waterwheels(
         let turn = glam::Quat::from_rotation_x(-rotation.angle(blend));
         let turned = wheel.facing == engine_core::HorizontalFacing::East;
         let brightness = light(base.map(|coordinate| coordinate + 0.5));
+        for side in [-1, 1] {
+            let delta = wheel.facing.rotate([side, 0, 0]);
+            let Some(at) = wheel.center.checked_offset(delta) else {
+                continue;
+            };
+            let Some(state) = world.block(at) else {
+                continue;
+            };
+            if axle_owner(state, |d| at.checked_offset(d).and_then(|p| world.block(p)))
+                != Some(delta.map(|n| -n))
+            {
+                continue;
+            }
+            let origin = at.0.map(|c| c as f32);
+            let brightness = light(origin.map(|c| c + 0.5));
+            vertices.extend(short_axle_model().iter().map(|vertex| {
+                let local = glam::Vec3::from(vertex.position) - glam::Vec3::splat(0.5);
+                let point = pivot + turn * local;
+                let [x, y, z] = waterwheel_position(point.to_array(), origin, turned);
+                let shade = brightness * vertex.light;
+                crate::actor::ActorVertex {
+                    position: [x, y, z, 1.],
+                    color: [shade, shade, shade, 1.],
+                    uv: vertex.uv,
+                    tile: vertex.layer,
+                }
+            }));
+        }
         vertices.extend(rotor.iter().chain(waterwheel_shaft()).map(|vertex| {
             let point = pivot + turn * (glam::Vec3::from(vertex.position) - pivot);
             let [x, y, z] = waterwheel_position(point.to_array(), base, turned);

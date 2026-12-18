@@ -61,7 +61,7 @@ pub static WATERWHEEL: MultiblockDefinition<8> = MultiblockDefinition {
 };
 
 pub const fn is_waterwheel(state: BlockState) -> bool {
-    matches!(state, WOODEN_WATERWHEEL..=WATERWHEEL_PART_Z)
+    matches!(state, WOODEN_WATERWHEEL | WOODEN_WATERWHEEL_Z) || crate::content::is_wheel_rim(state)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -109,6 +109,26 @@ impl Waterwheel {
         Some(edits)
     }
 
+    pub(crate) fn placement(self, world: &World<DenseSection>) -> Option<[BlockEdit; 9]> {
+        let mut edits = self.edits()?;
+        for edit in &mut edits {
+            let terrain = world.terrain_block(edit.position)?;
+            if terrain != AIR && !crate::content::replaceable_vegetation(terrain) {
+                return None;
+            }
+            if let Some(water) = world.fluid_at(edit.position) {
+                if edit.position == self.center || water.kind() != FluidKind::Water {
+                    return None;
+                }
+                edit.state = water.project(edit.state);
+            }
+            if !world.accepts_terrain_edit(*edit) {
+                return None;
+            }
+        }
+        Some(edits)
+    }
+
     pub fn from_part(
         world: &World<DenseSection>,
         position: BlockPosition,
@@ -117,7 +137,10 @@ impl Waterwheel {
         if let Some(wheel) = Self::from_controller(position, state) {
             return wheel.intact(world).then_some(wheel);
         }
-        let facing = match state {
+        if !crate::content::is_wheel_rim(state) {
+            return None;
+        }
+        let facing = match world.terrain_block(position)? {
             WATERWHEEL_PART => HorizontalFacing::North,
             WATERWHEEL_PART_Z => HorizontalFacing::East,
             _ => return None,
@@ -133,7 +156,7 @@ impl Waterwheel {
         self.edits().is_some_and(|edits| {
             edits
                 .into_iter()
-                .all(|part| world.block(part.position) == Some(part.state))
+                .all(|part| world.terrain_block(part.position) == Some(part.state))
         })
     }
 
@@ -141,34 +164,45 @@ impl Waterwheel {
         self.current_direction(world) != 0
     }
 
-    fn current_direction(self, world: &World<DenseSection>) -> i8 {
-        if !self.intact(world) {
-            return 0;
-        }
-        let strength = |offset| {
-            self.center
-                .checked_offset(self.facing.rotate(offset))
-                .and_then(|at| world.fluid_at(at))
-                .filter(|fluid| fluid.kind() == FluidKind::Water)
+    fn lower_rim(self) -> Option<[BlockPosition; 3]> {
+        let at = |z| self.center.checked_offset(self.facing.rotate([0, -1, z]));
+        Some([at(-1)?, at(0)?, at(1)?])
+    }
+
+    pub(crate) fn rim_flow(self, world: &World<DenseSection>) -> (u8, i8) {
+        let Some(row) = self.lower_rim() else {
+            return (0, 0);
         };
-        // The wheel needs directed flow near its lower rim. Static water does not do work.
-        for (y, sweep) in [(-2, -2..=2), (-1, -3..=-2), (-1, 2..=3)] {
-            for z in sweep {
-                let Some(flow) = strength([0, y, z]).filter(|water| !water.source()) else {
-                    continue;
-                };
-                for step in [-1, 1] {
-                    if let Some(neighbor) = strength([0, y, z + step]) {
-                        match flow.level().cmp(&neighbor.level()) {
-                            std::cmp::Ordering::Greater => return step as i8,
-                            std::cmp::Ordering::Less => return -step as i8,
-                            std::cmp::Ordering::Equal => {}
-                        }
-                    }
-                }
-            }
+        let levels = row.map(|at| {
+            world
+                .fluid_at(at)
+                .filter(|w| {
+                    w.kind() == FluidKind::Water
+                        && !w.source()
+                        && u32::from(w.level()) < FluidKind::FULL
+                })
+                .map_or(0, |w| w.level())
+        });
+        let count = levels.iter().filter(|&&level| level != 0).count() as u8;
+        let [a, b, c] = levels;
+        let direction = if count != 3 {
+            0
+        } else if a > b && b > c {
+            1
+        } else if a < b && b < c {
+            -1
+        } else {
+            0
+        };
+        (count, direction)
+    }
+
+    fn current_direction(self, world: &World<DenseSection>) -> i8 {
+        if self.intact(world) {
+            self.rim_flow(world).1
+        } else {
+            0
         }
-        0
     }
 
     pub(crate) fn pipe_passage(
@@ -176,8 +210,9 @@ impl Waterwheel {
         inlet: BlockPosition,
         state: BlockState,
         direction: [i32; 3],
-    ) -> Option<(Self, BlockPosition, i8)> {
+    ) -> Option<(Self, [BlockPosition; 3], i8)> {
         let wheel = Self::from_part(world, inlet, state)?;
+        let mut row = wheel.lower_rim()?;
         for sign in [-1, 1] {
             if direction == wheel.facing.rotate([0, 0, sign])
                 && wheel
@@ -185,10 +220,10 @@ impl Waterwheel {
                     .checked_offset(wheel.facing.rotate([0, -1, -sign]))
                     == Some(inlet)
             {
-                let exit = wheel
-                    .center
-                    .checked_offset(wheel.facing.rotate([0, -1, sign]))?;
-                return Some((wheel, exit, sign as i8));
+                if sign < 0 {
+                    row.reverse();
+                }
+                return Some((wheel, row, sign as i8));
             }
         }
         None
@@ -212,9 +247,15 @@ impl Waterwheel {
         })
     }
 
-    pub(crate) fn removal(self) -> Option<[BlockEdit; 9]> {
-        self.edits()
-            .map(|edits| edits.map(|edit| BlockEdit { state: AIR, ..edit }))
+    pub(crate) fn removal(self, world: &World<DenseSection>) -> Option<[BlockEdit; 9]> {
+        self.edits().map(|edits| {
+            edits.map(|edit| BlockEdit {
+                state: world
+                    .fluid_at(edit.position)
+                    .map_or(AIR, |fluid| fluid.project(AIR)),
+                ..edit
+            })
+        })
     }
 }
 
@@ -304,9 +345,52 @@ fn load_axis(state: BlockState) -> Option<HorizontalFacing> {
     }
 }
 
+pub fn accepts_shaft_item(state: BlockState) -> bool {
+    is_waterwheel(state) || load_axis(state).is_some() || timber::is_part(state)
+}
+
+pub(crate) fn shaft_port(state: BlockState, face: [i32; 3]) -> bool {
+    let facing = match state {
+        WOODEN_WATERWHEEL | crate::content::SHORT_AXLE => HorizontalFacing::North,
+        WOODEN_WATERWHEEL_Z | crate::content::SHORT_AXLE_Z => HorizontalFacing::East,
+        _ => {
+            let Some(facing) = load_axis(state) else {
+                return false;
+            };
+            facing
+        }
+    };
+    accepts_axle(state, face)
+        && [-1, 1]
+            .into_iter()
+            .any(|sign| facing.rotate([sign, 0, 0]) == face)
+}
+
 fn accepts_axle(state: BlockState, through: [i32; 3]) -> bool {
     crate::large_kiln::bellows_facing(state)
         .is_none_or(|facing| crate::large_kiln::bellows_shaft(facing) == through)
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Drive {
+    NoAxle,
+    Misaligned,
+    NoWheel,
+    Incomplete,
+    OtherLoad,
+    Lifting,
+    Stopped(u8),
+    Powered(u8),
+}
+
+impl Drive {
+    fn power(self) -> u8 {
+        if let Self::Powered(value) = self {
+            value
+        } else {
+            0
+        }
+    }
 }
 
 pub(crate) fn power_for_load(
@@ -315,22 +399,35 @@ pub(crate) fn power_for_load(
     reserved: &BTreeSet<BlockPosition>,
     routed: &BTreeMap<BlockPosition, RoutedWheel>,
 ) -> u8 {
+    drive_for_load(world, load, reserved, routed).power()
+}
+
+pub(crate) fn drive_for_load(
+    world: &World<DenseSection>,
+    load: BlockPosition,
+    reserved: &BTreeSet<BlockPosition>,
+    routed: &BTreeMap<BlockPosition, RoutedWheel>,
+) -> Drive {
+    use crate::content::{SHORT_AXLE, SHORT_AXLE_Z};
     let Some(state) = world.block(load) else {
-        return 0;
+        return Drive::Incomplete;
     };
     let Some(facing) = load_axis(state) else {
-        return 0;
+        return Drive::Misaligned;
     };
     if timber::is_controller(state) && timber::controller_at(world, load) != Some(load) {
-        return 0;
+        return Drive::Incomplete;
     }
-    let mut available = 0;
+    let mut best = Drive::NoAxle;
     for step in [-1, 1] {
-        if load
-            .checked_offset(facing.rotate([step, 0, 0]))
-            .and_then(|at| world.block(at))
-            != Some(axle_for(facing))
-        {
+        let offset = facing.rotate([step, 0, 0]);
+        let Some(join) = load.checked_offset(offset).and_then(|at| world.block(at)) else {
+            continue;
+        };
+        if join != axle_for(facing) || !accepts_axle(state, offset) {
+            if matches!(join, SHORT_AXLE | SHORT_AXLE_Z) {
+                best = best.max(Drive::Misaligned);
+            }
             continue;
         }
         let Some(center) = load.checked_offset(facing.rotate([2 * step, 0, 0])) else {
@@ -338,24 +435,50 @@ pub(crate) fn power_for_load(
         };
         let Some(wheel) = world
             .block(center)
-            .and_then(|state| Waterwheel::from_controller(center, state))
+            .and_then(|s| Waterwheel::from_controller(center, s))
         else {
+            best = best.max(Drive::NoWheel);
             continue;
         };
-        if wheel.facing != facing
-            || reserved.contains(&center)
-            || wheel.attached_load(world) != Some(load)
-        {
-            continue;
-        }
-        let flow = if wheel.driven(world) {
-            RATED_WHEEL_FLOW
+        let drive = if wheel.facing != facing {
+            Drive::Misaligned
+        } else if !wheel.intact(world) {
+            Drive::Incomplete
+        } else if reserved.contains(&center) {
+            Drive::Lifting
+        } else if wheel.attached_load(world) != Some(load) {
+            Drive::OtherLoad
         } else {
-            routed.get(&center).map_or(0, |drive| drive.flow)
+            let (wet, direction) = wheel.rim_flow(world);
+            if direction != 0 {
+                Drive::Powered(RATED_WHEEL_FLOW)
+            } else if let Some(drive) = routed.get(&center).filter(|d| d.flow > 0) {
+                Drive::Powered(drive.flow)
+            } else {
+                Drive::Stopped(wet)
+            }
         };
-        available = available.max(flow);
+        best = best.max(drive);
     }
-    available
+    best
+}
+
+pub(crate) fn axle_load(
+    world: &World<DenseSection>,
+    at: BlockPosition,
+    state: BlockState,
+) -> Option<BlockPosition> {
+    let dx = match state {
+        crate::content::SHORT_AXLE => [1, 0, 0],
+        crate::content::SHORT_AXLE_Z => [0, 0, 1],
+        _ => return None,
+    };
+    [dx, dx.map(|n| -n)].into_iter().find_map(|step| {
+        let load = at.checked_offset(step)?;
+        let machine = world.block(load)?;
+        let axis = load_axis(machine)?;
+        (axle_for(axis) == state && accepts_axle(machine, step.map(|n| -n))).then_some(load)
+    })
 }
 
 pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>, has_research: bool) {
@@ -381,7 +504,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>, has_research
         "farmstead.rs",
         vec![Part::one(Role::Station, Item::WoodenWaterwheel, 1)],
     );
-    entry.note = "在实心顶面放置木水轮，轮面需三格宽、三格高。流水从下缘经过，轴心可经一格短轴带动同轴的一台机器。";
+    entry.note = "对准河床顶面放置木水轮。底排三格均须有同向流水，也可从底排一端接入工程供水。轴心用一格同轴短轴连接设备。";
     entries.insert(mill_index.unwrap_or(entries.len()), entry);
     let mut entry = Entry::from_rule(
         Method::Processing,
@@ -427,40 +550,71 @@ mod tests {
                 );
             }
 
-            let upstream = wheel
-                .center
-                .checked_offset(facing.rotate([0, -2, -2]))
-                .unwrap();
-            let downstream = wheel
-                .center
-                .checked_offset(facing.rotate([0, -2, -1]))
-                .unwrap();
+            let row = wheel.lower_rim().unwrap();
             let water = FluidKind::Water;
-            world
-                .apply(&[
-                    BlockEdit {
-                        position: upstream,
-                        state: water.source(),
-                    },
-                    BlockEdit {
-                        position: downstream,
-                        state: water.source(),
-                    },
-                ])
-                .unwrap();
-            assert!(!wheel.driven(&world));
-            world
-                .apply(&[BlockEdit {
-                    position: downstream,
-                    state: water.flow_state(6),
-                }])
-                .unwrap();
-            assert!(wheel.driven(&world));
-            world.apply(&wheel.removal().unwrap()).unwrap();
-            assert!(!wheel.driven(&world));
+            let fill = |world: &mut World<DenseSection>, levels: [u32; 3]| {
+                let mut edits = Vec::new();
+                for (position, level) in row.into_iter().zip(levels) {
+                    let rim = world.terrain_block(position).unwrap();
+                    let state = match level {
+                        0 => AIR,
+                        9 => water.source(),
+                        n => water.flow_state(n),
+                    };
+                    let fluid = crate::FluidState::split_block(state).1;
+                    edits.push(BlockEdit {
+                        position,
+                        state: fluid.map_or(rim, |f| f.project(rim)),
+                    });
+                }
+                world.apply(&edits).unwrap();
+            };
             for part in parts {
-                assert_eq!(world.block(part.position), Some(AIR));
+                assert_eq!(
+                    crate::content::is_solid(part.state),
+                    part.position == wheel.center
+                );
             }
+            for z in -1..=1 {
+                world
+                    .apply(&[BlockEdit {
+                        position: wheel
+                            .center
+                            .checked_offset(facing.rotate([0, -2, z]))
+                            .unwrap(),
+                        state: water.flow_state((6 - z) as u32),
+                    }])
+                    .unwrap();
+            }
+            assert!(!wheel.driven(&world));
+            for levels in [
+                [9, 9, 9],
+                [9, 7, 6],
+                [7, 6, 0],
+                [7, 0, 5],
+                [0, 6, 5],
+                [7, 6, 7],
+                [6, 6, 6],
+                [8, 7, 6],
+            ] {
+                fill(&mut world, levels);
+                assert!(!wheel.driven(&world));
+            }
+            for (levels, direction) in [([7, 6, 5], 1), ([4, 5, 6], -1)] {
+                fill(&mut world, levels);
+                assert_eq!(wheel.current_direction(&world), direction);
+                for position in row {
+                    let state = world.block(position).unwrap();
+                    assert_eq!(Waterwheel::from_part(&world, position, state), Some(wheel));
+                    assert!(!crate::content::is_solid(state));
+                }
+            }
+            let saved = row.map(|at| world.fluid_at(at));
+            world.apply(&wheel.removal(&world).unwrap()).unwrap();
+            assert!(!wheel.driven(&world));
+            assert_eq!(saved, row.map(|at| world.fluid_at(at)));
+            world.apply(&wheel.placement(&world).unwrap()).unwrap();
+            assert_eq!(wheel.current_direction(&world), -1);
         }
     }
 }

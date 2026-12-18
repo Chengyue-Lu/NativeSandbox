@@ -426,21 +426,16 @@ fn forestry_world_requires_a_live_water_observation_and_a_saved_research_order()
     assert_eq!(game.world().block(axle), Some(SHORT_AXLE));
     assert_eq!(game.world().block(mill), Some(WATER_MILL));
 
-    for offset in [
-        [0, -2, 3],
-        [0, -2, 4],
-        [-1, -1, 3],
-        [1, -1, 3],
-        [-1, -1, 4],
-        [1, -1, 4],
-        [0, -1, 2],
-    ] {
-        edit(&mut game, base.checked_offset(offset).unwrap(), STONE);
+    for z in 3..=6 {
+        edit(&mut game, base.checked_offset([0, -1, z]).unwrap(), STONE);
+        for x in [-1, 1] {
+            edit(&mut game, base.checked_offset([x, 0, z]).unwrap(), STONE);
+        }
     }
-    edit(&mut game, base.checked_offset([0, -1, 4]).unwrap(), AIR);
+    edit(&mut game, base.checked_offset([0, 0, 2]).unwrap(), STONE);
     edit(
         &mut game,
-        base.checked_offset([0, -1, 3]).unwrap(),
+        base.checked_offset([0, 0, 3]).unwrap(),
         FluidKind::Water.source(),
     );
     advance(&mut game, 25);

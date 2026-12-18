@@ -45,9 +45,8 @@ fn grow_nine_plants(line: SeedLine) -> Game {
     for (delta, state) in WATERWHEEL.blueprint().cells() {
         put(wheel.checked_offset(delta).unwrap(), state);
     }
+    crate::wheel_channel(wheel, -2, true, &mut put);
     let water = FluidKind::Water;
-    put(BlockPosition([10, 1, 6]), water.source());
-    put(BlockPosition([10, 1, 7]), water.flow_state(7));
     put(BlockPosition([11, 3, 8]), SHORT_AXLE);
     put(THRESHER, WATER_THRESHER);
     let mut mode = serde_json::to_value(snapshot.survival.take().unwrap()).unwrap();

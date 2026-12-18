@@ -4642,6 +4642,19 @@ impl Survival {
         ) != 0
     }
 
+    pub(crate) fn drive_status(
+        &self,
+        world: &World<DenseSection>,
+        at: BlockPosition,
+    ) -> crate::farmstead::Drive {
+        crate::farmstead::drive_for_load(
+            world,
+            at,
+            &self.irrigation.buckets,
+            &self.irrigation.routed_wheels,
+        )
+    }
+
     pub fn wheel_supplied_by_pipe(&self, at: BlockPosition) -> bool {
         self.irrigation.routed_wheels.contains_key(&at)
     }
@@ -7290,7 +7303,7 @@ impl Survival {
         if crate::farmstead::is_waterwheel(state) {
             let wheel = crate::farmstead::Waterwheel::from_part(world, block, state)
                 .ok_or("水轮结构尚未加载完整")?;
-            let edits = wheel.removal().ok_or("水轮超出建造范围")?;
+            let edits = wheel.removal(world).ok_or("水轮超出建造范围")?;
             self.rules.apply(world, changed, &edits);
             self.farm_wheels
                 .retain(|motion| motion.wheel.center != wheel.center);
@@ -9341,6 +9354,84 @@ impl Survival {
         {
             return Err("请先取下煎盘");
         }
+        let target = world
+            .block(hit.block)
+            .ok_or("Placement is outside the world")?;
+        let on_axle = matches!(
+            target,
+            crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z
+        ) && crate::farmstead::shaft_port(target, hit.face);
+        if held.item == Item::ShortAxle
+            && crate::farmstead::accepts_shaft_item(target)
+            && !crate::farmstead::shaft_port(target, hit.face)
+        {
+            return Err("请对准轮心或设备的传动轴端面");
+        }
+        if matches!(
+            target,
+            crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z
+        ) && matches!(
+            held.item,
+            Item::AdvancedWorkbench
+                | Item::WoodTimberMachine
+                | Item::WaterMixer
+                | Item::WoodenBellows
+                | Item::WaterMill
+                | Item::WaterThresher
+                | Item::SeedWinnower
+                | Item::ShortAxle
+        ) && !on_axle
+        {
+            return Err("请对准短轴端面");
+        }
+        // Side clicks specify the destination, not its foundation. Reuse the
+        // existing support, footprint and occupancy checks at the destination.
+        let floor_item = matches!(
+            held.item,
+            Item::BreedingTable
+                | Item::KitchenTable
+                | Item::FertilizerVat
+                | Item::GrainCabinet
+                | Item::CellarShelf
+                | Item::WoodenLoom
+                | Item::WoodenPress
+                | Item::ButcherRack
+                | Item::BrickMold
+        ) || (held.item == Item::AdvancedWorkbench && !on_axle)
+            || held.item.block().is_some_and(|s| {
+                crate::kitchen::Fixture::decode(s).is_some()
+                    || crate::content::livestock_fixture(s).is_some()
+                    || crate::content::is_chicken_nest(s)
+                    || s == crate::content::TANNING_VAT
+            });
+        let hit = if floor_item && hit.face[1] == 0 {
+            let floor = hit
+                .block
+                .checked_offset(hit.face)
+                .and_then(|at| offset(at, -1))
+                .ok_or("Placement is outside the world")?;
+            RayHit {
+                block: floor,
+                face: [0, 1, 0],
+                ..hit
+            }
+        } else {
+            hit
+        };
+        let shaft_aligned = || {
+            let [x, _, z] = player.direction();
+            if hit.face[0] != 0 {
+                if z >= 0. {
+                    crate::HorizontalFacing::North
+                } else {
+                    crate::HorizontalFacing::South
+                }
+            } else if x >= 0. {
+                crate::HorizontalFacing::West
+            } else {
+                crate::HorizontalFacing::East
+            }
+        };
         if held.item == Item::BreedingTable {
             if hit.face != [0, 1, 0] {
                 return Err("对准实心顶面放下农作台");
@@ -9446,11 +9537,6 @@ impl Survival {
                 .ok_or("机器超出建造范围")?;
             let installation = crate::farmstead::timber::Installation::toward(at, player, hit.face);
             let parts = installation.parts().ok_or("机器超出建造范围")?;
-            let on_axle = hit.face[1] == 0
-                && matches!(
-                    world.block(hit.block),
-                    Some(crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z)
-                );
             if !on_axle
                 && !parts.iter().all(|part| {
                     offset(part.position, -1)
@@ -9576,20 +9662,17 @@ impl Survival {
             let bottom = offset(hit.block, 1).ok_or("水轮超出建造范围")?;
             let wheel = crate::farmstead::Waterwheel::from_placement(bottom, player)
                 .ok_or("水轮超出建造范围")?;
-            let parts = wheel.edits().ok_or("水轮超出建造范围")?;
-            if parts.iter().any(|&edit| {
-                !world
-                    .block(edit.position)
-                    .is_some_and(|block| block == AIR || replaceable_vegetation(block))
-                    || !world.accepts_terrain_edit(edit)
-                    || player.overlaps(edit.position)
-                    || self
-                        .wildlife
-                        .animals()
-                        .iter()
-                        .any(|animal| animal.cell_at(tick) == edit.position)
-            }) {
-                return Err("水轮需要三格高、三格宽的空位");
+            let parts = wheel
+                .placement(world)
+                .ok_or("水轮需要三格宽、三格高，轮缘可入水，轴心须留空")?;
+            if player.overlaps(wheel.center)
+                || self
+                    .wildlife
+                    .animals()
+                    .iter()
+                    .any(|animal| animal.cell_at(tick) == wheel.center)
+            {
+                return Err("水轮轴心被占用");
             }
             self.rules.apply(world, changed, &parts);
             self.farm_wheels
@@ -9870,6 +9953,8 @@ impl Survival {
             } else {
                 WAYMARKER_NORTH
             }
+        } else if on_axle && matches!(held.item, Item::AdvancedWorkbench | Item::WaterMixer) {
+            held.block().expect("shaft driven equipment") + shaft_aligned() as BlockState
         } else if held.item == Item::IrrigationBrick {
             crate::content::IRRIGATION_BRICK
                 + crate::HorizontalFacing::facing_player(player.direction()).opposite()
@@ -9939,7 +10024,11 @@ impl Survival {
                 false,
             )
         } else if held.item == Item::WoodenBellows {
-            let front = hit.face.map(|axis| -axis);
+            let front = if on_axle {
+                hit.face
+            } else {
+                hit.face.map(|axis| -axis)
+            };
             let facing = crate::HorizontalFacing::from_front(front)
                 .unwrap_or_else(|| crate::HorizontalFacing::facing_player(player.direction()));
             crate::content::WOODEN_BELLOWS + facing as BlockState
@@ -12098,8 +12187,11 @@ impl WorldRules {
             .iter()
             .filter_map(|edit| {
                 let before = world.block(edit.position)?;
-                let barrier =
-                    |state| FluidKind::at(state).is_none() && !matches!(state, AIR | FIRE);
+                let barrier = |state| {
+                    !crate::content::is_wheel_rim(state)
+                        && FluidKind::at(state).is_none()
+                        && !matches!(state, AIR | FIRE)
+                };
                 (barrier(before) != barrier(edit.state)).then_some(edit.position)
             })
             .collect();

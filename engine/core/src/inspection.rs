@@ -254,14 +254,55 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         kind,
         details: Vec::new(),
     };
-    if content::WOODEN_BELLOWS <= state && state <= content::WOODEN_BELLOWS_WEST {
-        view.text(
-            if mode.is_some_and(|mode| mode.farm_powered(game.world(), at)) {
-                "轴驱供风"
-            } else {
-                "短轴未供力"
-            },
-        );
+    let axle = matches!(state, content::SHORT_AXLE | content::SHORT_AXLE_Z);
+    let load = if axle {
+        crate::farmstead::axle_load(game.world(), at, state)
+    } else if content::is_advanced_workbench(state)
+        || content::is_water_mill(state)
+        || content::is_water_thresher(state)
+        || content::is_seed_winnower(state)
+        || crate::farmstead::mixing::mixer_facing(state).is_some()
+        || crate::large_kiln::bellows_facing(state).is_some()
+    {
+        Some(at)
+    } else {
+        crate::farmstead::timber::controller_at(game.world(), at)
+    };
+    if let (Some(load), Some(mode)) = (load, mode) {
+        use crate::farmstead::{Drive, RATED_WHEEL_FLOW};
+        match mode.drive_status(game.world(), load) {
+            Drive::NoAxle => view.text("未接动力 · 需同轴短轴"),
+            Drive::NoWheel => view.text("短轴已接 · 未接水轮"),
+            Drive::Misaligned => view.text("传动轴方向不符"),
+            Drive::Incomplete => view.text("传动结构不完整"),
+            Drive::OtherLoad => view.text("水轮已带动另一台设备"),
+            Drive::Lifting => view.text("提水斗占用动力"),
+            Drive::Stopped(3) => view.text("已连接 · 水流方向不一致"),
+            Drive::Stopped(wet) => view.text(format!("已连接 · 底排流水 {wet}/3")),
+            Drive::Powered(rate) => {
+                let percent = u32::from(rate) * 100 / u32::from(RATED_WHEEL_FLOW);
+                if content::is_advanced_workbench(state) {
+                    let active = mode.workbench(load).filter(|job| job.remaining > 0);
+                    if active.is_some_and(|job| !job.accepts_assistance()) {
+                        view.text("动力已接通 · 本工单不受助力");
+                    } else {
+                        let label = if active.is_some() {
+                            "木作助力中"
+                        } else {
+                            "木作可助力"
+                        };
+                        view.text(format!(
+                            "动力已接通 · {label} ×{:.2}",
+                            1.0 + f32::from(rate) / f32::from(RATED_WHEEL_FLOW)
+                        ));
+                    }
+                } else {
+                    view.text(format!("动力已接通 · {percent}%"));
+                }
+            }
+        }
+    } else if axle {
+        view.text("短轴未接设备");
     }
     if let Some(oven) = mode.and_then(|mode| mode.oven_at(at, game.world())) {
         if expanded {
@@ -593,36 +634,6 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             "水阀已打开"
         });
     }
-    if content::is_advanced_workbench(state)
-        && let Some(mode) = mode
-    {
-        let active = mode.workbench(at);
-        if active.is_some_and(|work| work.accepts_assistance()) {
-            view.text(if mode.farm_powered(game.world(), at) {
-                "水轮助力加工中"
-            } else {
-                "手工加工中，可接水轮助力"
-            });
-        } else if expanded {
-            view.text("木作工单可用短轴连接水轮");
-        }
-    }
-    if let Some(load) = if content::is_water_mill(state)
-        || content::is_water_thresher(state)
-        || content::is_seed_winnower(state)
-    {
-        Some(at)
-    } else {
-        crate::farmstead::timber::controller_at(game.world(), at)
-    } {
-        view.text(
-            if mode.is_some_and(|mode| mode.farm_powered(game.world(), load)) {
-                "水轮供力"
-            } else {
-                "等待水轮或短轴"
-            },
-        );
-    }
     if content::is_water_mill(state)
         && let Some(work) = mode.and_then(|mode| mode.workbench(at))
         && work.remaining != 0
@@ -640,7 +651,10 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             Some(wheel) if mode.is_some_and(|mode| mode.wheel_supplied_by_pipe(wheel.center)) => {
                 view.text("工程来水正在驱动水轮");
             }
-            Some(_) => view.text("轮缘没有有效流水"),
+            Some(wheel) => match wheel.rim_flow(game.world()).0 {
+                3 => view.text("底排流水方向不一致"),
+                n => view.text(format!("底排流水 {n}/3 · 水轮停转")),
+            },
             None => view.text("水轮结构未完整加载"),
         }
         if expanded {

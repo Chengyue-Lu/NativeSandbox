@@ -284,12 +284,28 @@ fn place_facing(
     direction: impl Fn([f32; 3]) -> bool,
 ) {
     let floor = at.checked_offset([0, -1, 0]).unwrap();
+    let aimed = |g: &Game| {
+        direction(g.player().direction())
+            && g.aim()
+                .is_some_and(|hit| hit.block == floor && hit.face == [0, 1, 0])
+    };
+    // Stand at the inner edge of the raised bank and aim at the top of
+    // the riverbed. The generic placement camera aims through the bank.
+    let bank = if item == Item::WoodenWaterwheel {
+        let [x, y, z] = at.0.map(|n| n as f32);
+        let eye = game.player().eye()[1] - game.player().feet[1];
+        game.review_pose(
+            [x - 0.4, y + 1., z + 0.5],
+            std::f32::consts::FRAC_PI_2,
+            -(1. + eye).atan2(0.9),
+        )
+        .is_ok()
+            && aimed(game)
+    } else {
+        false
+    };
     assert!(
-        look_at(game, floor, |g| {
-            direction(g.player().direction())
-                && g.aim()
-                    .is_some_and(|hit| hit.block == floor && hit.face == [0, 1, 0])
-        }),
+        bank || look_at(game, floor, aimed),
         "clear placement view for {item:?} at {at:?}"
     );
     let main = slot(game, item);
@@ -309,8 +325,8 @@ fn power_the_flour_mill(
     } = world;
     let land = nearby(game, *basic);
     let mill_yard = nearby_patch(game, *advanced, 14, 5, 6);
-    let source = mill_yard.checked_offset([1, 0, 2]).unwrap();
-    let wheel = mill_yard.checked_offset([1, 2, 3]).unwrap();
+    let source = mill_yard.checked_offset([1, 0, 1]).unwrap();
+    let wheel = mill_yard.checked_offset([1, 1, 3]).unwrap();
     let bottom = wheel.checked_offset([0, -1, 0]).unwrap();
     let axle = wheel.checked_offset([1, 0, 0]).unwrap();
     let mill = wheel.checked_offset([2, 0, 0]).unwrap();
@@ -363,21 +379,36 @@ fn power_the_flour_mill(
     use_item(game, Item::WoodenBucket, "木提桶已装满水");
 
     let wheat_ground = wheat.checked_offset([0, -1, 0]).unwrap();
-    for at in [bottom, axle, mill] {
+    for at in [axle, mill] {
         let [x, y, z] = at.0;
         for yy in mill_yard.0[1]..y {
             place(game, BlockPosition([x, yy, z]), Item::Lumber);
         }
     }
     // The side walls keep the bucket-fed current under the wheel, even on sloping terrain.
-    for dx in [-1, 1] {
-        place(
-            game,
-            source.checked_offset([dx, 0, 0]).unwrap(),
-            Item::Lumber,
-        );
+    get_material(
+        game,
+        river,
+        |s| matches!(s, content::DIRT | content::GRASS),
+        Item::Dirt,
+        3,
+    );
+    for dz in 0..=3 {
+        for dx in [-1, 1] {
+            let wall = source.checked_offset([dx, 0, dz]).unwrap();
+            if wall != axle.checked_offset([0, -1, 0]).unwrap() {
+                place(game, wall, if dz >= 2 { Item::Dirt } else { Item::Lumber });
+            }
+        }
     }
-    clear_vegetation(game, source.checked_offset([0, 0, -1]).unwrap());
+    place(
+        game,
+        source.checked_offset([0, 0, -1]).unwrap(),
+        Item::Lumber,
+    );
+    for dz in 1..=3 {
+        clear_vegetation(game, source.checked_offset([0, 0, dz]).unwrap());
+    }
     clear_vegetation(game, source);
     assert!(aim(game, source.checked_offset([0, -1, 0]).unwrap(), true));
     use_item(game, Item::WoodenBucket, "已倒出水源");
@@ -386,7 +417,7 @@ fn power_the_flour_mill(
         record(game, source, Observation::FlowingWater)
             || record(
                 game,
-                source.checked_offset([0, 0, -1]).unwrap(),
+                source.checked_offset([0, 0, 1]).unwrap(),
                 Observation::FlowingWater
             ),
         "placed source must sustain a real directional stream"
@@ -436,7 +467,7 @@ fn power_the_flour_mill(
     advance(game, 100);
     let water_at_rim: Vec<_> = (-3..=3)
         .map(|dz| {
-            let at = wheel.checked_offset([0, -2, dz]).unwrap();
+            let at = wheel.checked_offset([0, -1, dz]).unwrap();
             (at, game.world().block(at), game.world().fluid_at(at))
         })
         .collect();
@@ -793,8 +824,10 @@ fn brew_vinegar(
     wait_at(game, river, "jar air-drying", |g| {
         g.world().block(ground) == Item::DryJar.block()
     });
+    make_room_for_produce(game, 2);
     let dry_jar = mine(game, &[(ground, content::DRY_JAR_BLOCK)], |_| true, None);
-    collect(game, dry_jar, |stack| stack.item == Item::DryJar);
+    collect_nearby_drop(game, dry_jar, Item::DryJar, 0);
+    assert_eq!(count(game, Item::DryJar), 1);
     fire_batch(game, *basic, *kiln, Item::DryJar, 1, river);
     assert_eq!(count(game, Item::CeramicJar), 1);
 

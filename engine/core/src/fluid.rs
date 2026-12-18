@@ -348,7 +348,7 @@ impl FluidTicks {
             .chain(HORIZONTAL)
             .chain(HORIZONTAL.map(|[x, _, z]| [x, 1, z]));
         for candidate in offsets.filter_map(|offset| position.checked_offset(offset)) {
-            let current = world.sample(candidate);
+            let current = flow_cell(world, candidate);
             if current == BlockSample::Outside {
                 continue;
             }
@@ -398,15 +398,17 @@ impl FluidTicks {
                     let Some(provider) = position.checked_offset([x, y, z]) else {
                         continue;
                     };
-                    if !world
-                        .block(provider)
-                        .is_some_and(|state| FluidKind::at(state).is_some())
-                    {
+                    if !world.block(provider).is_some_and(|state| {
+                        FluidKind::at(crate::FluidState::flow_view(state)).is_some()
+                    }) {
                         continue;
                     }
                     for offset in HORIZONTAL {
                         if let Some(target) = provider.checked_offset(offset)
-                            && world.block(target).is_some_and(passable)
+                            && world
+                                .block(target)
+                                .map(crate::FluidState::flow_view)
+                                .is_some_and(passable)
                         {
                             self.waiting.remove(&target);
                             self.enqueue(target);
@@ -498,6 +500,23 @@ impl FluidTicks {
                     self.waiting.insert(position);
                     continue;
                 }
+            };
+            // Only water can pass through the paddles. Recompose every change
+            // with the same rim, including drainage and source renewal.
+            let next = if !matches!(next, Change::Keep)
+                && let Some(rim) = world
+                    .terrain_block(position)
+                    .filter(|&s| crate::content::is_wheel_rim(s))
+            {
+                match next {
+                    Change::Flow(FluidKind::Water, state) => {
+                        let (_, water) = crate::FluidState::split_block(state);
+                        Change::Flow(FluidKind::Water, water.map_or(rim, |f| f.project(rim)))
+                    }
+                    _ => Change::Keep,
+                }
+            } else {
+                next
             };
             if let Some(kind) = next.delay_kind()
                 && due_kind != Some(kind)
@@ -600,6 +619,13 @@ fn passable(state: BlockState) -> bool {
     matches!(state, AIR | FIRE) || is_flow(state)
 }
 
+fn flow_cell(world: &World<DenseSection>, at: BlockPosition) -> BlockSample {
+    match world.sample(at) {
+        BlockSample::Resident(state) => BlockSample::Resident(crate::FluidState::flow_view(state)),
+        other => other,
+    }
+}
+
 fn sample(
     world: &World<DenseSection>,
     position: BlockPosition,
@@ -607,7 +633,7 @@ fn sample(
 ) -> Option<BlockState> {
     match position
         .checked_offset(offset)
-        .map_or(BlockSample::Outside, |target| world.sample(target))
+        .map_or(BlockSample::Outside, |target| flow_cell(world, target))
     {
         BlockSample::Resident(state) => Some(state),
         BlockSample::Outside => Some(AIR),
@@ -808,7 +834,7 @@ fn spread_directions(world: &World<DenseSection>, from: BlockPosition, kind: Flu
         for &slot in &queue[next_start..end] {
             let below = from
                 .checked_offset(offset(slot, -1))
-                .map_or(BlockSample::Outside, |position| world.sample(position));
+                .map_or(BlockSample::Outside, |position| flow_cell(world, position));
             if matches!(below, BlockSample::Resident(state) if
                 matches!(state, AIR | FIRE) || FluidKind::at(state) == Some(kind))
             {

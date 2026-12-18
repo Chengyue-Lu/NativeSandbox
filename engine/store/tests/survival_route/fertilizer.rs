@@ -35,10 +35,12 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     }
     let water = FluidKind::Water;
     for (position, state) in [
-        (at(8, 2, 6), water.source()),
-        (at(8, 2, 7), water.flow_state(6)),
         (at(9, 4, 8), SHORT_AXLE),
-        (at(8, 4, 6), water.source()),
+        (at(7, 4, 6), water.source()),
+        (at(8, 4, 6), WOODEN_FLUME),
+        (at(6, 4, 6), DIRT),
+        (at(7, 4, 5), DIRT),
+        (at(7, 4, 7), DIRT),
         (at(9, 4, 6), WOODEN_FLUME),
         (at(10, 4, 7), WOODEN_WATER_PIPE_Z),
         (at(10, 3, 6), DIRT),
@@ -65,6 +67,7 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     for (offset, state) in WATERWHEEL.blueprint().cells() {
         put(wheel.checked_offset(offset).unwrap(), state);
     }
+    crate::wheel_channel(wheel, -2, true, &mut put);
     view.sections.insert(vat.split().0, blocks);
     let mut game = Game::restore(view).unwrap();
     for (item, count) in [
@@ -139,7 +142,7 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
         installed.driven(game.world()),
         "wheel path: {:?}",
         (6..10)
-            .map(|z| game.world().fluid_at(at(8, 2, z)))
+            .map(|z| game.world().fluid_at(at(8, 3, z)))
             .collect::<Vec<_>>()
     );
     advance(&mut game, 180);

@@ -28,7 +28,7 @@ fn cleaning_threshed_grain_keeps_seeds_and_straw_out_of_both_routes() {
     .unwrap();
     let wheel = BlockPosition([8, 3, 8]);
     let winnower = BlockPosition([10, 3, 8]);
-    let wheel_inlet = BlockPosition([8, 1, 6]);
+    let wheel_inlet = BlockPosition([8, 2, 6]);
     let screen = BlockPosition([5, 1, 5]);
     let mut fixture = Game::stone_age_world(1122).snapshot();
     fixture.stream = None;
@@ -38,6 +38,7 @@ fn cleaning_threshed_grain_keeps_seeds_and_straw_out_of_both_routes() {
     for (delta, state) in WATERWHEEL.blueprint().cells() {
         put(wheel.checked_offset(delta).unwrap(), state);
     }
+    crate::wheel_channel(wheel, -2, false, &mut put);
     put(BlockPosition([9, 3, 8]), SHORT_AXLE);
     put(winnower, SEED_WINNOWER);
     put(screen, SIEVE);

@@ -145,7 +145,7 @@ impl<S: SectionStorage> WorldSection<S> {
         };
         for index in SectionIndex::all() {
             let block = section.terrain.get(index);
-            if FluidKind::at(block).is_some() {
+            if FluidKind::at(block).is_some() || crate::content::is_wheel_rim(block) {
                 section.set(index, block);
             } else if block == crate::content::APPLE_FRUIT_SITE {
                 section.fruit_sites.insert(index);

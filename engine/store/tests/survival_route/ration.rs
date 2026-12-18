@@ -3,7 +3,7 @@ use engine_core::{
     AIR, Action, BlockPosition, ControlAction, CraftingStation, FieldAchievement, Game,
     HorizontalFacing, InventorySlot, Motion, Outcome, Player, SECTION_BLOCKS, SlotAction,
     SurvivalAction,
-    content::{ADVANCED_WORKBENCH, DIRT, FluidKind, Item, SHORT_AXLE, WATER_MILL},
+    content::{ADVANCED_WORKBENCH, DIRT, Item, SHORT_AXLE, WATER_MILL},
     farmstead::WATERWHEEL,
     guide, oven,
 };
@@ -85,8 +85,9 @@ fn setup() -> Game {
     for (delta, state) in WATERWHEEL.blueprint().cells() {
         put(wheel.checked_offset(delta).unwrap(), state);
     }
-    put(BlockPosition([5, 1, 3]), FluidKind::Water.source());
-    put(BlockPosition([5, 1, 4]), FluidKind::Water.flow_state(6));
+    crate::wheel_channel(wheel, -2, true, &mut put);
+    // Keep the tailrace separate from the brick oven and its air inlet.
+    put(BlockPosition([5, 2, 7]), DIRT);
     put(BlockPosition([6, 3, 5]), SHORT_AXLE);
     put(MILL, WATER_MILL);
     put(BENCH, ADVANCED_WORKBENCH);

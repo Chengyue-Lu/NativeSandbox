@@ -2,7 +2,7 @@ use std::num::NonZeroU8;
 
 use crate::{
     AIR, BlockState,
-    content::{FluidKind, KELP, RIVER_GRASS},
+    content::{self, FluidKind, KELP, RIVER_GRASS},
 };
 
 const LEVEL_MASK: u8 = 0x0f;
@@ -58,6 +58,17 @@ impl FluidState {
 
     /// Decode the historic block representation used by generators and editing commands.
     pub fn split_block(block: BlockState) -> (BlockState, Option<Self>) {
+        if (content::WET_RIM_FIRST..=content::WET_RIM_LAST).contains(&block) {
+            let code = block - content::WET_RIM_FIRST;
+            let rim = content::WATERWHEEL_PART + code / content::WET_RIM_STRIDE;
+            let level = (code % content::WET_RIM_STRIDE) as u8;
+            let water = if level == 0 {
+                SOURCE | FluidKind::FULL as u8
+            } else {
+                level
+            };
+            return (rim, Self::from_code(water));
+        }
         let Some(kind) = FluidKind::at(block) else {
             return (block, None);
         };
@@ -73,9 +84,33 @@ impl FluidState {
         (terrain, Some(fluid))
     }
 
-    /// Present the liquid in the legacy cell view while keeping any aquatic plant.
+    /// Water flow sees the gaps between the paddles. Targeting and dismantling
+    /// still see the wheel, so wet parts cannot be displaced like ordinary water.
+    pub(crate) fn flow_view(block: BlockState) -> BlockState {
+        if content::is_wheel_rim(block) {
+            Self::split_block(block)
+                .1
+                .map_or(AIR, |fluid| fluid.project(AIR))
+        } else {
+            block
+        }
+    }
+
     pub fn project(self, terrain: BlockState) -> BlockState {
-        if terrain != AIR {
+        if matches!(
+            terrain,
+            content::WATERWHEEL_PART | content::WATERWHEEL_PART_Z
+        ) && self.kind() == FluidKind::Water
+        {
+            let offset = (terrain - content::WATERWHEEL_PART) * content::WET_RIM_STRIDE;
+            content::WET_RIM_FIRST
+                + offset
+                + if self.source() {
+                    0
+                } else {
+                    u32::from(self.level())
+                }
+        } else if terrain != AIR {
             terrain
         } else if self.source() {
             self.kind().source()

@@ -16,7 +16,7 @@ use serde_json::json;
 fn milling_meters_real_water_preserves_partial_work_and_holds_both_outputs() {
     let wheel = BlockPosition([8, 3, 8]);
     let axle = BlockPosition([9, 3, 8]);
-    let wheel_inlet = BlockPosition([8, 1, 6]);
+    let wheel_inlet = BlockPosition([8, 2, 6]);
     let mill = BlockPosition([10, 3, 8]);
     let valve = BlockPosition([10, 3, 9]);
     let tank = BlockPosition([10, 3, 10]);
@@ -34,10 +34,9 @@ fn milling_meters_real_water_preserves_partial_work_and_holds_both_outputs() {
     for (offset, state) in WATERWHEEL.blueprint().cells() {
         put(wheel.checked_offset(offset).unwrap(), state);
     }
+    crate::wheel_channel(wheel, -2, true, &mut put);
     let water = FluidKind::Water;
     for (at, state) in [
-        (wheel_inlet, water.source()),
-        (BlockPosition([8, 1, 7]), water.flow_state(7)),
         (axle, SHORT_AXLE),
         (mill, WATER_MILL),
         (valve, WOODEN_WATER_VALVE_Z),

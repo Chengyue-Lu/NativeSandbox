@@ -391,7 +391,19 @@ pub const PLACED_GLASS: BlockState = DRY_BOTTLE_MOLD + 1;
 pub const PLACED_GLASS_LAST: BlockState = PLACED_GLASS + 4;
 pub(crate) const BRICK_PILE_FIRST: BlockState = PLACED_GLASS_LAST + 1;
 pub(crate) const BRICK_PILE_LAST: BlockState = BRICK_PILE_FIRST + 23;
-const _: () = assert!(LAST_BLOCK == BRICK_PILE_LAST);
+// Each wheel orientation can share a cell with a source or any of the eight
+// flow levels. These codes only compose the terrain and fluid for cell I/O.
+pub(crate) const WET_RIM_FIRST: BlockState = BRICK_PILE_LAST + 1;
+pub(crate) const WET_RIM_STRIDE: BlockState = FluidKind::FULL + 1;
+pub(crate) const WET_RIM_LAST: BlockState = WET_RIM_FIRST + 2 * WET_RIM_STRIDE - 1;
+const _: () = assert!(LAST_BLOCK == WET_RIM_LAST);
+
+pub const fn is_wheel_rim(state: BlockState) -> bool {
+    matches!(
+        state,
+        WATERWHEEL_PART | WATERWHEEL_PART_Z | WET_RIM_FIRST..=WET_RIM_LAST
+    )
+}
 
 pub const fn is_chef_ware(state: BlockState) -> bool {
     state >= CHEF_WARE_FIRST && state <= CHEF_WARE_LAST
@@ -1442,6 +1454,24 @@ const NAMES: &[&str] = &[
     "sandbox:brick_pile_paving_2",
     "sandbox:brick_pile_paving_3",
     "sandbox:brick_pile_paving_4",
+    "sandbox:waterwheel_part_source",
+    "sandbox:waterwheel_part_water_1",
+    "sandbox:waterwheel_part_water_2",
+    "sandbox:waterwheel_part_water_3",
+    "sandbox:waterwheel_part_water_4",
+    "sandbox:waterwheel_part_water_5",
+    "sandbox:waterwheel_part_water_6",
+    "sandbox:waterwheel_part_water_7",
+    "sandbox:waterwheel_part_water_8",
+    "sandbox:waterwheel_part_z_source",
+    "sandbox:waterwheel_part_z_water_1",
+    "sandbox:waterwheel_part_z_water_2",
+    "sandbox:waterwheel_part_z_water_3",
+    "sandbox:waterwheel_part_z_water_4",
+    "sandbox:waterwheel_part_z_water_5",
+    "sandbox:waterwheel_part_z_water_6",
+    "sandbox:waterwheel_part_z_water_7",
+    "sandbox:waterwheel_part_z_water_8",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1539,6 +1569,7 @@ pub fn root_water_outlet(state: BlockState) -> Option<bool> {
 
 pub fn is_solid(state: BlockState) -> bool {
     !matches!(state, AIR | FIRE | SEA_PICKLE | TORCH)
+        && !is_wheel_rim(state)
         && !is_plant(state)
         && !crate::lamp::is_lamp(state)
         && !is_clay_blank(state)

@@ -67,10 +67,9 @@ fn new_lab_world(bank: Bank) -> Game {
     for (offset, state) in farmstead::WATERWHEEL.blueprint().cells() {
         place(WHEEL.checked_offset(offset).unwrap(), state);
     }
+    crate::wheel_channel(WHEEL, -2, true, &mut place);
     let water = FluidKind::Water;
     for (at, state) in [
-        ([36, 1, 7], water.source()),
-        ([36, 1, 8], water.flow_state(7)),
         ([37, 3, 9], SHORT_AXLE),
         (MILL.0, WATER_MILL),
         ([36, 3, 12], DIRT),

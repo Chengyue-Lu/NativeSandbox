@@ -469,6 +469,8 @@ impl Irrigation {
             if let Some((wheel, direction)) = port.wheel
                 && reading.received != 0
             {
+                // The hub reports the delivered flow but is not a pipe cell.
+                self.flow_readings.insert(wheel.center, reading);
                 self.routed_wheels.insert(
                     wheel.center,
                     RoutedWheel {
@@ -874,11 +876,12 @@ fn network(
             else {
                 break;
             };
-            if let Some((wheel, exit, flow)) = Waterwheel::pipe_passage(world, at, state, direction)
+            if let Some((wheel, row, flow)) = Waterwheel::pipe_passage(world, at, state, direction)
             {
                 if !excluded.contains(&wheel.center) && wheels.insert(wheel.center) {
-                    cells.extend([at, wheel.center, exit]);
-                    visited.extend([at, exit]);
+                    let exit = row[2];
+                    cells.extend(row);
+                    visited.extend(row);
                     elevation = elevation.max(head_at(at) + HEAD_MINIMUM);
                     limit = limit.min(WIDE_LIMIT);
                     end = Some((at, state));
@@ -1598,6 +1601,12 @@ mod tests {
             RATED_WHEEL_FLOW
         );
 
+        for z in 6..=8 {
+            assert_eq!(
+                farm.flow_readings[&BlockPosition([6, 5, z])].received,
+                u32::from(RATED_WHEEL_FLOW)
+            );
+        }
         let covered = BlockPosition([6, 7, 3]);
         world
             .apply(&[BlockEdit {
@@ -1636,14 +1645,19 @@ mod tests {
                 state,
             })
             .collect();
+        for edit in &mut edits {
+            let [_, y, z] = edit.position.0;
+            if y == 2 {
+                let flow = crate::FluidState::split_block(water.flow_state((12 - z) as u32))
+                    .1
+                    .unwrap();
+                edit.state = flow.project(edit.state);
+            }
+        }
         edits.extend([
             BlockEdit {
-                position: BlockPosition([6, 1, 4]),
+                position: BlockPosition([6, 2, 4]),
                 state: water.source(),
-            },
-            BlockEdit {
-                position: BlockPosition([6, 1, 5]),
-                state: water.flow_state(6),
             },
             BlockEdit {
                 position: BlockPosition([6, 4, 8]),

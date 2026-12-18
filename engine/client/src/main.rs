@@ -6071,6 +6071,37 @@ mod tests {
     }
 
     #[test]
+    fn shafts_attach_without_opening_workstations_or_using_buckets() {
+        use engine_core::content::*;
+        for state in [
+            WOODEN_WATERWHEEL,
+            WOODEN_WATERWHEEL_Z,
+            ADVANCED_WORKBENCH,
+            WATER_MILL,
+            WATER_MIXER,
+        ] {
+            for (held, hand) in [
+                ([Some(Item::ShortAxle), None], Hand::Main),
+                ([None, Some(Item::ShortAxle)], Hand::Off),
+            ] {
+                assert_eq!(
+                    choose_use(Some(state), false, true, held),
+                    (hand, HeldUse::Place)
+                );
+            }
+        }
+        assert_eq!(
+            choose_use(
+                Some(WOODEN_WATERWHEEL),
+                false,
+                true,
+                [Some(Item::WaterwheelBuckets), None]
+            ),
+            (Hand::Main, HeldUse::Interact)
+        );
+    }
+
+    #[test]
     fn application_shortcuts_leave_system_modifier_combinations_alone() {
         assert!(system_modifier(ModifiersState::ALT | ModifiersState::SHIFT));
         assert!(system_modifier(ModifiersState::CONTROL));
@@ -6099,6 +6130,16 @@ fn choose_use(
     hungry: bool,
     held: [Option<Item>; 2],
 ) -> (Hand, HeldUse) {
+    // A shaft is an attachment, not a request to open the machine or
+    // operate the bucket mount. Leave other uses of those blocks alone.
+    if block.is_some_and(engine_core::farmstead::accepts_shaft_item) {
+        if held[0] == Some(Item::ShortAxle) {
+            return (Hand::Main, HeldUse::Place);
+        }
+        if held == [None, Some(Item::ShortAxle)] {
+            return (Hand::Off, HeldUse::Place);
+        }
+    }
     let bypass = sneak && held.iter().any(Option::is_some);
     if !bypass {
         match block {

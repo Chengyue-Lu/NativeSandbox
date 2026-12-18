@@ -89,7 +89,7 @@ fn opacity(state: BlockState) -> u8 {
         state if crate::shelter::is_post(state) => 0,
         ICE => 1,
         state if content::is_leaves(state) => 1,
-        state if FluidKind::at(state).is_some() => 1,
+        state if FluidKind::at(crate::FluidState::flow_view(state)).is_some() => 1,
         state if content::is_solid(state) => MAX_LIGHT,
         _ => 0,
     }

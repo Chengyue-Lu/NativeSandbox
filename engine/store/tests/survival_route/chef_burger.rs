@@ -160,7 +160,7 @@ fn bake_ordinary_bricks_and_a_pan_blank(
     }
 }
 
-fn store_construction_leftovers(game: &mut Game, origin: BlockPosition, items: &[Item]) {
+fn store_in_camp_boxes(game: &mut Game, origin: BlockPosition, items: &[Item]) {
     for &item in items {
         if count(game, item) == 0 {
             continue;
@@ -281,7 +281,7 @@ fn install_burger_kitchen(world: &mut NaturalKitchen) -> BurgerKitchen {
     let land = nearby(game, *basic);
     // Put leftover building supplies in the camp's real boxes. Several new
     // appliances must fit in the bag before we extend the counter.
-    store_construction_leftovers(
+    store_in_camp_boxes(
         game,
         *advanced,
         &[
@@ -362,6 +362,10 @@ fn install_burger_kitchen(world: &mut NaturalKitchen) -> BurgerKitchen {
             .filter(|at| at.0[1] == table.0[1]),
     );
     let mut visited: std::collections::BTreeSet<_> = frontier.iter().copied().collect();
+    // Leave the approach to the spice rack free when extending the counter.
+    let rack = connection.spice_position(game.world()).unwrap();
+    let (_, facing) = kitchen::Fixture::decode(game.world().block(rack).unwrap()).unwrap();
+    visited.insert(rack.checked_offset(facing.front()).unwrap());
     let mut extension = Vec::new();
     while let Some(origin) = frontier.pop_front() {
         for direction in [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]] {
@@ -554,24 +558,9 @@ fn fresh_beef(
     crate::chef_opening::husbandry::butcher(game, cow, gate, rack);
     assert!(count(game, Item::Beef) > 0);
     assert!(aim(game, *advanced, false));
-    let reference = *advanced;
-    let pantry = (-12..=12)
-        .flat_map(|dx| (-12..=12).filter_map(move |dz| reference.checked_offset([dx, 0, dz])))
-        .filter(|&at| game.world().block(at) == Some(content::WOODEN_BOX))
-        .filter_map(|at| {
-            game.survival().unwrap().output_bin(at).map(|bin| {
-                (
-                    at,
-                    bin.slots().iter().filter(|stack| stack.is_none()).count(),
-                )
-            })
-        })
-        .find(|&(_, free)| free >= 4)
-        .expect("room for the remaining cuts and tool")
-        .0;
-    store_items(
+    store_in_camp_boxes(
         game,
-        pantry,
+        *advanced,
         &[
             Item::RawBeefSteak,
             Item::Leather,
@@ -698,7 +687,7 @@ pub(in super::super) fn complete_burger(
         "rested after the kiln batches with {} health",
         world.game.survival().unwrap().health()
     );
-    store_construction_leftovers(
+    store_in_camp_boxes(
         &mut world.game,
         world.advanced,
         &[
@@ -751,6 +740,18 @@ pub(in super::super) fn complete_burger(
     eprintln!(
         "prepared fresh tomato and rice-vinegar sauce at tick {}",
         world.game.tick()
+    );
+    // Free a hand and room for the carcass drops before going to the pen.
+    store_in_camp_boxes(
+        &mut world.game,
+        world.advanced,
+        &[
+            Item::WheatBran,
+            Item::LongStraw,
+            Item::FiredBrick,
+            Item::RefractoryBrick,
+            Item::Bark,
+        ],
     );
     fresh_beef(world, &fixtures, river);
 

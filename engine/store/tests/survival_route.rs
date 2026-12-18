@@ -15,6 +15,44 @@ use engine_core::{
 use engine_core::{CraftingStation, InventorySlot, SlotAction};
 use engine_store::WorldStore;
 
+// Place a short, level millrace through the bottom row of an installed wheel.
+// The source is outside the rotor. Dry fixtures can open the inlet later.
+fn wheel_channel(
+    center: BlockPosition,
+    inlet: i32,
+    running: bool,
+    put: &mut impl FnMut(BlockPosition, engine_core::BlockState),
+) {
+    use engine_core::content::{FluidKind, WATERWHEEL_PART};
+    let direction = -inlet.signum();
+    for n in 0..=inlet.abs() + 1 {
+        let z = inlet + direction * n;
+        let at = |x, y| center.checked_offset([x, y, z]).unwrap();
+        put(at(0, -2), STONE);
+        for x in [-1, 1] {
+            put(at(x, -1), STONE);
+        }
+        if !running {
+            continue;
+        }
+        let water = FluidKind::Water;
+        let state = if n == 0 {
+            water.source()
+        } else {
+            water.flow_state(8 - n as u32)
+        };
+        let fluid = engine_core::FluidState::split_block(state).1.unwrap();
+        put(
+            at(0, -1),
+            fluid.project(if z.abs() <= 1 { WATERWHEEL_PART } else { AIR }),
+        );
+    }
+    put(
+        center.checked_offset([0, -1, inlet - direction]).unwrap(),
+        STONE,
+    );
+}
+
 #[path = "survival_route/brick_piles.rs"]
 mod brick_piles;
 #[path = "survival_route/carrying.rs"]
@@ -448,7 +486,7 @@ fn advanced_workbench_guide_can_fill_and_make_the_table_before_t0_graduation() {
 #[test]
 fn t1_timber_machine_keeps_log_origin_and_only_credits_collected_powered_output() {
     use engine_core::{
-        content::{DIRT, FluidKind, SHORT_AXLE, Stack, WoodSpecies},
+        content::{DIRT, SHORT_AXLE, Stack, WoodSpecies},
         farmstead,
     };
     let wheel = BlockPosition([8, 3, 8]);
@@ -466,9 +504,8 @@ fn t1_timber_machine_keeps_log_origin_and_only_credits_collected_powered_output(
     for (offset, state) in farmstead::WATERWHEEL.blueprint().cells() {
         put(wheel.checked_offset(offset).unwrap(), state);
     }
+    crate::wheel_channel(wheel, -2, true, &mut put);
     put(axle, SHORT_AXLE);
-    put(BlockPosition([8, 1, 6]), FluidKind::Water.source());
-    put(BlockPosition([8, 1, 7]), FluidKind::Water.flow_state(6));
     snapshot.sections.insert(wheel.split().0, blocks);
 
     // From the east the axle end, rather than a neighboring wheel cell, is selected.
@@ -599,7 +636,7 @@ fn t1_timber_machine_keeps_log_origin_and_only_credits_collected_powered_output(
 #[test]
 fn wheel_assistance_finishes_real_woodwork_and_never_grants_an_independent_product() {
     use engine_core::{
-        content::{ADVANCED_WORKBENCH, DIRT, FluidKind, SHORT_AXLE},
+        content::{ADVANCED_WORKBENCH, DIRT, SHORT_AXLE},
         farmstead::WATERWHEEL,
     };
 
@@ -619,9 +656,8 @@ fn wheel_assistance_finishes_real_woodwork_and_never_grants_an_independent_produ
     for (offset, state) in WATERWHEEL.blueprint().cells() {
         put(wheel.checked_offset(offset).unwrap(), state);
     }
+    crate::wheel_channel(wheel, -2, true, &mut put);
     put(bench, ADVANCED_WORKBENCH);
-    put(BlockPosition([8, 1, 6]), FluidKind::Water.source());
-    put(BlockPosition([8, 1, 7]), FluidKind::Water.flow_state(7));
     snapshot.sections.insert(wheel.split().0, blocks);
     snapshot.player.feet = [10.5, 1.0, 10.5];
     let mut game = Game::restore(snapshot).unwrap();
@@ -682,11 +718,26 @@ fn wheel_assistance_finishes_real_woodwork_and_never_grants_an_independent_produ
     start(&mut game, Item::WoodenWheelHub);
     let mut manual = Game::restore(game.snapshot()).unwrap();
     let mut powered = set_axle(&game, SHORT_AXLE);
+    let has_status = |game: &Game, expected: &str| {
+        use engine_core::inspection::{InspectionDetail, inspect_block};
+        let mut observer = Game::restore(game.snapshot()).unwrap();
+        aim_at(&mut observer, bench.0);
+        let hit = observer.aim().unwrap();
+        assert_eq!(hit.block, bench);
+        inspect_block(&observer, hit, false)
+            .unwrap()
+            .details
+            .iter()
+            .any(|line| matches!(line, InspectionDetail::Text(text) if text.contains(expected)))
+    };
+    assert!(has_status(&manual, "未接动力"));
+    assert!(has_status(&powered, "木作助力中 ×2.00"));
     let mut disconnected = Game::restore(powered.snapshot()).unwrap();
     let manual_ticks = wait_for_output(&mut manual);
     let powered_ticks = wait_for_output(&mut powered);
     assert_eq!(manual_ticks, 60);
     assert!(powered_ticks.abs_diff(30_u16) <= 1);
+    assert!(has_status(&powered, "木作可助力"));
     let progress = |game: &Game| {
         game.survival()
             .unwrap()
@@ -725,7 +776,7 @@ fn wheel_assistance_finishes_real_woodwork_and_never_grants_an_independent_produ
 #[test]
 fn t1_watermill_pauses_on_detached_power_and_records_only_taken_output() {
     use engine_core::{
-        content::{DIRT, FluidKind, SHORT_AXLE, WATER_MILL},
+        content::{DIRT, SHORT_AXLE, WATER_MILL},
         farmstead,
     };
 
@@ -744,10 +795,8 @@ fn t1_watermill_pauses_on_detached_power_and_records_only_taken_output() {
     for (offset, state) in farmstead::WATERWHEEL.blueprint().cells() {
         put(wheel.checked_offset(offset).unwrap(), state);
     }
+    crate::wheel_channel(wheel, -2, true, &mut put);
     put(mill, WATER_MILL);
-    let water = FluidKind::Water;
-    put(BlockPosition([8, 1, 6]), water.source());
-    put(BlockPosition([8, 1, 7]), water.flow_state(7));
     snapshot.sections.insert(wheel.split().0, blocks);
     snapshot.player.feet = [10.5, 1.0, 10.5];
     let mut game = Game::restore(snapshot).unwrap();
@@ -1192,7 +1241,7 @@ fn exercise_breeding_trial(abundant: bool) {
 #[test]
 fn t1_water_thresher_retains_three_outputs_when_power_is_lost_and_restored() {
     use engine_core::{
-        content::{DIRT, FluidKind, SHORT_AXLE, WATER_THRESHER},
+        content::{DIRT, SHORT_AXLE, WATER_THRESHER},
         farmstead, guide,
     };
     let wheel = BlockPosition([8, 3, 8]);
@@ -1211,9 +1260,8 @@ fn t1_water_thresher_retains_three_outputs_when_power_is_lost_and_restored() {
     for (offset, state) in farmstead::WATERWHEEL.blueprint().cells() {
         put(wheel.checked_offset(offset).unwrap(), state);
     }
+    crate::wheel_channel(wheel, -2, true, &mut put);
     put(machine, WATER_THRESHER);
-    put(BlockPosition([8, 1, 6]), FluidKind::Water.source());
-    put(BlockPosition([8, 1, 7]), FluidKind::Water.flow_state(7));
     fixture.sections.insert(wheel.split().0, blocks);
     let mut game = Game::restore(fixture).unwrap();
 
@@ -1312,10 +1360,9 @@ fn early_t1_storage_milling_and_irrigation_persist_without_graduating() {
     for (offset, state) in farmstead::WATERWHEEL.blueprint().cells() {
         put(wheel.checked_offset(offset).unwrap(), state);
     }
+    crate::wheel_channel(wheel, -2, true, &mut put);
     let water = FluidKind::Water;
     for (at, state) in [
-        ([8, 1, 6], water.source()),
-        ([8, 1, 7], water.flow_state(7)),
         ([9, 3, 8], SHORT_AXLE),
         (mill.0, WATER_MILL),
         ([2, 4, 12], water.source()),
@@ -6817,6 +6864,7 @@ fn compare_dryer_bellows(lit: &Game, dryer: BlockPosition) {
     for (offset, state) in WATERWHEEL.blueprint().cells() {
         put(wheel.checked_offset(offset).unwrap(), state);
     }
+    crate::wheel_channel(wheel, 3, true, &mut put);
     put(fan.checked_offset([0, -1, 0]).unwrap(), STONE);
     put(fan, WOODEN_BELLOWS + east as u32);
     put(axle, SHORT_AXLE);
@@ -11227,6 +11275,7 @@ fn large_kiln_and_waterwheel() -> (Game, BlockPosition, BlockPosition, BlockPosi
     for (part, state) in WATERWHEEL.blueprint().cells() {
         put(wheel.checked_offset(part).unwrap(), state);
     }
+    crate::wheel_channel(wheel, -3, true, &mut put);
     put(table_at, ADVANCED_WORKBENCH);
     put(BlockPosition([9, 1, 8]), STONE);
     put(BlockPosition([11, 1, 5]), FluidKind::Water.source());
