@@ -356,6 +356,45 @@ impl FoodBook {
         true
     }
 
+    /// Repack one storage area using normal merge rules. Equal keys retain the
+    /// player's order, including tools and containers with individual contents.
+    pub(crate) fn sort_stacks(&mut self, slots: &mut [Option<Stack>], storage: Storage) {
+        let mut ordered = Vec::with_capacity(slots.len());
+        for mut source in slots.iter().flatten().copied() {
+            for dest in &mut ordered {
+                let current: Stack = *dest;
+                if !current.can_merge(source) {
+                    continue;
+                }
+                let amount = (current.item.capacity() - current.count).min(source.count);
+                if amount == 0 {
+                    continue;
+                }
+                *dest = self.merge(current, source, amount, storage);
+                source = source.food_suffix(amount);
+                if source.count == 0 {
+                    break;
+                }
+            }
+            if source.count > 0 {
+                ordered.push(source);
+            }
+        }
+        ordered.sort_by_key(|s| {
+            (
+                s.item.category() as u8,
+                s.item as usize,
+                s.seed_line().map(|line| line.crop as u8),
+                s.wood_species().map(|v| v as u8),
+                s.brick_kind().map(|v| v as u8),
+            )
+        });
+        slots.fill(None);
+        for (slot, stack) in slots.iter_mut().zip(ordered) {
+            *slot = Some(stack);
+        }
+    }
+
     pub(crate) fn deposit_into(
         &mut self,
         slots: &mut [Option<Stack>],
@@ -680,6 +719,39 @@ mod tests {
     use crate::{
         CraftingInventory, CraftingStation, InventorySlot, SlotAction, content::Inventory,
     };
+
+    #[test]
+    fn sorting_keeps_food_ages_and_does_not_mix_different_brick_grades() {
+        use crate::brickwork::BrickKind;
+        let mut bag = Inventory::default();
+        bag.food.enable(1122);
+        bag.food.update_clock(1122, 0, 20, AirHumidity::Normal);
+        *bag.slot_mut(12).unwrap() = Some(
+            bag.food
+                .relocate(Stack::new(Item::Beef, 2), Storage::Carried),
+        );
+        bag.food
+            .update_clock(1122, WORLD_DAY_TICKS, 20, AirHumidity::Normal);
+        *bag.slot_mut(23).unwrap() = Some(
+            bag.food
+                .relocate(Stack::new(Item::Beef, 1), Storage::Carried),
+        );
+        *bag.slot_mut(30).unwrap() = Some(Stack::dry_bricks(BrickKind::Refractory, 4));
+        *bag.slot_mut(33).unwrap() = Some(Stack::dry_bricks(BrickKind::Paving, 2));
+        *bag.slot_mut(35).unwrap() = Some(Stack::dry_bricks(BrickKind::Refractory, 4));
+        let mut craft = CraftingInventory::default();
+        craft
+            .apply(&mut bag, None, CraftingStation::Player, SlotAction::SortBag)
+            .unwrap();
+        let contents = bag.slots().iter().flatten().copied().collect::<Vec<_>>();
+        assert_eq!(contents.len(), 3);
+        assert!(contents.contains(&Stack::dry_bricks(BrickKind::Paving, 2)));
+        assert!(contents.contains(&Stack::dry_bricks(BrickKind::Refractory, 8)));
+        let beef = contents.into_iter().find(|s| s.item == Item::Beef).unwrap();
+        assert_eq!(beef.count, 3);
+        assert_eq!(bag.food.reading(beef).unwrap().spoilage, 50);
+        assert_eq!(bag.food.reading(beef.food_suffix(2)).unwrap().spoilage, 0);
+    }
 
     #[test]
     fn mixed_ages_split_oldest_first_through_actual_slot_actions() {

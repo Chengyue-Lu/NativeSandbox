@@ -4594,6 +4594,14 @@ impl Inventory {
         &self.slots
     }
 
+    pub(crate) fn sort_bag(&mut self) {
+        // The first nine slots are the player's fixed hotbar.
+        self.food.sort_stacks(
+            &mut self.slots[9..],
+            crate::food_freshness::Storage::Carried,
+        );
+    }
+
     pub(crate) fn take_all(&mut self) -> Vec<Stack> {
         self.slots.iter_mut().filter_map(Option::take).collect()
     }

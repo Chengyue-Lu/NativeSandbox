@@ -3822,7 +3822,21 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         assert_eq!(progress(&game).first_pottery, None);
         assert!(!progress(&game).complete());
         load(&mut game, dry_vessel, "Dry vessel loaded");
-        load(&mut game, Item::Charcoal, "Kiln fuel loaded");
+        if fired_vessel == Item::CeramicPot {
+            // Quick transfer stocked both pieces before the shell was fired.
+            assert_eq!(count(&game, Item::Charcoal), 0);
+            let kiln = game
+                .survival()
+                .unwrap()
+                .kiln_at(kiln_center, game.world())
+                .unwrap();
+            assert_eq!(
+                kiln.contents[0],
+                Some(engine_core::content::Stack::new(Item::Charcoal, 1))
+            );
+        } else {
+            load(&mut game, Item::Charcoal, "Kiln fuel loaded");
+        }
         load(&mut game, Item::Bark, "Kiln tinder loaded");
         load(&mut game, Item::FireDrill, "Kiln lit");
         assert_eq!(game.world().block(kiln_center), Some(KILN_CORE_LIT + 2));
@@ -7400,7 +7414,7 @@ fn independently_built_large_kilns_fire_real_brick_loads_under_natural_draft() {
         advance(&mut game, 80);
         aim_at(&mut game, bench.0);
         action(&mut game, result, "Workbench output taken");
-        control(&mut game, Item::Charcoal, charged.div_ceil(4));
+        control(&mut game, Item::Charcoal, 64);
         control(
             &mut game,
             Item::DryBrick,
@@ -7478,6 +7492,10 @@ fn independently_built_large_kilns_fire_real_brick_loads_under_natural_draft() {
             "Kiln fuel loaded",
         );
         assert_eq!(count(&game, Item::Charcoal), 0);
+        assert_eq!(
+            inspect(&game).contents[0],
+            Some(Stack::new(Item::Charcoal, 64))
+        );
         for (item, expected) in [
             (Item::Bark, "Kiln tinder loaded"),
             (Item::FireDrill, "Kiln lit"),
@@ -7500,6 +7518,11 @@ fn independently_built_large_kilns_fire_real_brick_loads_under_natural_draft() {
         save.save(&game).unwrap();
         let mut reopened = save.load().unwrap().unwrap();
         assert_eq!(inspect(&reopened).progress, inspect(&game).progress);
+        let unused = 64 - charged.div_ceil(4);
+        assert_eq!(
+            inspect(&reopened).contents[0],
+            Some(Stack::new(Item::Charcoal, unused))
+        );
         advance(&mut reopened, 20 * 370);
         assert_eq!(proof(&reopened), (Some(center), None));
         assert_eq!(count(&reopened, output), 0);
@@ -7548,6 +7571,12 @@ fn independently_built_large_kilns_fire_real_brick_loads_under_natural_draft() {
             Some(Stack::new(output, charged - held))
         );
         assert_eq!(count(&reopened, output), charged - held);
+        action(
+            &mut reopened,
+            panel(SlotAction::Quick(InventorySlot::Container(0))),
+            "Unused kiln fuel taken",
+        );
+        assert_eq!(count(&reopened, Item::Charcoal), unused);
         action(&mut reopened, SurvivalAction::CloseInventory, "");
         assert_eq!(count(&reopened, output), charged);
         assert_eq!(proof(&reopened), (Some(center), Some(center)));

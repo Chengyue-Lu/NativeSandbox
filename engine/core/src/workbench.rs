@@ -158,6 +158,20 @@ impl CraftingStation {
         }
     }
 
+    /// Only ordinary, interchangeable storage slots can be rearranged.
+    /// Reserved kitchen positions, recipe inputs and preservation jobs stay put.
+    pub fn sortable_storage(self) -> bool {
+        matches!(
+            self,
+            Self::Chest(_)
+                | Self::WoodenBox(_)
+                | Self::CottonBackpack(_)
+                | Self::GrainCabinet(_)
+                | Self::LargeGrainJar(_)
+                | Self::CellarShelf(_)
+        )
+    }
+
     pub fn storage_slots(self) -> usize {
         match self {
             Self::MealBox(_) => 1,
@@ -310,6 +324,8 @@ pub enum SlotAction {
     FillRecipe(usize),
     SelectTimber(Item),
     CancelOrder,
+    SortBag,
+    SortStorage,
     Quick(InventorySlot),
     Collect(Stack),
     QuickMatching(InventorySlot, Stack),
@@ -2490,7 +2506,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             } else if rule.output.item == Item::WetAdobe {
                 "搭小窑用的土坯。要烧普通砖，另用筛净黏土和细砂捏砖湿坯。"
             } else if rule.output.item == Item::CrushedCeramic {
-                "石锤保留并耗一点耐久。"
+                "石锤耗一点耐久。熟陶料可在高级工作台拌成耐热砖泥，装模阴干后用小窑烧成高温砖。"
             } else if rule.output.item == Item::Lumber {
                 "木段和工具可放在任意两个格子。木材继承树种，工具保留并耗一点耐久。"
             } else if let Some(kind) = rule.output.brick_kind() {
@@ -3486,6 +3502,15 @@ impl CraftingInventory {
             }
         };
         match action {
+            SlotAction::SortBag
+                if station == CraftingStation::Player || station.sortable_storage() =>
+            {
+                bag.sort_bag();
+            }
+            SlotAction::SortStorage if station.sortable_storage() => {
+                let slots = container.as_deref_mut().ok_or("容器未打开")?;
+                bag.food.sort_stacks(slots, storage);
+            }
             SlotAction::FillRecipe(recipe) => self.fill_recipe(bag, station, recipe)?,
             SlotAction::SelectTimber(item) => {
                 if !self.select_timber_order(station, item) {
@@ -4847,6 +4872,57 @@ mod tests {
         grid.grid[7] = Some(Stack::new(Item::Stick, 1));
         assert!(grid.result(CraftingStation::Player).is_none());
         assert_eq!(grid.result(station), Some(Stack::new(Item::StonePick, 1)));
+    }
+
+    #[test]
+    fn sorting_is_local_and_does_not_touch_the_hotbar_cursor_or_crafting_grid() {
+        let mut bag = Inventory::default();
+        let mut work = CraftingInventory::default();
+        let at = BlockPosition([5, 1, 5]);
+        let chest = CraftingStation::Chest(at);
+        let mut slots = [None; 36];
+        slots[35] = Some(Stack::new(Item::Charcoal, 7));
+        slots[8] = Some(Stack::new(Item::Charcoal, 62));
+        slots[5] = Some(Stack::new(Item::Dirt, 2));
+        let saved = slots;
+        work.cursor = Some(Stack::new(Item::Charcoal, 1));
+        work.grid[0] = Some(Stack::new(Item::Log, 1));
+        *bag.slot_mut(1).unwrap() = Some(Stack::new(Item::Charcoal, 4));
+        *bag.slot_mut(15).unwrap() = Some(Stack::new(Item::Charcoal, 20));
+        *bag.slot_mut(35).unwrap() = Some(Stack::new(Item::Charcoal, 9));
+        *bag.slot_mut(17).unwrap() = Some(Stack::new(Item::Dirt, 1));
+        work.apply(&mut bag, Some(&mut slots), chest, SlotAction::SortBag)
+            .unwrap();
+        assert_eq!(slots, saved);
+        assert_eq!(bag.held(1), Some(Stack::new(Item::Charcoal, 4)));
+        assert_eq!(bag.held(9), Some(Stack::new(Item::Dirt, 1)));
+        assert_eq!(bag.held(10), Some(Stack::new(Item::Charcoal, 29)));
+        assert!(bag.slots()[11..].iter().all(Option::is_none));
+        let sorted_bag = bag.clone();
+        work.apply(&mut bag, Some(&mut slots), chest, SlotAction::SortStorage)
+            .unwrap();
+        assert_eq!(bag, sorted_bag);
+        assert_eq!(slots[0], Some(Stack::new(Item::Dirt, 2)));
+        assert_eq!(slots[1], Some(Stack::new(Item::Charcoal, 64)));
+        assert_eq!(slots[2], Some(Stack::new(Item::Charcoal, 5)));
+        assert!(slots[3..].iter().all(Option::is_none));
+        assert_eq!(work.cursor, Some(Stack::new(Item::Charcoal, 1)));
+        assert_eq!(work.grid[0], Some(Stack::new(Item::Log, 1)));
+        let sorted = slots;
+        work.apply(&mut bag, Some(&mut slots), chest, SlotAction::SortStorage)
+            .unwrap();
+        assert_eq!(slots, sorted);
+        for station in [
+            CraftingStation::Kiln(at),
+            CraftingStation::CeramicJar(at),
+            CraftingStation::Furnace(at),
+        ] {
+            assert!(
+                work.apply(&mut bag, Some(&mut slots), station, SlotAction::SortStorage)
+                    .is_err()
+            );
+            assert_eq!(slots, sorted);
+        }
     }
 
     #[test]

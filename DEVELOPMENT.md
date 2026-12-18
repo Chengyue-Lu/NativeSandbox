@@ -28,6 +28,21 @@ cargo build --release --locked -p engine-client
 
 试玩版的外部美术绑定按物品或方块 ID 对照共享 [资源清单](../MC_Pixel_Studio/assets/bindings.json)。物品界面优先使用独立图标，缺图标时使用模型的侧上投影。正式出包检查最终图集与模型，缺少可用表现时按物品 ID 报错，并在生成 ZIP 前停止。开发侧可用 `engine-client.exe --check-item-visuals` 复核。换图后正常重建即可。 [登记与格式](../MC_Pixel_Studio/assets/README.md#按-id-绑定游戏资源)
 
+### 陶窑燃料、图鉴与整理复核
+
+在相同分辨率和 GUI 缩放下，从工作台和窑的背包分别查看烧成砖的用途。两处左栏的边距、标题、按钮和配方格应一致。检查收起、展开、滚动和指向物品查图鉴。砖泥按普通、耐热、铺地分别显示。烧砖卡按窑和成品区分，同一窑的同一成品保留自然通风和鼓风两种条件。
+
+小窑取出普通烧成砖，在高级工作台用石锤敲成一份熟陶料。加入筛净黏土两份和一木杯水，拌出四份耐热砖泥。四联石模阴干或烘干后脱模。小窑放四块耐热干坯、一块木炭和一份引火物，点火后自动升温，在 880°C 以上保温 140 秒，冷却到 40°C 后可取高温砖。
+
+木炭格上限 64。定型、修补与日常烧制共用燃料，修补只占用本次所需的一块木炭。验证中途重开、取回余炭、拆窑和取消烧制，确认未使用的炭仍在，已经用于点火的炭不退回。
+
+在个人背包整理主栏。石框储物箱、木盒、棉布背包、储粮柜、带盖大陶罐和窖架分别提供容器和背包整理。两侧独立合堆、按类别和物品排列，保留食物批次和材料差异。核对快捷栏、装备、手上物品和合成格保持原位。
+
+~~~powershell
+$env:MC_PIXEL_CHECK_PROFILE = 'playtest'
+cargo test --release --locked --workspace -- lookup:: kiln:: independently_built_large_kilns stone_age_pit_charcoal brick_molds_air_dry sorting_ sort_targets
+~~~
+
 ### 任务书与交接复核
 
 农耕章的格点和前后关系取自 `../mc_native_plan_v0.2/delivery/t1_radial_layout.json`、`t1_task_relations.csv`。在仓库根目录执行 `python -I -X utf8 tools/sync-t1-task-map.py`，检查生成的 `farming_map.rs`。事件写入和图标、图鉴入口分别见 `survival/farming_tasks.rs`、`survival.rs` 和 `handbook/farming_cards.rs`。结业汇总可先于地图显示已完成的成果。

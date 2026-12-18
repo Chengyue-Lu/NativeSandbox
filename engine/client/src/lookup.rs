@@ -556,9 +556,7 @@ impl Lookup {
                 if let Some(group) = groups.iter_mut().find(|group| {
                     let first = group[0].1;
                     first.shares_grid_family(rule)
-                        || first.kiln_batch.is_some()
-                            && first.kiln_batch == rule.kiln_batch
-                            && first.source == rule.source
+                        || same_kiln_group(first, rule)
                         || is_timber_order(first) && is_timber_order(rule)
                 }) {
                     group.push((index, rule));
@@ -578,12 +576,22 @@ impl Lookup {
                     rule.title.into()
                 } else if let Some(batch) = rule.kiln_batch {
                     match batch {
-                        KilnBatch::Pottery => "烧制陶器",
-                        KilnBatch::Bricks => "烧制砖块",
-                        KilnBatch::LargePottery => "大陶窑烧制陶器",
-                        KilnBatch::LargeBricks => "大陶窑烧制砖块",
+                        KilnBatch::Pottery => "烧制陶器".into(),
+                        KilnBatch::LargePottery => "大陶窑烧制陶器".into(),
+                        KilnBatch::Bricks | KilnBatch::LargeBricks => {
+                            let kiln = if batch == KilnBatch::Bricks {
+                                "小窑"
+                            } else {
+                                "大陶窑"
+                            };
+                            let grade = match brick_product(rule) {
+                                Item::RefractoryBrick => "高温砖",
+                                Item::PavingBrick => "铺地砖",
+                                _ => "普通砖",
+                            };
+                            format!("{kiln}烧{grade}")
+                        }
                     }
-                    .into()
                 } else if group.len() > 1 {
                     let output = rule
                         .parts
@@ -1431,6 +1439,29 @@ fn timber_rows<'a>(
     }
 }
 
+fn brick_product(rule: &Entry) -> Item {
+    rule.parts
+        .iter()
+        .find(|p| p.role == Role::Product)
+        .expect("brick product")
+        .items[0]
+}
+
+// A kiln and its draft variants share a card, but a different grade of
+// blank requires a different recipe even when the item ID is identical.
+fn same_kiln_group(first: &Entry, rule: &Entry) -> bool {
+    if first.source != rule.source || first.kiln_batch != rule.kiln_batch {
+        return false;
+    }
+    match first.kiln_batch {
+        Some(KilnBatch::Bricks | KilnBatch::LargeBricks) => {
+            brick_product(first) == brick_product(rule)
+        }
+        Some(KilnBatch::Pottery | KilnBatch::LargePottery) => true,
+        None => false,
+    }
+}
+
 fn kiln_rows<'a>(rows: &mut Vec<Row<'a>>, group: &[(usize, &'a Entry)], width: f32, scale: f32) {
     let first = group[0].1;
     let common_cool = first.phases.iter().copied().find(|phase| {
@@ -1518,6 +1549,12 @@ fn kiln_rows<'a>(rows: &mut Vec<Row<'a>>, group: &[(usize, &'a Entry)], width: f
             format!("冷却至 {max_celsius}°C 后可取件。")
         };
         rows.extend(wrap(&note, width, scale).into_iter().map(Row::Note));
+    }
+    if bricks && brick_product(first) == Item::RefractoryBrick {
+        rows.push(Row::Category("耐热干坯来源"));
+        rows.push(Row::Item(Item::CrushedCeramic, false, None));
+        rows.push(Row::Item(Item::BrickMud, false, Some("耐热 ×4".into())));
+        rows.push(Row::Item(Item::BrickMold, false, None));
     }
     rows.push(Row::Category("共用条件"));
     if bricks {
@@ -1634,6 +1671,13 @@ fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
     if rule.is_grid_crafting()
         && let Some(output) = rule.parts.iter().find(|part| part.role == Role::Product)
     {
+        // The three clay mixes share an item ID but have different recipes and uses.
+        if rule.gets(Item::BrickMud) {
+            return format!("{} ×{}", rule.title, output.count);
+        }
+        if rule.gets(Item::CrushedCeramic) && topic == Topic::Item(Item::FiredBrick) {
+            return "制作熟陶料（高温砖原料）".into();
+        }
         if rule.uses(Item::CottonBoll) && rule.gets(Item::CottonLint) {
             return "分离棉铃".into();
         }
@@ -2369,6 +2413,75 @@ mod tests {
     }
 
     #[test]
+    fn kiln_recipe_sidebar_matches_workbench_scale_and_control_bounds() {
+        let at = engine_core::BlockPosition([0; 3]);
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        lookup.open(Item::FiredBrick, Tab::Uses);
+        for size in [(984, 748), (1600, 1000), (2560, 1369)] {
+            let placement = super::super::catalog_placement(size);
+            let reference = lookup.view(placement, CraftingStation::Table(at)).unwrap();
+            let control = |v: &View| {
+                v.widgets
+                    .iter()
+                    .find(|widget| matches!(widget.face, Face::Rule(..)))
+                    .unwrap()
+                    .rect
+            };
+            for station in [
+                CraftingStation::Kiln(at),
+                CraftingStation::Furnace(at),
+                CraftingStation::CeramicJar(at),
+            ] {
+                let v = lookup.view(placement, station).unwrap();
+                assert_eq!(reference.panel, v.panel);
+                assert_eq!(reference.scale, v.scale);
+                assert_eq!(control(&v), control(&reference));
+                let [x, y, w, h] = control(&v);
+                assert!(
+                    v.target(PhysicalPosition::new(
+                        (x + w / 2.) as f64,
+                        (y + h / 2.) as f64
+                    ))
+                    .is_some()
+                );
+                let pack = super::super::PackLayout::new([size.0 as f32, size.1 as f32], station);
+                assert_eq!(placement.pack_left, pack.left);
+                assert!(v.panel[0] + v.panel[2] < pack.left);
+            }
+        }
+    }
+
+    #[test]
+    fn single_brick_item_has_distinct_mixing_titles_and_a_small_kiln_route() {
+        let mut lookup = Lookup::default();
+        lookup.sync(&Game::stone_age_world(1122));
+        let titles = lookup
+            .entries
+            .iter()
+            .filter(|rule| rule.is_grid_crafting() && rule.gets(Item::BrickMud))
+            .map(|rule| rule_title(rule, Item::BrickMud.into(), Tab::Obtain))
+            .collect::<Vec<_>>();
+        for grade in ["普通", "耐热", "铺地"] {
+            assert!(titles.contains(&format!("拌{grade}砖泥 ×4")), "{titles:?}");
+        }
+        let crush = lookup
+            .entries
+            .iter()
+            .find(|rule| rule.gets(Item::CrushedCeramic) && rule.uses(Item::FiredBrick))
+            .unwrap();
+        assert!(rule_title(crush, Item::FiredBrick.into(), Tab::Uses).contains("高温砖"));
+        assert!(
+            lookup
+                .entries
+                .iter()
+                .any(|r| r.kiln_batch == Some(KilnBatch::Bricks)
+                    && r.gets(Item::RefractoryBrick)
+                    && r.uses(Item::DryBrick))
+        );
+    }
+
+    #[test]
     fn kiln_firing_groups_keep_fuel_and_batch_details_after_lookup_filtering() {
         let mut lookup = Lookup::default();
         lookup.sync(&Game::stone_age_world(1122));
@@ -2388,7 +2501,13 @@ mod tests {
                 _ => None,
             })
             .collect();
-        for expected in ["窑壁定型", "修补窑壁", "烧制陶器", "烧制砖块"] {
+        for expected in [
+            "窑壁定型",
+            "修补窑壁",
+            "烧制陶器",
+            "小窑烧普通砖",
+            "小窑烧高温砖",
+        ] {
             assert_eq!(
                 titles.iter().filter(|&&title| title == expected).count(),
                 1,
@@ -2574,7 +2693,7 @@ mod tests {
             (Item::CraftingTable, CraftingStation::Table(at)),
             (Item::AdvancedWorkbench, CraftingStation::AdvancedTable(at)),
         ] {
-            let placement = super::super::lookup_placement((984, 748), station);
+            let placement = super::super::catalog_placement((984, 748));
             lookup.close();
             lookup.open_worksite(item);
 
@@ -2619,7 +2738,7 @@ mod tests {
     #[test]
     fn demo_only_direct_crafting_is_available_in_the_current_item_guide() {
         let station = CraftingStation::Player;
-        let placement = super::super::lookup_placement((1440, 900), station);
+        let placement = super::super::catalog_placement((1440, 900));
         let mut lookup = Lookup::default();
         lookup.sync(&Game::survival_world(1122));
         lookup.open(Item::Hopper, Tab::Obtain);
@@ -2655,7 +2774,7 @@ mod tests {
         let mut lookup = Lookup::default();
         lookup.sync(&Game::stone_age_world(1122));
         let table = CraftingStation::Table(engine_core::BlockPosition([0; 3]));
-        let placement = super::super::lookup_placement((984, 748), table);
+        let placement = super::super::catalog_placement((984, 748));
         lookup.open(Item::CraftingTable, Tab::Uses);
         let view = lookup.view(placement, table).unwrap();
         let [x, y, w, h] = view

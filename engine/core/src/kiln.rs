@@ -13,7 +13,7 @@ use crate::{
 };
 
 const DRY_SECONDS: u16 = 60;
-const CHARCOAL_LOAD: u16 = 4;
+const CHARCOAL_LOAD: u16 = 64;
 const BRICKS_PER_CHARCOAL: u16 = 4;
 const BRICK_CAPACITY: u8 = 4;
 const LIME_TEMPERATURE: u16 = 830;
@@ -156,7 +156,6 @@ struct Repair {
     walls: u16,
     stage: RepairStage,
     elapsed: u16,
-    fuel: Option<Item>,
     tinder: Option<Item>,
     burning: bool,
 }
@@ -167,7 +166,6 @@ impl Repair {
             walls,
             stage: RepairStage::Drying,
             elapsed: 0,
-            fuel: None,
             tinder: None,
             burning: false,
         }
@@ -176,9 +174,6 @@ impl Repair {
     fn valid(&self) -> bool {
         self.walls != 0
             && self.walls < 1 << SHELL_BLOCKS
-            && self
-                .fuel
-                .is_none_or(|fuel| fuel == Item::Charcoal || fuel.is_raw_log())
             && self.tinder.is_none_or(Item::is_tinder)
             && (!self.burning || self.stage == RepairStage::Setting)
             && match self.stage {
@@ -190,10 +185,6 @@ impl Repair {
 
     fn insert(&mut self, item: Item) -> Result<&'static str, &'static str> {
         match (self.stage, item) {
-            (RepairStage::Ready, Item::Charcoal) if self.fuel.is_none() => {
-                self.fuel = Some(Item::Charcoal);
-                Ok("Repair fuel loaded")
-            }
             (RepairStage::Ready | RepairStage::Setting, item)
                 if item.is_tinder() && !self.burning && self.tinder.is_none() =>
             {
@@ -204,13 +195,13 @@ impl Repair {
         }
     }
 
-    fn ignite(&mut self) -> Result<&'static str, &'static str> {
+    fn ignite(&mut self, charcoal: &mut u8) -> Result<&'static str, &'static str> {
         if self.tinder.is_none() || self.burning {
             return Err("Load tinder before firing the repair");
         }
         match self.stage {
-            RepairStage::Ready if self.fuel == Some(Item::Charcoal) => {
-                self.fuel = None;
+            RepairStage::Ready if *charcoal > 0 => {
+                *charcoal -= 1;
                 self.stage = RepairStage::Setting;
             }
             RepairStage::Setting => {}
@@ -593,7 +584,6 @@ impl Kiln {
         let mut repair =
             Repair::new(previous.as_ref().map_or(0, |repair| repair.walls) | (1 << index));
         if let Some(previous) = previous {
-            repair.fuel = previous.fuel;
             repair.tinder = previous.tinder;
         }
         self.repair = Some(repair);
@@ -747,7 +737,11 @@ impl Kiln {
     }
 
     pub fn insert(&mut self, item: Item) -> Result<&'static str, &'static str> {
-        if let Some(repair) = &mut self.repair {
+        // The fuel slot belongs to the kiln. A repair only changes the job,
+        // so switching between repair and firing must not hide stored charcoal.
+        if let Some(repair) = &mut self.repair
+            && item != Item::Charcoal
+        {
             return repair.insert(item);
         }
         match item {
@@ -768,9 +762,15 @@ impl Kiln {
                 Ok("已放入四联陶模")
             }
             Item::Charcoal => {
-                let capacity = match self.stage {
-                    Stage::SetReady => 1,
-                    Stage::Ready | Stage::Firing => CHARCOAL_LOAD,
+                let message = match &self.repair {
+                    Some(repair) if repair.stage == RepairStage::Ready => "Repair fuel loaded",
+                    None if matches!(
+                        self.stage,
+                        Stage::SetReady | Stage::Ready | Stage::Firing
+                    ) =>
+                    {
+                        "Kiln fuel loaded"
+                    }
                     _ => return Err("The kiln cannot accept that fuel now"),
                 };
                 if self.fuel.is_some_and(|fuel| fuel != Item::Charcoal)
@@ -778,12 +778,12 @@ impl Kiln {
                 {
                     return Err("请先取回剩余原木，再装木炭");
                 }
-                if u16::from(self.queued) >= capacity {
+                if u16::from(self.queued) >= CHARCOAL_LOAD {
                     return Err("Kiln fuel space is full");
                 }
                 self.fuel = Some(item);
                 self.queued += 1;
-                Ok("Kiln fuel loaded")
+                Ok(message)
             }
             fuel if fuel.is_raw_log() || fuel.is_peeled_log() || fuel == Item::Coal => {
                 Err("陶窑统一使用木炭")
@@ -896,7 +896,10 @@ impl Kiln {
 
     pub fn ignite(&mut self, airflow: u8) -> Result<&'static str, &'static str> {
         if let Some(repair) = &mut self.repair {
-            return repair.ignite();
+            if repair.stage == RepairStage::Ready && self.fuel != Some(Item::Charcoal) {
+                return Err("先让修补面阴干，再装一块木炭");
+            }
+            return repair.ignite(&mut self.queued);
         }
         if self.tinder.is_none() || self.burning {
             return Err("Load tinder before igniting");
@@ -926,10 +929,9 @@ impl Kiln {
         }
         let required = batch_fuel(u16::from(self.bricks)).max(self.mold_sets.into());
         match self.stage {
-            Stage::SetReady if self.queued == 1 => {
+            Stage::SetReady if self.queued > 0 => {
                 self.stage = Stage::Setting;
-                self.queued = 0;
-                self.fuel = None;
+                self.queued -= 1;
             }
             Stage::Ready if self.vessel.is_some() && u16::from(self.queued) >= required => {
                 self.refractory = self.brick_kind == Some(BrickKind::Refractory);
@@ -1206,12 +1208,11 @@ impl Kiln {
             if repair.stage != RepairStage::Ready || repair.burning {
                 return None;
             }
-            let item = match slot {
-                0 => repair.fuel,
-                1 => repair.tinder,
+            return match slot {
+                0 => self.queued_fuel(),
+                1 => repair.tinder.map(|item| Stack::new(item, 1)),
                 _ => None,
             };
-            return item.map(|item| Stack::new(item, 1));
         }
         match slot {
             0 => self.reclaimable_fuel(),
@@ -1245,7 +1246,7 @@ impl Kiln {
     pub fn take_input(&mut self, slot: usize) {
         if let Some(repair) = &mut self.repair {
             match slot {
-                0 => repair.fuel = None,
+                0 => self.take_queued_fuel(),
                 1 => repair.tinder = None,
                 _ => (),
             }
@@ -1262,7 +1263,9 @@ impl Kiln {
 
     pub fn take_queued_fuel(&mut self) {
         self.queued = 0;
-        self.fuel = None;
+        if self.burn_left == 0 {
+            self.fuel = None;
+        }
     }
 
     fn queued_fuel(&self) -> Option<Stack> {
@@ -1293,11 +1296,6 @@ impl Kiln {
         } else {
             self.raw_charge()
         };
-        let repair_fuel = self
-            .repair
-            .as_ref()
-            .and_then(|repair| repair.fuel)
-            .map(|item| Stack::new(item, 1));
         let repair_tinder = self
             .repair
             .as_ref()
@@ -1311,7 +1309,6 @@ impl Kiln {
             }),
             self.queued_fuel(),
             self.tinder.map(|item| Stack::new(item, 1)),
-            repair_fuel,
             repair_tinder,
         ]
         .into_iter()
@@ -1373,7 +1370,7 @@ impl Kiln {
         let charge = self.output_stack().or_else(|| self.raw_charge());
         if let Some(repair) = &self.repair {
             [
-                repair.fuel.map(|item| Stack::new(item, 1)),
+                self.queued_fuel(),
                 repair.tinder.map(|item| Stack::new(item, 1)),
                 charge,
                 None,
@@ -1641,7 +1638,12 @@ mod tests {
         for fuel in [Item::Coal, Item::Log, Item::StrippedLog] {
             assert!(kiln.insert(fuel).is_err());
         }
-        kiln.insert(Item::Charcoal).unwrap();
+        assert_eq!(
+            kiln.insert_amount(Stack::new(Item::Charcoal, 64), 64, 0)
+                .unwrap()
+                .0,
+            64
+        );
         assert!(kiln.insert(Item::Charcoal).is_err());
         kiln.insert(Item::Bark).unwrap();
         kiln.ignite(0).unwrap();
@@ -1654,11 +1656,35 @@ mod tests {
 
         let mut repair = Repair::new(1);
         repair.stage = RepairStage::Ready;
-        assert!(repair.insert(Item::Log).is_err());
-        repair.insert(Item::Charcoal).unwrap();
-        repair.insert(Item::Bark).unwrap();
-        repair.ignite().unwrap();
-        assert_eq!(repair.stage, RepairStage::Setting);
+        for _ in 0..40 {
+            kiln.advance(true, false, 20, 0);
+        }
+        assert_eq!(kiln.stage, Stage::Ready);
+        assert_eq!(
+            kiln.reclaimable_input(0),
+            Some(Stack::new(Item::Charcoal, 63))
+        );
+        kiln.repair = Some(repair);
+        assert!(kiln.insert(Item::Log).is_err());
+        kiln.insert(Item::Charcoal).unwrap();
+        assert!(kiln.insert(Item::Charcoal).is_err());
+        assert_eq!(kiln.slots()[0], Some(Stack::new(Item::Charcoal, 64)));
+        kiln.take_input_amount(0, 3);
+        kiln.insert(Item::Bark).unwrap();
+        kiln.ignite(0).unwrap();
+        assert_eq!(kiln.repair.as_ref().unwrap().stage, RepairStage::Setting);
+        for _ in 0..100 {
+            kiln.advance(true, false, 20, 0);
+        }
+        assert!(kiln.repair.is_none());
+        assert_eq!(kiln.slots()[0], Some(Stack::new(Item::Charcoal, 60)));
+        assert_eq!(
+            kiln.contents_on_teardown()
+                .filter(|s| s.item == Item::Charcoal)
+                .map(|s| s.count)
+                .sum::<u16>(),
+            60
+        );
     }
 
     #[test]
@@ -2213,6 +2239,41 @@ mod tests {
             kiln.advance(true, false, 20, 0);
         }
         assert_eq!(kiln.output_stack(), Some(Stack::new(Item::FiredBrick, 3)));
+    }
+
+    #[test]
+    fn a_full_charcoal_slot_only_spends_the_fired_batch_and_can_be_reclaimed() {
+        let unit = Stack::new(Item::Charcoal, 64);
+        assert_eq!(Item::Charcoal.capacity(), unit.count);
+        for (chamber, bricks) in [(None, 4), (Some(Chamber::One), 8), (Some(Chamber::Two), 12)] {
+            let mut kiln = Kiln::new(BlockPosition([6, 2, 6]), HorizontalFacing::North, chamber);
+            kiln.stage = Stage::Ready;
+            kiln.insert(Item::Charcoal).unwrap();
+            assert_eq!(kiln.insert_amount(unit, 64, 0).unwrap().0, 63);
+            assert!(kiln.insert(Item::Charcoal).is_err());
+            assert_eq!(kiln.reclaimable_input(0), Some(unit));
+            kiln.insert_bricks(None, bricks, 0).unwrap();
+            kiln.insert(Item::DryGrass).unwrap();
+            kiln.ignite(0).unwrap();
+            let remaining = 64 - batch_fuel(bricks);
+            assert!(kiln.valid());
+            assert_eq!(kiln.slots()[0].unwrap().count, remaining);
+            let mut cancelled = kiln.clone();
+            cancelled.extinguish();
+            cancelled.cancel_firing().unwrap();
+            assert_eq!(cancelled.reclaimable_input(0).unwrap().count, remaining);
+            for _ in 0..200 {
+                kiln.advance(true, false, 20, 0);
+            }
+            assert_eq!(
+                kiln.output_stack(),
+                Some(Stack::new(Item::FiredBrick, bricks))
+            );
+            kiln.take_output();
+            assert_eq!(kiln.reclaimable_input(0).unwrap().count, remaining);
+            kiln.take_input_amount(0, remaining);
+            assert!(kiln.slots()[0].is_none());
+        }
     }
 
     #[test]

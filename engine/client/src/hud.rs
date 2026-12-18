@@ -123,6 +123,17 @@ struct TooltipLine {
 }
 
 fn chinese_stack_name(stack: Stack) -> Option<String> {
+    if matches!(stack.item, Item::DryBrick | Item::BrickMud) {
+        let grade = stack
+            .brick_kind()
+            .unwrap_or(engine_core::brickwork::BrickKind::Common);
+        let form = if stack.item == Item::DryBrick {
+            "干坯"
+        } else {
+            "砖泥"
+        };
+        return Some(format!("{}{form}", grade.label()));
+    }
     let line = stack.seed_line();
     let name_item = line.map_or(stack.item, |line| line.crop.produce());
     catalog_data::chinese_name(name_item).map(|name| match line.map(|line| line.crop) {
@@ -997,6 +1008,34 @@ impl PackLayout {
         }
     }
 
+    fn sort_buttons(
+        &self,
+        station: CraftingStation,
+    ) -> impl Iterator<Item = ([f32; 4], &'static str, engine_core::SlotAction)> {
+        let s = self.scale;
+        let button = |x: f32| [self.left + x * s, self.top + 4. * s, 55. * s, 19. * s];
+        let storage = station.sortable_storage();
+        let label = match station {
+            CraftingStation::WoodenBox(_) => "整理木盒",
+            CraftingStation::Chest(_) => "整理箱子",
+            CraftingStation::CottonBackpack(_) => "整理包内",
+            CraftingStation::GrainCabinet(_) => "整理粮柜",
+            CraftingStation::LargeGrainJar(_) => "整理罐内",
+            CraftingStation::CellarShelf(_) => "整理窖架",
+            _ => "整理容器",
+        };
+        [
+            storage.then_some((button(222.), label, engine_core::SlotAction::SortStorage)),
+            (storage || station == CraftingStation::Player).then_some((
+                button(281.),
+                "整理背包",
+                engine_core::SlotAction::SortBag,
+            )),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     fn cart_load_rect(&self) -> [f32; 4] {
         [
             self.left + (self.width - 112.0) * self.scale,
@@ -1178,6 +1217,17 @@ fn inside([x, y, w, h]: [f32; 4], cursor: PhysicalPosition<f64>) -> bool {
     (x..x + w).contains(&(cursor.x as f32)) && (y..y + h).contains(&(cursor.y as f32))
 }
 
+pub fn sort_button_at(
+    size: (u32, u32),
+    station: CraftingStation,
+    cursor: PhysicalPosition<f64>,
+) -> Option<engine_core::SlotAction> {
+    let layout = PackLayout::new([size.0 as f32, size.1 as f32], station);
+    layout
+        .sort_buttons(station)
+        .find_map(|(rect, _, action)| inside(rect, cursor).then_some(action))
+}
+
 pub fn cart_load_hit(
     size: (u32, u32),
     station: CraftingStation,
@@ -1274,6 +1324,8 @@ fn inventory_gui_scale([width, height]: [f32; 2]) -> f32 {
     gui_scale((width.min(height * 16.0 / 9.0) / 480.0).max(1.0))
 }
 
+// Both side panels use GUI pixels, including at stations that omit the
+// right-hand catalog. PackLayout uses two layout units per GUI pixel.
 pub(crate) fn catalog_placement((width, height): (u32, u32)) -> Placement {
     let size = [width as f32, height as f32];
     Placement::new(size, inventory_gui_scale(size))
@@ -1281,17 +1333,6 @@ pub(crate) fn catalog_placement((width, height): (u32, u32)) -> Placement {
 
 pub(crate) fn has_catalog(station: CraftingStation) -> bool {
     station == CraftingStation::Player || station.bench_position().is_some()
-}
-
-pub(crate) fn lookup_placement(size: (u32, u32), station: CraftingStation) -> Placement {
-    if has_catalog(station) {
-        return catalog_placement(size);
-    }
-    let size = [size.0 as f32, size.1 as f32];
-    let pack = PackLayout::new(size, station);
-    let mut placement = Placement::new(size, pack.scale);
-    placement.pack_left = pack.left;
-    placement
 }
 
 fn overlay_scale(width: f32) -> f32 {
@@ -4256,16 +4297,20 @@ impl Canvas {
         self.text(left, y + 203.0 * s, "当前状态", ink);
         self.text(left, y + 220.0 * s, kiln_phase_label(kiln.status), soft);
         self.rect(left, y + 242.0 * s, (width - 42.0) * s, s, rule);
-        self.text(
-            left,
-            y + 257.0 * s,
-            if large {
-                "灌注时放一副干模或陶模，另装玻璃料坩埚。"
-            } else {
-                "普通坯烧成砖，耐热坯烧高温砖。每炉一至四块。"
-            },
-            soft,
-        );
+        let tips = if large {
+            [
+                "普通、耐热、铺地干坯分炉烧制。",
+                "灌注时放一副干模或陶模，另装玻璃料坩埚。",
+            ]
+        } else {
+            [
+                "小窑每炉一至四块。高温砖要用耐热干坯。",
+                "熟陶料拌耐热砖泥，装入四联石模，阴干后脱模。",
+            ]
+        };
+        for (i, line) in tips.into_iter().enumerate() {
+            self.text(left, y + (253.0 + 17.0 * i as f32) * s, line, soft);
+        }
     }
 
     fn crafting_arrow(&mut self, [start, y, tip]: [f32; 3], progress: f32) {
@@ -4412,6 +4457,19 @@ impl Canvas {
                 [0.32, 0.32, 0.30, 0.82]
             };
             self.rect(grid_x, y + offset * s, grid_width * s, s, color);
+        }
+        for (rect, label, _) in layout.sort_buttons(station) {
+            let appearance = UiButton {
+                hovered: cursor.is_some_and(|point| inside(rect, point)),
+                ..UiButton::default()
+            };
+            let down = self.button_surface(rect, appearance);
+            self.aligned_label(
+                self.button_face(rect, down),
+                label,
+                true,
+                appearance.label(),
+            );
         }
         if box_inventory {
             let title = match station {
@@ -5367,7 +5425,7 @@ pub fn compose(
             canvas.kiln_help_page(station, &kiln, cursor);
             return canvas.vertices;
         }
-        let lookup_place = lookup_placement((width as u32, height as u32), station);
+        let lookup_place = catalog_placement((width as u32, height as u32));
         let lookup_cursor = cursor.filter(|&point| {
             lookup
                 .panel(lookup_place)
@@ -6289,6 +6347,41 @@ mod icon_tests {
                 let high = pixels.iter().map(|p| p[axis]).reduce(f32::max).unwrap();
                 assert!((low - start).abs() < 0.001);
                 assert!((high - start - 16.0 * scale).abs() < 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn sort_targets_are_above_slots_and_only_present_in_free_storage() {
+        use engine_core::SlotAction;
+        let at = engine_core::BlockPosition([0; 3]);
+        for size in [(960, 600), (1440, 900), (2560, 1369)] {
+            for station in [
+                CraftingStation::Player,
+                CraftingStation::Chest(at),
+                CraftingStation::WoodenBox(at),
+                CraftingStation::CellarShelf(at),
+                CraftingStation::Kiln(at),
+                CraftingStation::CeramicJar(at),
+            ] {
+                let layout = PackLayout::new([size.0 as f32, size.1 as f32], station);
+                let mut actions = vec![];
+                for ([x, y, w, h], _, action) in layout.sort_buttons(station) {
+                    let point = PhysicalPosition::new((x + w * 0.5) as f64, (y + h * 0.5) as f64);
+                    assert_eq!(sort_button_at(size, station, point), Some(action));
+                    for slot in PackLayout::slots(station) {
+                        let [sx, sy, sw, sh] = layout.slot_hit_rect(station, slot);
+                        assert!(x + w <= sx || sx + sw <= x || y + h <= sy || sy + sh <= y);
+                    }
+                    actions.push(action);
+                }
+                if station == CraftingStation::Player {
+                    assert_eq!(actions, [SlotAction::SortBag]);
+                } else if station.sortable_storage() {
+                    assert_eq!(actions, [SlotAction::SortStorage, SlotAction::SortBag]);
+                } else {
+                    assert!(actions.is_empty());
+                }
             }
         }
     }

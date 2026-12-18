@@ -803,6 +803,7 @@ enum LookupReturn {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum InventoryOverlay {
+    Sort(SlotAction),
     KilnGuide,
     CancelKiln,
     LoadCart,
@@ -3167,7 +3168,7 @@ impl App {
         if hud::has_catalog(station) && hud::catalog_placement(size).contains(cursor)
             || self
                 .lookup
-                .panel(hud::lookup_placement(size, station))
+                .panel(hud::catalog_placement(size))
                 .is_some_and(|panel| catalog::contains(panel, cursor))
         {
             return None;
@@ -3230,6 +3231,9 @@ impl App {
         {
             return Some(InventoryOverlay::TimberMode(item));
         }
+        if let Some(action) = hud::sort_button_at(size, station, cursor) {
+            return Some(InventoryOverlay::Sort(action));
+        }
         if hud::cart_load_hit(size, station, cursor) {
             return Some(InventoryOverlay::LoadCart);
         }
@@ -3253,7 +3257,7 @@ impl App {
         }
         if self
             .lookup
-            .panel(hud::lookup_placement(size, station))
+            .panel(hud::catalog_placement(size))
             .is_some_and(|panel| catalog::contains(panel, cursor))
         {
             Some(InventoryOverlay::Lookup)
@@ -3285,6 +3289,16 @@ impl App {
                     }));
                 }
             }
+            InventoryOverlay::Sort(action) => {
+                if !right {
+                    self.pack_press = None;
+                    self.button_sound();
+                    self.input.push(Action::Survival(SurvivalAction::Inventory {
+                        station,
+                        action,
+                    }));
+                }
+            }
             InventoryOverlay::LoadCart => {
                 if !right && let CraftingStation::WoodenCart(id) = station {
                     self.pack_press = None;
@@ -3311,13 +3325,10 @@ impl App {
             }
             InventoryOverlay::Lookup => {
                 self.catalog.blur();
-                if self.lookup.click(
-                    hud::lookup_placement(size, station),
-                    station,
-                    origin,
-                    cursor,
-                    right,
-                ) {
+                if self
+                    .lookup
+                    .click(hud::catalog_placement(size), station, origin, cursor, right)
+                {
                     self.button_sound();
                 }
                 if self.lookup.back_to_parent
@@ -3911,9 +3922,9 @@ impl App {
     fn pointed_lookup_topic(&self, station: CraftingStation) -> Option<hud::lookup::Topic> {
         let (cursor, window) = self.cursor.zip(self.window.as_ref())?;
         let size = window.renderer.size();
-        if let Some(item) =
-            self.lookup
-                .topic_at(hud::lookup_placement(size, station), station, cursor)
+        if let Some(item) = self
+            .lookup
+            .topic_at(hud::catalog_placement(size), station, cursor)
         {
             return Some(item);
         }
@@ -5231,12 +5242,10 @@ impl ApplicationHandler for App {
                     };
                     let station = self.inventory.expect("inventory for mouse wheel");
                     let size = loaded.renderer.size();
-                    if !self.lookup.scroll(
-                        hud::lookup_placement(size, station),
-                        station,
-                        cursor,
-                        lines,
-                    ) && hud::has_catalog(station)
+                    if !self
+                        .lookup
+                        .scroll(hud::catalog_placement(size), station, cursor, lines)
+                        && hud::has_catalog(station)
                     {
                         self.catalog
                             .scroll(hud::catalog_placement(size), cursor, lines);
