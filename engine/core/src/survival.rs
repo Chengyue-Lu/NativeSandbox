@@ -1,4 +1,6 @@
+mod brick_piles;
 mod dining;
+use crate::brickwork::BrickPile;
 use crate::kitchen::Benefit;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -555,7 +557,7 @@ pub enum StoneAgeTask {
     Fishing = 8,
     Pen = 9,
     Charcoal = 10,
-    Refractory = 11,
+    FirstBricks = 11,
     SeedSaving = 12,
     FruitPlate = 13,
     Crossbreeding = 14,
@@ -594,15 +596,14 @@ pub enum StoneAgeTask {
 }
 
 impl StoneAgeTask {
-    pub const T0_REQUIRED: [Self; 17] = [
+    pub const T0_REQUIRED: [Self; 16] = [
         Self::Tool,
         Self::Workbench,
         Self::WoodStock,
         Self::Knife,
-        Self::Pen,
-        Self::TameAnimal,
-        Self::ButcherLeather,
         Self::FireStarter,
+        Self::Charcoal,
+        Self::FirstBricks,
         Self::SieveReady,
         Self::ScreenSand,
         Self::KilnParts,
@@ -613,7 +614,7 @@ impl StoneAgeTask {
         Self::Pottery,
         Self::ScreenClay,
     ];
-    pub const T0_GRADUATION: [Self; 3] = [Self::TameAnimal, Self::KilnFired, Self::Pottery];
+    pub const T0_GRADUATION: [Self; 2] = [Self::Pottery, Self::FirstBricks];
 
     pub const ALL: [Self; 41] = [
         Self::Tool,
@@ -625,7 +626,7 @@ impl StoneAgeTask {
         Self::Fishing,
         Self::Pen,
         Self::Charcoal,
-        Self::Refractory,
+        Self::FirstBricks,
         Self::ScreenSand,
         Self::HarvestCrop,
         Self::ScreenGravel,
@@ -985,7 +986,7 @@ impl StoneAgeProgress {
             Fishing => self.first_fish.is_some(),
             Pen => self.first_pen.is_some(),
             Charcoal => self.first_charcoal.is_some(),
-            Refractory => self.first_refractory_bricks.is_some(),
+            FirstBricks => self.first_small_kiln_bricks.is_some(),
             SeedSaving => self.first_saved_seed.is_some(),
             FruitPlate => self.first_fruit_plate.is_some(),
             Crossbreeding => self.first_crossbreeding.is_some(),
@@ -1697,7 +1698,8 @@ impl Survival {
     pub fn drying_ware_progress(&self, position: BlockPosition) -> Option<f32> {
         self.drying_ware
             .iter()
-            .find(|ware| ware.position == position)
+            .filter(|ware| ware.position == position)
+            .max_by_key(|ware| ware.elapsed)
             .map(|ware| ware.progress())
     }
 
@@ -2577,6 +2579,25 @@ impl Survival {
 
     fn record_kiln_output(&mut self, index: usize, output: Item, assisted: bool) -> &'static str {
         let kiln = &self.kilns[index];
+        if !kiln.is_large() {
+            match output {
+                Item::CeramicJar
+                | Item::CeramicPot
+                | Item::DinnerPlate
+                | Item::BakingTray
+                | Item::Ramekin => {
+                    self.stone_age_progress
+                        .first_pottery
+                        .get_or_insert(kiln.center);
+                }
+                Item::FiredBrick => {
+                    self.stone_age_progress
+                        .first_small_kiln_bricks
+                        .get_or_insert(kiln.center);
+                }
+                _ => {}
+            }
+        }
         if assisted {
             self.stone_age_progress
                 .first_assisted_kiln_batch
@@ -2837,22 +2858,6 @@ impl Survival {
             let before = kiln.wall_states();
             let airflow = kiln.airflow(world, &self.irrigation);
             match kiln.advance(intact, rain, ambient, airflow) {
-                Some(KilnChange::FinishVessel)
-                    if !kiln.is_large()
-                        && !matches!(
-                            kiln.output(),
-                            Some(Item::FiredCupMold | Item::FiredBottleMold)
-                        ) =>
-                {
-                    self.stone_age_progress
-                        .first_pottery
-                        .get_or_insert(kiln.center);
-                }
-                Some(KilnChange::FinishBricks { refractory: false }) if !kiln.is_large() => {
-                    self.stone_age_progress
-                        .first_small_kiln_bricks
-                        .get_or_insert(kiln.center);
-                }
                 Some(KilnChange::FinishBricks { refractory: true }) if !kiln.is_large() => {
                     self.stone_age_progress
                         .first_refractory_bricks
@@ -3059,24 +3064,42 @@ impl Survival {
         }
         let overcast = Weather::at(self.seed, tick).kind == WeatherKind::Overcast;
         let mut edits = Vec::new();
+        let mut finished_bricks = BTreeMap::new();
         self.drying_ware.retain_mut(|ware| {
             let state = world.block(ware.position);
             if state.is_none() {
                 return true;
             }
-            if state != ware.item.block() {
+            let state = state.unwrap();
+            if !ware.matches(state) {
                 return false;
             }
             let rain = overcast && rain_reaches(world, self.seed, tick, ware.position);
-            let Some(state) = ware.advance(rain) else {
+            let Some(output) = ware.advance(rain) else {
                 return true;
             };
-            edits.push(BlockEdit {
-                position: ware.position,
-                state,
-            });
+            if ware.item == Item::WetBrick {
+                let pile = finished_bricks
+                    .entry(ware.position)
+                    .or_insert_with(|| BrickPile::decode(state).unwrap());
+                pile.wet -= 1;
+                pile.dry += 1;
+            } else {
+                edits.push(BlockEdit {
+                    position: ware.position,
+                    state: output,
+                });
+            }
             false
         });
+        edits.extend(
+            finished_bricks
+                .into_iter()
+                .map(|(position, pile)| BlockEdit {
+                    position,
+                    state: pile.state(),
+                }),
+        );
         if edits.iter().any(|edit| {
             matches!(
                 edit.state,
@@ -5236,7 +5259,7 @@ impl Survival {
                 .kilns
                 .windows(2)
                 .all(|pair| pair[0].center < pair[1].center)
-            && self.drying_ware.iter().all(|ware| ware.valid(world))
+            && self.valid_drying_ware(world)
             && self
                 .drying_batches
                 .windows(2)
@@ -5796,7 +5819,7 @@ impl Survival {
                                 }],
                             );
                         }
-                        if !self.bins[index].requires_chef_front() {
+                        if self.bins[index].uses_chest_sound() {
                             sounds.push(WorldSound {
                                 position: at,
                                 cue: SoundCue::Chest { open: true },
@@ -6393,7 +6416,7 @@ impl Survival {
                             }],
                         );
                     }
-                    if !self.bins[index].requires_chef_front() {
+                    if self.bins[index].uses_chest_sound() {
                         sounds.push(WorldSound {
                             position: at,
                             cue: SoundCue::Chest { open: false },
@@ -7433,13 +7456,8 @@ impl Survival {
             vec![Stack::new(Item::StrawBed, 1)]
         } else if let Some(loot) = camp_loot {
             loot
-        } else if let Some(index) = self
-            .drying_ware
-            .iter()
-            .position(|ware| ware.position == block)
-        {
-            let ware = self.drying_ware.remove(index);
-            vec![Stack::new(ware.item, 1).with_drying_ticks(ware.elapsed)]
+        } else if crate::content::is_clay_blank(state) {
+            self.take_blanks(block, state)?
         } else if crate::farmstead::mixing::is_vat(state) {
             let free = self.fertilizer_available(block).unwrap_or_default();
             vec![Stack::new(Item::FertilizerVat, 1).with_mother_liquid(free)]
@@ -7615,17 +7633,8 @@ impl Survival {
         if let Some(above) = offset(block, 1)
             && let Some(state) = world.block(above)
             && crate::content::is_clay_blank(state)
-            && let Ok(mut drops) = drops_for(state)
         {
-            if let Some(index) = self
-                .drying_ware
-                .iter()
-                .position(|ware| ware.position == above)
-            {
-                let ware = self.drying_ware.remove(index);
-                drops[0] = drops[0].with_drying_ticks(ware.elapsed);
-            }
-            produce.extend(drops);
+            produce.extend(self.take_blanks(above, state)?);
             edits.push(BlockEdit {
                 position: above,
                 state: AIR,
@@ -8282,6 +8291,11 @@ impl Survival {
         changed: &mut BTreeSet<SectionPosition>,
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
+        if self.held(slot).is_none()
+            && let Some(pile) = world.block(hit.block).and_then(BrickPile::decode)
+        {
+            return self.take_one_brick(hit.block, pile, world, changed);
+        }
         if self.crafting.is_stone_age()
             && self
                 .held(slot)
@@ -8915,7 +8929,7 @@ impl Survival {
         {
             let bin = &mut self.bins[index];
             let open = !bin.lid_is_open();
-            if bin.set_lid(open, tick, world)? {
+            if bin.set_lid(open, tick, world)? && bin.uses_chest_sound() {
                 sounds.push(WorldSound {
                     position: hit.block,
                     cue: SoundCue::Chest { open },
@@ -9959,6 +9973,26 @@ impl Survival {
         {
             return Err("石模需要平整实心顶面");
         }
+        let (state, placed) = if matches!(held.item, Item::WetBrick | Item::DryBrick) {
+            let existing = world.block(hit.block).and_then(BrickPile::decode);
+            let (pile, moved) = BrickPile::add(existing, held, player.crouched)?;
+            if existing.is_some() {
+                let edit = BlockEdit {
+                    position: hit.block,
+                    state: pile.state(),
+                };
+                if !world.accepts_terrain_edit(edit) {
+                    return Err("此处不能继续叠放砖坯");
+                }
+                self.rules.apply(world, changed, &[edit]);
+                self.start_drying(hit.block, held, moved);
+                Stack::take_from(self.held_mut(slot), moved);
+                return Ok(edit);
+            }
+            (pile.state(), moved)
+        } else {
+            (state, 1)
+        };
         let displaces_water = is_solid(state) || crate::fence::is_fence(state);
         let position = if world.block(hit.block).is_some_and(|target| {
             target == FIRE
@@ -10141,13 +10175,7 @@ impl Survival {
             }
             self.brick_dryers.insert(index, dryer);
         }
-        if held.item.dries_in().is_some() {
-            self.drying_ware.push(DryingWare {
-                position,
-                item: held.item,
-                elapsed: held.drying_ticks(),
-            });
-        }
+        self.start_drying(position, held, placed);
         if self.crafting.is_stone_age()
             && (state == crate::content::FIRED_BRICKS
                 || crate::content::brick_charcoal_pit(state).is_some())
@@ -10201,7 +10229,7 @@ impl Survival {
             if wood_pile {
                 crate::camp::PILE_STICKS
             } else {
-                1
+                placed
             },
         );
         match state {
@@ -12223,6 +12251,16 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
     }
     if crate::content::waymarker_direction(state).is_some() {
         return Ok(vec![Stack::new(Item::StoneWaymarker, 1)]);
+    }
+    if let Some(pile) = BrickPile::decode(state) {
+        let mut drops = Vec::new();
+        if pile.dry > 0 {
+            drops.push(pile.dry_stack(u16::from(pile.dry)))
+        }
+        if pile.wet > 0 {
+            drops.push(Stack::new(Item::WetBrick, u16::from(pile.wet)))
+        }
+        return Ok(drops);
     }
     if state == crate::content::SIEVE {
         return Ok(vec![

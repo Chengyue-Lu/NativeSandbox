@@ -615,10 +615,8 @@ fn reach_connected_kitchen() -> NaturalKitchen {
     wait_for(&mut game, "first cooled ceramic pot", 200, |g| {
         g.survival()
             .unwrap()
-            .stone_age_progress()
-            .unwrap()
-            .first_pottery
-            == Some(core)
+            .kiln_at(core, g.world())
+            .is_some_and(|view| view.status == "Batch ready to take")
     });
     face_kiln(&mut game, core);
     let empty = empty_hand(&game);
@@ -628,8 +626,17 @@ fn reach_connected_kitchen() -> NaturalKitchen {
         "Ceramic vessel taken",
     );
     assert_eq!(count(&game, Item::CeramicPot), 1);
-    assert!(
+    assert_eq!(
         game.survival()
+            .unwrap()
+            .stone_age_progress()
+            .unwrap()
+            .first_pottery,
+        Some(core)
+    );
+    assert!(
+        !game
+            .survival()
             .unwrap()
             .stone_age_progress()
             .unwrap()
@@ -651,6 +658,13 @@ fn reach_connected_kitchen() -> NaturalKitchen {
         let hand = empty_hand(&game);
         action(&mut game, SurvivalAction::Load(hand), "Fired bricks taken");
         assert_eq!(count(&game, Item::FiredBrick), completed);
+        assert!(
+            game.survival()
+                .unwrap()
+                .stone_age_progress()
+                .unwrap()
+                .complete()
+        );
     }
     assert!(aim(&mut game, bench, false));
     craft(

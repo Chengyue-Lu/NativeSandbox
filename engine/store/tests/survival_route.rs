@@ -15,6 +15,8 @@ use engine_core::{
 use engine_core::{CraftingStation, InventorySlot, SlotAction};
 use engine_store::WorldStore;
 
+#[path = "survival_route/brick_piles.rs"]
+mod brick_piles;
 #[path = "survival_route/carrying.rs"]
 mod carrying;
 #[path = "survival_route/chef.rs"]
@@ -1330,6 +1332,7 @@ fn early_t1_storage_milling_and_irrigation_persist_without_graduating() {
     saved["stone_age_progress"]["checkpoints"] = json!(1u64 << StoneAgeTask::TameAnimal as u8);
     saved["stone_age_progress"]["first_fired_kiln"] = json!(cabinet);
     saved["stone_age_progress"]["first_pottery"] = json!(cabinet);
+    saved["stone_age_progress"]["first_small_kiln_bricks"] = json!(cabinet);
     saved["irrigation"] = json!({"tanks":[{"position":tank,"amount":0}], "buckets":[]});
     fixture.survival = Some(serde_json::from_value(saved).unwrap());
     let mut game = Game::restore(fixture).unwrap();
@@ -3832,14 +3835,15 @@ fn stone_age_sowing_and_first_cool_vessel_are_saved_in_either_order() {
         assert_eq!(progress(&game).first_pottery, None);
         assert_eq!(count(&game, fired_vessel), 0);
         wait(&mut game, 220);
-        assert_eq!(progress(&game).first_pottery, Some(kiln_center));
+        assert_eq!(progress(&game).first_pottery, None);
         assert!(!progress(&game).complete());
         assert_eq!(progress(&game).first_sown.is_some(), sow_first);
         assert_eq!(count(&game, fired_vessel), 0);
         store.save(&game).unwrap();
         let mut game = store.load().unwrap().unwrap();
-        assert_eq!(progress(&game).first_pottery, Some(kiln_center));
+        assert_eq!(progress(&game).first_pottery, None);
         load(&mut game, Item::FireDrill, "Ceramic vessel taken");
+        assert_eq!(progress(&game).first_pottery, Some(kiln_center));
         assert_eq!(count(&game, fired_vessel), 1);
         if !sow_first {
             sow(&mut game);
@@ -4174,12 +4178,12 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
     };
     assert!(!graduated(&game));
     use_on(&mut game, 1, Item::GrassFiber, "已驯养");
-    assert!(graduated(&game));
+    assert!(!graduated(&game));
     use_on(&mut game, 2, Item::GrassFiber, "已驯养");
     assert_eq!(game.survival().unwrap().animals().len(), 3);
     store.save(&game).unwrap();
     game = store.load().unwrap().unwrap();
-    assert!(graduated(&game));
+    assert!(!graduated(&game));
     assert!(
         game.survival()
             .unwrap()

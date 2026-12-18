@@ -314,6 +314,24 @@ pub(super) fn complete_sushi(
         world.game.tick()
     );
     cook_rice_in_camp(world, river);
+    // Stage the finished components at the kitchen before heading out to fish.
+    // This leaves room in the bag for the cord, spear and cooking rack.
+    {
+        let NaturalKitchen { game, table, .. } = world;
+        assert!(aim(game, *table, false));
+        for item in [Item::DinnerPlate, Item::BoiledEgg, Item::CookedRice] {
+            let bag_slot = slot(game, item);
+            chef::operation(
+                game,
+                *table,
+                Cook::Put {
+                    bag_slot,
+                    area: Area::Staging,
+                },
+                "",
+            );
+        }
+    }
     cook_fresh_fish(world);
     eprintln!(
         "cooked white rice and roasted river fish at tick {}",
@@ -336,14 +354,11 @@ pub(super) fn complete_sushi(
     chef::train(game, *table, Technique::Cutting);
     chef::train(game, *table, Technique::Assembly);
     for (item, area) in [
-        (Item::CookedRice, Area::Staging),
         (Item::RoastedFish, Area::Staging),
-        (Item::BoiledEgg, Area::Staging),
         (Item::Cucumber, Area::Staging),
         (Item::LightRiceVinegar, Area::Seasoning),
         (Item::RawSugar, Area::Seasoning),
         (Item::FineSalt, Area::Seasoning),
-        (Item::DinnerPlate, Area::Staging),
     ] {
         if area == Area::Seasoning {
             chef::fill_spice_rack(game, *table, item);

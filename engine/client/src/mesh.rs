@@ -3972,8 +3972,35 @@ fn clay_blank(vertices: &mut Vec<Vertex>, base: [f32; 3], block: BlockState) {
         content::CERAMIC_JAR => {
             FIRED_JAR.get_or_init(|| vessel_geometry(visual_str!("engine/t0/jar-fired.json")))
         }
-        content::WET_BRICKS | content::DRY_BRICKS => {
-            BRICK.get_or_init(|| vessel_geometry(visual_str!("engine/t0/brick-blank.json")))
+        state if engine_core::brickwork::BrickPile::decode(state).is_some() => {
+            let pile = engine_core::brickwork::BrickPile::decode(state).unwrap();
+            let model =
+                BRICK.get_or_init(|| vessel_geometry(visual_str!("engine/t0/brick-blank.json")));
+            for i in 0..pile.count() {
+                let layer = if i < pile.dry {
+                    content::DRY_BRICKS
+                } else {
+                    content::WET_BRICKS
+                };
+                let start = vertices.len();
+                place_imported_model(
+                    vertices,
+                    [
+                        base[0],
+                        base[1] + f32::from(i) * engine_core::brickwork::BRICK_HEIGHT,
+                        base[2],
+                    ],
+                    layer,
+                    model,
+                );
+                if i % 2 == 1 {
+                    for v in &mut vertices[start..] {
+                        let [x, y, z] = v.position;
+                        v.position = [base[0] + (z - base[2]), y, base[2] + 1.0 - (x - base[0])];
+                    }
+                }
+            }
+            return;
         }
         _ => POT.get_or_init(|| vessel_geometry(visual_str!("engine/t0/pot-blank.json"))),
     };

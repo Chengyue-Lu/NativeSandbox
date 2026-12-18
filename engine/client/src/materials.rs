@@ -618,7 +618,13 @@ pub fn face_layer(state: BlockState, normal_y: i32) -> u32 {
     let state = engine_core::kitchen::Fixture::decode(state).map_or(state, |(fixture, _)| {
         fixture.state(engine_core::HorizontalFacing::North)
     });
-    let state = if engine_core::shelter::is_part(state) {
+    let state = if let Some(pile) = engine_core::brickwork::BrickPile::decode(state) {
+        if pile.wet > 0 {
+            engine_core::content::WET_BRICKS
+        } else {
+            engine_core::content::DRY_BRICKS
+        }
+    } else if engine_core::shelter::is_part(state) {
         if engine_core::shelter::is_post(state) {
             engine_core::content::SHELTER_POST
         } else {

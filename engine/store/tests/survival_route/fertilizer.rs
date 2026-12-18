@@ -299,7 +299,8 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     };
     for (item, count) in [
         (Item::SievedClay, 6),
-        (Item::SievedSand, 3),
+        (Item::SievedSand, 1),
+        (Item::Pebble, 2),
         (Item::FiredBrick, 2),
         (Item::StoneHammer, 1),
     ] {
@@ -345,7 +346,7 @@ fn fertilizer_from_normal_station_actions_reopens_with_its_configured_zone() {
     for (label, kind, aggregate) in [
         ("普通砖泥", BrickKind::Common, Item::SievedSand),
         ("耐热砖泥", BrickKind::Refractory, Item::CrushedCeramic),
-        ("铺地砖泥", BrickKind::Paving, Item::SievedSand),
+        ("铺地砖泥", BrickKind::Paving, Item::Pebble),
     ] {
         let mut snapshot = reopened.snapshot();
         snapshot.player.crouched = true;

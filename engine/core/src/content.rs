@@ -389,7 +389,9 @@ pub const WET_BOTTLE_MOLD: BlockState = WET_CUP_MOLD + 2;
 pub const DRY_BOTTLE_MOLD: BlockState = WET_CUP_MOLD + 3;
 pub const PLACED_GLASS: BlockState = DRY_BOTTLE_MOLD + 1;
 pub const PLACED_GLASS_LAST: BlockState = PLACED_GLASS + 4;
-const _: () = assert!(LAST_BLOCK == PLACED_GLASS_LAST);
+pub(crate) const BRICK_PILE_FIRST: BlockState = PLACED_GLASS_LAST + 1;
+pub(crate) const BRICK_PILE_LAST: BlockState = BRICK_PILE_FIRST + 23;
+const _: () = assert!(LAST_BLOCK == BRICK_PILE_LAST);
 
 pub const fn is_chef_ware(state: BlockState) -> bool {
     state >= CHEF_WARE_FIRST && state <= CHEF_WARE_LAST
@@ -1416,6 +1418,30 @@ const NAMES: &[&str] = &[
     "sandbox:placed_glass_boiled_water",
     "sandbox:placed_glass_milk",
     "sandbox:placed_glass_bottle",
+    "sandbox:brick_pile_2_wet_0_dry",
+    "sandbox:brick_pile_1_wet_1_dry",
+    "sandbox:brick_pile_0_wet_2_dry",
+    "sandbox:brick_pile_3_wet_0_dry",
+    "sandbox:brick_pile_2_wet_1_dry",
+    "sandbox:brick_pile_1_wet_2_dry",
+    "sandbox:brick_pile_0_wet_3_dry",
+    "sandbox:brick_pile_4_wet_0_dry",
+    "sandbox:brick_pile_3_wet_1_dry",
+    "sandbox:brick_pile_2_wet_2_dry",
+    "sandbox:brick_pile_1_wet_3_dry",
+    "sandbox:brick_pile_0_wet_4_dry",
+    "sandbox:brick_pile_common_1",
+    "sandbox:brick_pile_common_2",
+    "sandbox:brick_pile_common_3",
+    "sandbox:brick_pile_common_4",
+    "sandbox:brick_pile_refractory_1",
+    "sandbox:brick_pile_refractory_2",
+    "sandbox:brick_pile_refractory_3",
+    "sandbox:brick_pile_refractory_4",
+    "sandbox:brick_pile_paving_1",
+    "sandbox:brick_pile_paving_2",
+    "sandbox:brick_pile_paving_3",
+    "sandbox:brick_pile_paving_4",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -1588,6 +1614,7 @@ pub fn is_clay_blank(state: BlockState) -> bool {
             | DRY_GRAIN_JAR
             | WET_BRICKS
             | DRY_BRICKS
+            | BRICK_PILE_FIRST..=BRICK_PILE_LAST
             | WET_CUP_MOLD..=DRY_BOTTLE_MOLD
     ) || is_chef_ware(state)
 }
@@ -1630,6 +1657,10 @@ pub fn vertical_bounds(state: BlockState) -> [f32; 2] {
         WOOD_SLAB => [0.0, 0.5],
         STONE_MORTAR => [0.0, 0.625],
         BRICK_MOLD..=BRICK_MOLD_LAST => [0.0, 0.25],
+        WET_BRICKS | DRY_BRICKS | BRICK_PILE_FIRST..=BRICK_PILE_LAST => [
+            0.0,
+            crate::brickwork::BrickPile::decode(state).unwrap().bounds()[1][1],
+        ],
         FIELD_HEATER..=FIELD_HEATER_LAST => [0.0, 0.75],
         SIEVE_FRAME | SIEVE | DRYING_RACK => [0.0, 0.875],
         FEED_TROUGH => [0.0, 7.0 / 16.0],
@@ -1756,7 +1787,9 @@ pub(crate) fn selection_bounds(state: BlockState, crop_stage: Option<u8>) -> [[f
         CERAMIC_JAR => [[0.21875, 0.0, 0.21875], [0.78125, 0.6875, 0.78125]],
         WET_JAR_BLOCK | DRY_JAR_BLOCK => [[0.34375, 0.0, 0.34375], [0.65625, 0.5, 0.65625]],
         WET_POT_BLOCK | DRY_POT_BLOCK => [[0.1875, 0.0, 0.1875], [0.8125, 0.375, 0.8125]],
-        WET_BRICKS | DRY_BRICKS => [[0.1875, 0.0, 0.25], [0.8125, 0.1875, 0.75]],
+        WET_BRICKS | DRY_BRICKS | BRICK_PILE_FIRST..=BRICK_PILE_LAST => {
+            crate::brickwork::BrickPile::decode(state).unwrap().bounds()
+        }
         CHARCOAL_LOGS | CHARCOAL_LIT => [[0.0; 3], [1.0, 0.25, 1.0]],
         CHARCOAL_EXPOSED => [[0.0; 3], [1.0, 0.25, 1.0]],
         state if carcass_item(state).is_some() => carcass_bounds(state),

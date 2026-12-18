@@ -3825,6 +3825,13 @@ impl App {
             WOODEN_SPRINKLER => Item::WoodenSprinkler,
             IRRIGATION_BRICK => Item::IrrigationBrick,
             FURNACE => Item::Furnace,
+            state if let Some(pile) = engine_core::brickwork::BrickPile::decode(state) => {
+                if pile.wet > 0 {
+                    Item::WetBrick
+                } else {
+                    Item::DryBrick
+                }
+            }
             state if is_cutting_board(state) => Item::CuttingBoard,
             state if engine_core::content::is_butcher_rack(state) => Item::ButcherRack,
             state if let Some(item) = trough_item(state) => item,
@@ -4389,8 +4396,10 @@ impl App {
         }
         if !sneaking
             && main.is_none()
-            && target
-                .is_some_and(|(_, state)| engine_core::content::placed_cup_item(state).is_some())
+            && target.is_some_and(|(_, state)| {
+                engine_core::content::placed_cup_item(state).is_some()
+                    || engine_core::brickwork::BrickPile::decode(state).is_some()
+            })
         {
             self.queue_held(Hand::Main, HeldUse::Interact);
             return;
@@ -4870,6 +4879,7 @@ impl ApplicationHandler for App {
                     Some(
                         CraftingStation::Chest(_)
                             | CraftingStation::WoodenBox(_)
+                            | CraftingStation::CeramicJar(_)
                             | CraftingStation::ChefStorage(_, _)
                             | CraftingStation::GrainCabinet(_)
                             | CraftingStation::LargeGrainJar(_)
@@ -5991,6 +6001,26 @@ mod tests {
     }
 
     #[test]
+    fn ceramic_jar_opens_instead_of_eating_or_placing_the_selected_item() {
+        let jar = Some(engine_core::content::CERAMIC_JAR);
+        for hands in [
+            [None, None],
+            [Some(Item::Bread), None],
+            [None, Some(Item::Dirt)],
+            [Some(Item::CeramicJar), None],
+        ] {
+            assert_eq!(
+                choose_use(jar, false, true, hands),
+                (Hand::Main, HeldUse::Interact)
+            );
+        }
+        assert_eq!(
+            choose_use(jar, true, true, [Some(Item::Dirt), None]),
+            (Hand::Main, HeldUse::Place)
+        );
+    }
+
+    #[test]
     fn wooden_bucket_uses_world_interaction_from_either_hand() {
         assert_eq!(
             choose_use(
@@ -6076,6 +6106,7 @@ fn choose_use(
                     ..=engine_core::content::WOOD_TIMBER_MACHINE_PART_WEST
                 | STONE_BOUND_CHEST
                 | WOODEN_BOX
+                | engine_core::content::CERAMIC_JAR
                 | engine_core::content::CELLAR_SHELF..=engine_core::content::CELLAR_SHELF_WEST
                 | engine_core::content::GRAIN_CABINET..=engine_core::content::GRAIN_CABINET_WEST
                 | engine_core::content::LARGE_GRAIN_JAR..=engine_core::content::LARGE_GRAIN_JAR_OPEN

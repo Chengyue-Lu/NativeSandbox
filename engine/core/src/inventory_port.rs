@@ -206,6 +206,10 @@ impl OutputBin {
             std::array::from_fn(|i| self.slots[i].map(|s| (s.item, crate::glass::low_fill(s))))
         })
     }
+    pub(crate) fn uses_chest_sound(&self) -> bool {
+        !self.is_ceramic_jar() && !self.is_large_grain_jar() && !self.requires_chef_front()
+    }
+
     pub(crate) fn requires_chef_front(&self) -> bool {
         self.chef_storage.is_some()
     }
@@ -906,6 +910,15 @@ mod tests {
 #[cfg(test)]
 mod kitchen_models {
     use super::*;
+    #[test]
+    fn earthenware_is_silent_but_wood_and_stone_chests_keep_their_lid_sounds() {
+        let at = BlockPosition([1, 1, 1]);
+        assert!(!OutputBin::ceramic_jar(at).uses_chest_sound());
+        assert!(!OutputBin::large_grain_jar(at).uses_chest_sound());
+        assert!(OutputBin::new(at, BinFacing::North).uses_chest_sound());
+        assert!(OutputBin::wooden_box(at, BinFacing::North).uses_chest_sound());
+    }
+
     #[test]
     fn kitchen_bins_never_overlay_their_mesh_with_a_chest() {
         let at = BlockPosition([1, 1, 1]);

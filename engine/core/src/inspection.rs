@@ -904,7 +904,18 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             view.text("旧石臼，拆除可取回原料和已磨好的粉");
         }
         view.progress(Some("腌制"), mode.jar_progress(at, game.tick()));
-        view.progress(Some("Drying"), mode.drying_ware_progress(at));
+        if let Some(pile) = crate::brickwork::BrickPile::decode(state) {
+            let kind = pile.kind.map_or("普通", |k| k.label());
+            view.text(format!(
+                "{kind}砖坯 {}/4 · 干 {} 湿 {}",
+                pile.count(),
+                pile.dry,
+                pile.wet
+            ));
+            view.progress(Some("下一块阴干"), mode.drying_ware_progress(at));
+        } else {
+            view.progress(Some("Drying"), mode.drying_ware_progress(at));
+        }
         if let Some(furnace) = mode.furnace(at) {
             let smelting = mode.smelting_rules();
             view.text(furnace.condition(smelting));

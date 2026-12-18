@@ -13,6 +13,123 @@ use crate::{
 };
 
 pub const MOLD_SIZE: u8 = 4;
+pub const BRICK_HEIGHT: f32 = 3.0 / 16.0;
+
+/// Ground-drying blanks share a footprint. Dry pieces are displayed below wet
+/// pieces. The block stores the counts, each wet piece retains its own clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BrickPile {
+    pub wet: u8,
+    pub dry: u8,
+    pub kind: Option<BrickKind>,
+}
+
+impl BrickPile {
+    // Hand-formed piles: one wet or dry piece keeps its original block ID.
+    // Two through four have 3, 4 and 5 possible dry counts. Molded bricks
+    // start dry and have four sizes per grade, never losing their recipe tag.
+    const OFFSETS: [u32; 3] = [0, 3, 7];
+    const GRADES: [BrickKind; 3] = [BrickKind::Common, BrickKind::Refractory, BrickKind::Paving];
+
+    pub fn decode(state: BlockState) -> Option<Self> {
+        use crate::content::{BRICK_PILE_FIRST, BRICK_PILE_LAST, DRY_BRICKS, WET_BRICKS};
+        let (count, dry, kind) = match state {
+            WET_BRICKS => (1, 0, None),
+            DRY_BRICKS => (1, 1, None),
+            BRICK_PILE_FIRST..=BRICK_PILE_LAST => {
+                let i = state - BRICK_PILE_FIRST;
+                if i < 12 {
+                    let group = Self::OFFSETS.partition_point(|&first| first <= i) - 1;
+                    (group as u8 + 2, (i - Self::OFFSETS[group]) as u8, None)
+                } else {
+                    let n = (i - 12) as u8;
+                    let count = n % 4 + 1;
+                    (count, count, Some(Self::GRADES[(n / 4) as usize]))
+                }
+            }
+            _ => return None,
+        };
+        Some(Self {
+            wet: count - dry,
+            dry,
+            kind,
+        })
+    }
+
+    pub fn count(self) -> u8 {
+        self.wet + self.dry
+    }
+
+    pub(crate) fn state(self) -> BlockState {
+        use crate::content::{BRICK_PILE_FIRST, DRY_BRICKS, WET_BRICKS};
+        let count = self.count();
+        if count == 0 {
+            return crate::AIR;
+        }
+        if let Some(kind) = self.kind {
+            let grade = Self::GRADES.iter().position(|&k| k == kind).unwrap();
+            return BRICK_PILE_FIRST + 12 + grade as u32 * 4 + u32::from(count - 1);
+        }
+        if count == 1 {
+            return if self.dry == 1 {
+                DRY_BRICKS
+            } else {
+                WET_BRICKS
+            };
+        }
+        BRICK_PILE_FIRST + Self::OFFSETS[usize::from(count - 2)] + u32::from(self.dry)
+    }
+
+    pub(crate) fn bounds(self) -> [[f32; 3]; 2] {
+        let z = if self.count() > 1 {
+            3.0 / 16.0
+        } else {
+            4.0 / 16.0
+        };
+        [
+            [3.0 / 16.0, 0., z],
+            [13.0 / 16.0, BRICK_HEIGHT * f32::from(self.count()), 1. - z],
+        ]
+    }
+
+    pub(crate) fn add(
+        old: Option<Self>,
+        input: Stack,
+        bulk: bool,
+    ) -> Result<(Self, u16), &'static str> {
+        let mut pile = old.unwrap_or(Self {
+            wet: 0,
+            dry: 0,
+            kind: input.brick_kind(),
+        });
+        if pile.kind != input.brick_kind() {
+            return Err("不同配比的砖坯请分开放");
+        }
+        let space = MOLD_SIZE - pile.count();
+        if space == 0 {
+            return Err("每格最多四块砖坯");
+        }
+        let count = if bulk {
+            input.count.min(u16::from(space))
+        } else {
+            1
+        };
+        match input.item {
+            Item::WetBrick => pile.wet += count as u8,
+            Item::DryBrick => pile.dry += count as u8,
+            _ => return Err("需要砖坯"),
+        }
+        Ok((pile, count))
+    }
+
+    pub(crate) fn dry_stack(self, count: u16) -> Stack {
+        self.kind.map_or_else(
+            || Stack::new(Item::DryBrick, count),
+            |kind| Stack::dry_bricks(kind, count),
+        )
+    }
+}
+
 pub const AIR_DRY_SECONDS: u16 = 180;
 const DRYER_RATE: u16 = 3;
 const EXTRA_DRYER_RATE: u16 = DRYER_RATE;
@@ -52,7 +169,8 @@ impl BrickKind {
 
     pub(crate) const fn aggregate(self) -> Item {
         match self {
-            Self::Common | Self::Paving => Item::SievedSand,
+            Self::Common => Item::SievedSand,
+            Self::Paving => Item::Pebble,
             Self::Refractory => Item::CrushedCeramic,
         }
     }
@@ -465,7 +583,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
             Part::one(Input, Item::BrickMud, u16::from(MOLD_SIZE)),
         ],
     );
-    form.note = "把四联石模放在实心顶面，用同种砖泥右键逐格填满。装满后可避雨晾干，也可用烘干炉。";
+    form.note = "放下四联石模，填四份同种砖泥。普通、耐热和铺地砖泥分别得到对应的干坯。";
     entries.push(form);
 
     let mut air = Entry::from_rule(
@@ -481,7 +599,8 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
     air.phases = vec![Phase::AirDry {
         seconds: AIR_DRY_SECONDS,
     }];
-    air.note = "把石模放在遮雨处。干后空手右键取出干坯，空模留在原处。拆下石模会保留晾干进度。";
+    air.note =
+        "整模避雨阴干。空手右键取四块同种干坯，石模可复用。耐热坯能烧高温砖，铺地坯要用大陶窑。";
     entries.push(air);
 
     let mut structure = Entry::from_rule(

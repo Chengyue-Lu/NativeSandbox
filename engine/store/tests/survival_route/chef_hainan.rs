@@ -223,6 +223,13 @@ fn keep_alive(game: &mut Game, river: &[(BlockPosition, BlockState)]) {
             SurvivalAction::Eat(chosen),
             "Compressed biscuit eaten",
         );
+    } else if player.hydration() <= 9
+        && count(game, Item::Cup) == 0
+        && count(game, Item::BoiledWaterCup) > 0
+    {
+        // A rain delay can consume the last provision before the first cooking step frees a cup.
+        let cup = slot(game, Item::BoiledWaterCup);
+        action(game, SurvivalAction::Eat(cup), "Boiled water drunk");
     } else if player.hydration() <= 9 {
         let pose = game.player();
         refill_cup(game, river);
@@ -609,10 +616,25 @@ fn prepare_salt_and_water(world: &mut NaturalKitchen, river: &[(BlockPosition, B
     assert!(aim(game, fire, false));
     use_item(game, Item::WaterCup, "Water poured into pot");
     use_item(game, Item::CoarseSalt, "Ingredient added to pot");
-    wait_at(game, river, "refined salt", |g| {
-        g.survival().unwrap().campfire(fire).unwrap().contents[5]
-            .is_some_and(|stack| stack.item == Item::FineSalt)
-    });
+    // A faster kiln can move this outdoor batch into a rain shower.
+    // Relight the existing pot once the weather clears, retaining its ingredients.
+    wait_until(
+        game,
+        "refined salt",
+        250,
+        |g| {
+            g.survival().unwrap().campfire(fire).unwrap().contents[5]
+                .is_some_and(|stack| stack.item == Item::FineSalt)
+        },
+        |g| {
+            keep_alive(g, river);
+            if !g.world().block(fire).is_some_and(content::lit_campfire)
+                && g.weather().kind == engine_core::WeatherKind::Clear
+            {
+                heat_camp_pot(g, fire, *basic, &land);
+            }
+        },
+    );
     assert!(aim(game, fire, false));
     let hand = empty_hand(game);
     action(game, SurvivalAction::Load(hand), "已取出锅内成品");

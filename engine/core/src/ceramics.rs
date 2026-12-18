@@ -32,7 +32,15 @@ impl DryingWare {
             .is_some_and(|duration| self.elapsed < duration)
             && world
                 .block(self.position)
-                .is_none_or(|state| self.item.block() == Some(state))
+                .is_none_or(|state| self.matches(state))
+    }
+
+    pub fn matches(self, state: BlockState) -> bool {
+        if self.item == Item::WetBrick {
+            crate::brickwork::BrickPile::decode(state).is_some_and(|pile| pile.wet != 0)
+        } else {
+            self.item.block() == Some(state)
+        }
     }
 
     pub fn advance(&mut self, exposed_to_rain: bool) -> Option<BlockState> {
@@ -62,7 +70,11 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         entry.phases.push(Phase::AirDry {
             seconds: wet.dries_in().expect("a wet vessel") / 20,
         });
-        entry.note = "放在有支撑的地面阴干，淋雨时暂停。";
+        entry.note = if wet == Item::WetBrick {
+            "每格最多四块。右键逐块叠放，蹲下放满。各自阴干，淋雨暂停。空手右键先取干坯，挖取整摞。"
+        } else {
+            "放在有支撑的地面阴干，淋雨时暂停。"
+        };
         entries.push(entry);
     }
 }

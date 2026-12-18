@@ -131,6 +131,7 @@ fn reading_the_research_guide_requires_actual_preparation_and_persists_without_s
     mode["stone_age_progress"]["checkpoints"] = json!(1_u64 << StoneAgeTask::TameAnimal as u8);
     mode["stone_age_progress"]["first_fired_kiln"] = json!(desk);
     mode["stone_age_progress"]["first_pottery"] = json!(desk);
+    mode["stone_age_progress"]["first_small_kiln_bricks"] = json!(desk);
     snapshot.survival = Some(serde_json::from_value(mode).unwrap());
     let mut game = Game::restore(snapshot).unwrap();
     let bench = desk.checked_offset([-4, 0, 0]).unwrap();

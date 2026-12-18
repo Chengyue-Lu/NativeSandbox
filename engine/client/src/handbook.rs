@@ -1228,11 +1228,15 @@ fn item_links(task: Task) -> &'static [Item] {
             Item::FishSoup,
         ],
         Charcoal => &[Item::Log, Item::DryGrass, Item::FireDrill, Item::Charcoal],
-        Refractory => &[
+        FirstBricks => &[
+            Item::SievedClay,
+            Item::SievedSand,
+            Item::WetBrick,
             Item::DryBrick,
-            Item::Charcoal,
             Item::KilnCore,
-            Item::RefractoryBrick,
+            Item::Charcoal,
+            Item::FiredBrick,
+            Item::AdvancedWorkbench,
         ],
         ToolCollection => &StoneAgeProgress::COLLECTIBLE_STONE_TOOLS,
         Sowing => &[Item::Hoe, Item::Seeds, Item::Farmland],
@@ -1510,7 +1514,7 @@ fn intro(
             ),
             (
                 "开局",
-                "先准备熟水与热食。进石器路线后，首次驯养、首窑定型和首件陶器三项齐备会开放农耕。",
+                "小窑空烧定型后，取出首件陶器和首块普通烧成砖即可进入农耕。两项先后不限。",
             ),
             ("操作与任务格", &information),
         ],
@@ -1987,6 +1991,7 @@ mod tests {
         let mut progress: StoneAgeProgress = serde_json::from_value(saved).unwrap();
         progress.first_fired_kiln = at;
         progress.first_pottery = at;
+        progress.first_small_kiln_bricks = at;
         progress.first_grain_storage = at;
         progress.first_powered_product = at;
         progress.first_sprinkler_delivery = at;
@@ -2064,6 +2069,8 @@ mod tests {
         let mut saved = serde_json::to_value(&progress).unwrap();
         saved["checkpoints"] = serde_json::json!(1u64 << Task::TameAnimal as u8);
         progress = serde_json::from_value(saved).unwrap();
+        assert!(!progress.complete());
+        progress.first_small_kiln_bricks = kiln;
         book.select_chapter(Chapter::Start, &progress);
         assert_eq!(
             click_at(size, t1_tab, &book, &progress),

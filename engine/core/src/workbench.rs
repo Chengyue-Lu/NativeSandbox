@@ -2485,6 +2485,10 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 "一副四腔。只收耐热砖泥，细砂形成内芯。整副晾干或送入低温烘干炉。"
             } else if rule.output.item == Item::GlassCharge {
                 "大陶窑灌注用。另备一副干模或成模，取完器皿返还空坩埚。"
+            } else if rule.output.item == Item::WetBrick {
+                "手捏的砖湿坯可直接落地阴干。每格四块，干后用定型小窑烧成普通砖。"
+            } else if rule.output.item == Item::WetAdobe {
+                "搭小窑用的土坯。要烧普通砖，另用筛净黏土和细砂捏砖湿坯。"
             } else if rule.output.item == Item::CrushedCeramic {
                 "石锤保留并耗一点耐久。"
             } else if rule.output.item == Item::Lumber {
@@ -2492,10 +2496,14 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             } else if let Some(kind) = rule.output.brick_kind() {
                 match kind {
                     crate::brickwork::BrickKind::Common => {
-                        "砖泥装入四联石模后可避雨晾干或低温烘干。空杯留在原格。"
+                        "四份填满一副石模，干后脱模。普通干坯用小窑或大陶窑烧成普通砖。空杯返还。"
                     }
-                    crate::brickwork::BrickKind::Refractory => "空杯留在原格。",
-                    crate::brickwork::BrickKind::Paving => "空杯留在原格。铺地砖干坯用大陶窑烧成。",
+                    crate::brickwork::BrickKind::Refractory => {
+                        "石锤敲碎烧成砖得熟陶料。四份耐热砖泥装模阴干，耐热干坯可在小窑或大陶窑烧成高温砖。空杯返还。"
+                    }
+                    crate::brickwork::BrickKind::Paving => {
+                        "石子作骨料。四份铺地砖泥装模阴干，脱模后用大陶窑烧成铺地砖。空杯返还。"
+                    }
                 }
             } else if is_thresh {
                 "每次手打一捆。按麦捆记录领取带糠麦粮、同品系可播麦种和一份长秆。"

@@ -50,6 +50,9 @@ const AMBIENT: u16 = 20;
 const HANDLING: u16 = 40;
 const FIRING_TEMPERATURE: u16 = 620;
 const REFRACTORY_TEMPERATURE: u16 = 880;
+const PAVING_TEMPERATURE: u16 = 760;
+const PAVING_SECONDS: u16 = 110;
+const BRICK_COOLING_RATE: u16 = 5;
 const LOG_FUEL_SECONDS: u16 = 130;
 const CHARCOAL_FUEL_SECONDS: u16 = 400;
 const HEAT_PER_SECOND: u16 = 50;
@@ -256,6 +259,8 @@ pub struct KilnView {
     pub progress: Option<f32>,
     pub target_temperature: Option<u16>,
     pub brick_load: Option<(u8, u8)>,
+    pub brick_kind: Option<BrickKind>,
+    pub brick_hold_left: Option<u16>,
     pub chamber_capacity: Option<(u8, u8)>,
     pub draft_capacity: Option<u8>,
     pub structure: crate::MultiblockBlueprint,
@@ -872,7 +877,9 @@ impl Kiln {
         if matches!(kind, Some(BrickKind::Paving)) && !self.is_large() {
             return Err("铺地干坯在大陶窑烧制");
         }
-        if self.bricks != 0 && self.brick_kind != kind {
+        if self.bricks != 0
+            && self.brick_kind.unwrap_or(BrickKind::Common) != kind.unwrap_or(BrickKind::Common)
+        {
             return Err("同炉使用同种干坯");
         }
         let added = offered.min(u16::from(
@@ -883,7 +890,7 @@ impl Kiln {
         }
         self.vessel = Some(Item::DryBrick);
         self.bricks += added as u8;
-        self.brick_kind = kind;
+        self.brick_kind = self.brick_kind.or(kind);
         Ok(added)
     }
 
@@ -954,6 +961,9 @@ impl Kiln {
         if self.casting() {
             return crate::glass::CAST_SECONDS;
         }
+        if self.brick_kind == Some(BrickKind::Paving) {
+            return PAVING_SECONDS;
+        }
         firing_duration(self.vessel, self.refractory)
     }
 
@@ -968,6 +978,8 @@ impl Kiln {
             oversized_temperature(
                 self.fuel == Some(Item::Charcoal) || self.brick_kind == Some(BrickKind::Refractory),
             )
+        } else if self.brick_kind == Some(BrickKind::Paving) {
+            PAVING_TEMPERATURE
         } else {
             charge_temperature(self.vessel, self.refractory)
         }
@@ -1065,7 +1077,16 @@ impl Kiln {
                 }
             }
             Stage::SetCooling | Stage::Cooling => {
-                self.cool(ambient);
+                // Only a completed brick firing cools with the vents open.
+                // Interrupted firing, shell setting and fragile ware use normal heat loss.
+                let rate = if self.stage == Stage::Cooling && self.bricks > 0 {
+                    BRICK_COOLING_RATE
+                } else {
+                    1
+                };
+                for _ in 0..rate {
+                    self.cool(ambient);
+                }
                 if self.temperature <= HANDLING {
                     if self.stage == Stage::Cooling {
                         self.stage = Stage::Finished;
@@ -1437,6 +1458,8 @@ impl Kiln {
                 draft_capacity: None,
                 target_temperature: (repair.stage == RepairStage::Setting).then_some(220),
                 brick_load: None,
+                brick_kind: None,
+                brick_hold_left: None,
                 mold_load: None,
                 chamber_capacity: None,
                 structure: self.blueprint(),
@@ -1501,6 +1524,9 @@ impl Kiln {
             target_temperature: match self.stage {
                 Stage::Setting => Some(220),
                 Stage::Ready if self.over_natural_capacity() => Some(self.firing_temperature()),
+                Stage::Ready if self.brick_kind == Some(BrickKind::Paving) => {
+                    Some(PAVING_TEMPERATURE)
+                }
                 Stage::Ready if self.brick_kind == Some(BrickKind::Refractory) => {
                     Some(REFRACTORY_TEMPERATURE)
                 }
@@ -1521,6 +1547,9 @@ impl Kiln {
                     },
                 )
             }),
+            brick_kind: (self.bricks > 0).then_some(self.brick_kind.unwrap_or(BrickKind::Common)),
+            brick_hold_left: (self.stage == Stage::Firing && self.bricks > 0)
+                .then(|| self.duration().saturating_sub(self.elapsed)),
             brick_load: (intact
                 && !self.glass_charge
                 && (self.bricks != 0 || (self.stage == Stage::Ready && self.vessel.is_none())))
@@ -1843,15 +1872,57 @@ mod tests {
                 assert_eq!(held, hold);
                 assert_eq!(kiln.stage, Stage::Cooling);
                 assert!(kiln.output_stack().is_none());
-                let finished: Vec<_> = (0..160)
-                    .filter_map(|_| kiln.advance(true, false, 20, 0))
-                    .collect();
-                assert_eq!(finished, [KilnChange::FinishBricks { refractory }]);
+                for _ in 0..29 {
+                    assert_eq!(kiln.advance(true, false, 20, 0), None);
+                    assert!(kiln.output_stack().is_none());
+                }
+                assert_eq!(
+                    kiln.advance(true, false, 20, 0),
+                    Some(KilnChange::FinishBricks { refractory })
+                );
                 assert_eq!(kiln.output_stack(), Some(Stack::new(result, amount)));
                 kiln.take_output();
                 assert!(kiln.valid());
                 assert!(kiln.output_stack().is_none());
             }
+        }
+    }
+
+    #[test]
+    fn brick_cycles_report_their_own_hold_and_cool_without_manual_stoking() {
+        for (kind, target, hold, expected) in [
+            (BrickKind::Common, 620, 90, 131),
+            (BrickKind::Paving, 760, 110, 154),
+            (BrickKind::Refractory, 880, 140, 187),
+        ] {
+            let mut k = Kiln::new(
+                BlockPosition([6, 2, 6]),
+                HorizontalFacing::North,
+                Some(Chamber::One),
+            );
+            k.stage = Stage::Ready;
+            k.insert_stack(Stack::dry_bricks(kind, 4), 0).unwrap();
+            k.insert(Item::Charcoal).unwrap();
+            k.insert(Item::DryGrass).unwrap();
+            k.ignite(0).unwrap();
+            assert_eq!((k.firing_temperature(), k.duration()), (target, hold));
+            let mut seconds = 0;
+            while k.stage != Stage::Cooling && seconds < 400 {
+                k.advance(true, false, 20, 0);
+                seconds += 1;
+            }
+            assert_eq!(k.stage, Stage::Cooling);
+            for (ambient, wait) in [(5, 22), (20, 30), (30, 36)] {
+                let mut cooled = k.clone();
+                for _ in 0..wait - 1 {
+                    cooled.advance(true, false, ambient, 0);
+                    assert!(cooled.output_stack().is_none());
+                }
+                cooled.advance(true, false, ambient, 0);
+                assert!(cooled.temperature <= HANDLING);
+                assert!(cooled.output_stack().is_some());
+            }
+            assert_eq!(seconds + 30, expected);
         }
     }
 
@@ -2360,24 +2431,25 @@ pub(crate) fn large_firing_guide(entries: &mut Vec<crate::guide::Entry>) {
         "烧制铺地砖",
         "kiln.rs",
         vec![
-            Part::one(Role::Station, Item::LargeKilnCore, 1),
             Part::one(Role::Input, Item::DryBrick, quantity),
+            Part::one(Role::Station, Item::LargeKilnCore, 1),
             tinder.clone(),
             igniter.clone(),
             Part::one(Role::Fuel, Item::Charcoal, batch_fuel(quantity)),
             Part::one(Role::Product, Item::PavingBrick, quantity),
         ],
     );
+    paving.kiln_batch = Some(crate::guide::KilnBatch::LargeBricks);
     paving.phases = vec![
         Phase::Hold {
-            seconds: firing_duration(Some(Item::DryBrick), false),
-            min_celsius: firing_temperature(false),
+            seconds: PAVING_SECONDS,
+            min_celsius: PAVING_TEMPERATURE,
         },
         Phase::Cool {
             max_celsius: HANDLING,
         },
     ];
-    paving.note = "只装同类的铺地干坯。自然通风可烧，少装按实际数量领出。";
+    paving.note = "铺地砖泥须先装模，干后脱模。铺地干坯只进大陶窑。";
     entries.push(paving);
     for (title, charge, output) in [
         ("用大陶窑烧生石灰", Item::Limestone, Item::Quicklime),
@@ -2469,12 +2541,12 @@ fn firing_guide(
         let (title, note) = if refractory {
             (
                 "Fire refractory bricks",
-                "装耐热干坯和木炭，每四块砖需一块木炭。",
+                "用熟陶料拌耐热砖泥，装模阴干后取耐热干坯。普通坯多加炭也不能烧成高温砖。",
             )
         } else if brick {
             (
                 "Fire common bricks",
-                "装普通或未分型干坯和木炭，每四块砖需一块木炭。",
+                "手捏砖湿坯落地阴干即可。也可用普通砖泥装模，干后脱模。",
             )
         } else {
             (

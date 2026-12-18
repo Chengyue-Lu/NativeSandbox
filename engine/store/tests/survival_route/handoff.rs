@@ -243,8 +243,9 @@ fn reach_farming(bank: Bank, store: &mut WorldStore) -> Game {
         (Item::WetAdobe, 11),
         (Item::KilnCore, 1),
         (Item::Log, 5),
-        (Item::Charcoal, 2),
-        (Item::Bark, 2),
+        (Item::Charcoal, 3),
+        (Item::Bark, 3),
+        (Item::DryBrick, 1),
         (Item::FireDrill, 1),
         (Item::DryJar, 1),
         (Item::GrainCabinet, 1),
@@ -275,7 +276,7 @@ fn reach_farming(bank: Bank, store: &mut WorldStore) -> Game {
         );
     }
     match bank {
-        Bank::High => tame_animal(&mut game, Item::GrassFiber),
+        Bank::High => assert!(!milestones(&game).achieved(StoneAgeTask::TameAnimal)),
         Bank::Flat => {
             tame_animal(&mut game, Item::Seeds);
             make_lift_before_farming(&mut game);
@@ -330,9 +331,22 @@ fn reach_farming(bank: Bank, store: &mut WorldStore) -> Game {
     advance(&mut game, 140 * 20);
     assert_eq!(milestones(&game).first_pottery, None);
     advance(&mut game, 220 * 20);
-    assert_eq!(milestones(&game).first_pottery, Some(KILN));
+    assert_eq!(milestones(&game).first_pottery, None);
     kiln_load(&mut game, Item::FireDrill, "Ceramic vessel taken");
     assert_eq!(count(&game, Item::CeramicJar), 1);
+    assert_eq!(milestones(&game).first_pottery, Some(KILN));
+    assert!(!milestones(&game).complete());
+    kiln_load(&mut game, Item::DryBrick, "Dry brick loaded");
+    kiln_load(&mut game, Item::Charcoal, "Kiln fuel loaded");
+    kiln_load(&mut game, Item::Bark, "Kiln tinder loaded");
+    kiln_load(&mut game, Item::FireDrill, "Kiln lit");
+    advance(&mut game, 160 * 20);
+    game = reopen(store, &game);
+    assert!(!milestones(&game).complete());
+    assert_eq!(milestones(&game).first_small_kiln_bricks, None);
+    aim_kiln(&mut game);
+    kiln_load(&mut game, Item::FireDrill, "Fired bricks taken");
+    assert_eq!(milestones(&game).first_small_kiln_bricks, Some(KILN));
     assert!(milestones(&game).complete());
     assert!(!milestones(&game).farming_complete());
     println!("T0 collected first ceramic at tick {}", game.tick());

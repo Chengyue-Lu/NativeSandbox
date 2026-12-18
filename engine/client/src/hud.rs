@@ -515,6 +515,13 @@ pub(crate) fn probe_item(state: BlockState) -> Option<Item> {
     if engine_core::content::WoodSpecies::from_lumber_block(state).is_some() {
         return Some(Item::Lumber);
     }
+    if let Some(pile) = engine_core::brickwork::BrickPile::decode(state) {
+        return Some(if pile.wet > 0 {
+            Item::WetBrick
+        } else {
+            Item::DryBrick
+        });
+    }
     if state == engine_core::content::SIEVE {
         return Some(Item::SieveFrame);
     }
@@ -605,6 +612,8 @@ fn probe_block_name(state: BlockState) -> &'static str {
         _ if block::brick_dryer_core(state).is_some() => "低温烘干炉",
         _ if block::brick_charcoal_pit(state).is_some() => "砖砌大炭坑",
         _ if block::is_charcoal_pit(state) => "炭坑",
+        block::CERAMIC_JAR => "陶罐",
+        _ if engine_core::brickwork::BrickPile::decode(state).is_some() => "砖坯",
         _ if block::is_cutting_board(state) => "分切板",
         block::STONE_MORTAR => "旧石臼",
         _ if block::waymarker_direction(state).is_some() => "石路标",
@@ -4227,7 +4236,7 @@ impl Canvas {
             if large {
                 "烧陶器、砖及陶模，也可鼓风灌注玻璃。"
             } else {
-                "烧陶器、砖或一副四联干模。"
+                "装同种干坯、木炭和引火物。点火后自动升温保温。"
             },
             soft,
         );
@@ -4240,7 +4249,7 @@ impl Canvas {
             if large {
                 "耐代表高温砖。窑室和烟道留空。"
             } else {
-                "阴干后装料，从窑芯正面点火。"
+                "窑壳阴干后先空烧定型，再装干坯。"
             },
             soft,
         );
@@ -4253,7 +4262,7 @@ impl Canvas {
             if large {
                 "灌注时放一副干模或陶模，另装玻璃料坩埚。"
             } else {
-                "四联干模快烧后可送入大陶窑。"
+                "普通坯烧成砖，耐热坯烧高温砖。每炉一至四块。"
             },
             soft,
         );
@@ -4465,7 +4474,21 @@ impl Canvas {
                 },
                 label,
             );
-            self.text(grid_x, y + 29.0 * s, kiln_phase_label(kiln.status), label);
+            let status = match (kiln.brick_kind, kiln.status, kiln.brick_hold_left) {
+                (Some(_), "Heating", _) => format!(
+                    "升温 {} / {}°C",
+                    kiln.temperature,
+                    kiln.target_temperature.unwrap_or_default()
+                ),
+                (Some(_), "Firing" | "High-temperature firing", Some(left)) => {
+                    format!("保温剩余 {left} 秒")
+                }
+                (Some(_), "Batch cooling", _) => {
+                    format!("冷却中 {}°C · 40°C 取件", kiln.temperature)
+                }
+                _ => kiln_phase_label(kiln.status).to_owned(),
+            };
+            self.text(grid_x, y + 29.0 * s, &status, label);
             for (i, name) in ["木炭", "引火物", "装料", "坩埚"].into_iter().enumerate() {
                 if i == 3 && kiln.chamber_capacity.is_none() {
                     continue;
@@ -4490,7 +4513,10 @@ impl Canvas {
                 self.text(
                     x + 155.0 * s,
                     y + 12.0 * s,
-                    &format!("砖坯 {loaded}/{capacity}"),
+                    &format!(
+                        "{} {loaded}/{capacity}",
+                        kiln.brick_kind.map_or("砖坯", |kind| kind.label())
+                    ),
                     label,
                 );
             }

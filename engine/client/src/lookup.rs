@@ -1055,7 +1055,18 @@ impl Lookup {
                             view.item(
                                 [left, y, cell, height],
                                 item,
-                                Some(item_name(item).into()),
+                                Some(
+                                    if item == Item::DryBrick {
+                                        match output.items[0] {
+                                            Item::RefractoryBrick => "耐热干坯",
+                                            Item::PavingBrick => "铺地干坯",
+                                            _ => "普通干坯",
+                                        }
+                                    } else {
+                                        item_name(item)
+                                    }
+                                    .into(),
+                                ),
                                 quantity,
                             );
                         }
@@ -1460,7 +1471,20 @@ fn kiln_rows<'a>(rows: &mut Vec<Row<'a>>, group: &[(usize, &'a Entry)], width: f
                     }
                 })
                 .collect();
-            let mut condition = format!("{} ×{}", fuels.join("或"), part(rule, Role::Fuel).count);
+            let brick = part(rule, Role::Input).items == [Item::DryBrick];
+            let mut condition = if brick {
+                if rule
+                    .parts
+                    .iter()
+                    .any(|p| p.role == Role::Station && p.items.contains(&Item::WoodenBellows))
+                {
+                    "动力鼓风".to_owned()
+                } else {
+                    "自然通风".to_owned()
+                }
+            } else {
+                format!("{} ×{}", fuels.join("或"), part(rule, Role::Fuel).count)
+            };
             for &phase in &rule.phases {
                 if Some(phase) != common_cool {
                     condition.push_str(" / ");
@@ -1469,8 +1493,13 @@ fn kiln_rows<'a>(rows: &mut Vec<Row<'a>>, group: &[(usize, &'a Entry)], width: f
                             seconds,
                             min_celsius,
                         } => {
-                            let stage = firing_stage(min_celsius);
-                            condition.push_str(&format!("{stage} {seconds}秒"));
+                            if brick {
+                                condition
+                                    .push_str(&format!("升至 {min_celsius}°C 后保温 {seconds} 秒"));
+                            } else {
+                                let stage = firing_stage(min_celsius);
+                                condition.push_str(&format!("{stage} {seconds}秒"));
+                            }
                         }
                         _ => condition.push_str(&phase_label(phase)),
                     }
@@ -1479,14 +1508,21 @@ fn kiln_rows<'a>(rows: &mut Vec<Row<'a>>, group: &[(usize, &'a Entry)], width: f
             rows.extend(wrap(&condition, width, scale).into_iter().map(Row::Note));
         }
     }
-    if let Some(cool) = common_cool {
-        rows.extend(
-            wrap(&phase_label(cool), width, scale)
-                .into_iter()
-                .map(Row::Note),
-        );
+    let bricks = part(first, Role::Input).items == [Item::DryBrick];
+    if let Some(Phase::Cool { max_celsius }) = common_cool {
+        let note = if bricks {
+            format!(
+                "同种干坯每四块用木炭一块，不足四块也用一块。点火后自动升温和保温，低于温档暂停。冷却至 {max_celsius}°C 再取，常温约 30 秒。"
+            )
+        } else {
+            format!("冷却至 {max_celsius}°C 后可取件。")
+        };
+        rows.extend(wrap(&note, width, scale).into_iter().map(Row::Note));
     }
     rows.push(Row::Category("共用条件"));
+    if bricks {
+        rows.push(Row::Item(Item::Charcoal, false, Some("每4块 ×1".into())));
+    }
     // The leading input is the unfired piece. Remaining non-fuel requirements are shared.
     for part in first
         .parts
@@ -1509,7 +1545,7 @@ fn kiln_rows<'a>(rows: &mut Vec<Row<'a>>, group: &[(usize, &'a Entry)], width: f
             notes.push(rule.note);
         }
         for part in rule.parts.iter().filter(|part| part.role == Role::Fuel) {
-            if !fuels.contains(&part) {
+            if !bricks && !fuels.contains(&part) {
                 fuels.push(part);
                 for (index, &item) in part.items.iter().enumerate() {
                     rows.push(Row::Item(item, index != 0, quantity_label(part)));
@@ -2397,7 +2433,7 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .any(|row| matches!(row, Row::Note(text) if text == "木炭 ×1 / 高温档 140秒"))
+                .any(|row| matches!(row, Row::Note(text) if text.contains("880°C 后保温 140 秒")))
         );
     }
 
