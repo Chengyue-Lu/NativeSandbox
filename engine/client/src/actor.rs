@@ -539,7 +539,11 @@ impl Animation {
                 let size = if let Some((model, _)) = supported_item_model(item) {
                     let support = palm_support(
                         model,
-                        engine_core::kitchen::serving_vessel(item.item) == Some(Item::DinnerPlate),
+                        matches!(
+                            item.item,
+                            Item::CuttingBoard | Item::KitchenPrepBoard | Item::KitchenRollingBoard
+                        ) || engine_core::kitchen::serving_vessel(item.item)
+                            == Some(Item::DinnerPlate),
                         side,
                         aspect,
                         position,
@@ -650,8 +654,7 @@ fn supported_item_model(held: HeldItem) -> Option<(&'static [crate::mesh::Vertex
         let model = crate::mesh::placed_cup_model(held.item.placed_cup()?);
         return Some((model, model.first()?.layer));
     }
-    if held.item == Item::StoneBoundChest {
-        let model = crate::mesh::stone_chest_model();
+    if let Some(model) = palm_block_model(held.item) {
         return Some((model, model.first()?.layer));
     }
     crate::mesh::portable_kitchen_model(held.item, held.half, held.layout)
@@ -678,7 +681,7 @@ fn supported_bounds(model: &[crate::mesh::Vertex]) -> (Vec3, Vec3, f32) {
 // through the forearm. Only the first-person camera uses this pose.
 fn palm_support(
     model: &[crate::mesh::Vertex],
-    plated: bool,
+    wide_flat: bool,
     side: f32,
     aspect: f32,
     shoulder: Vec3,
@@ -691,10 +694,10 @@ fn palm_support(
     let height = span.y / extent;
     let framing = (aspect / 1.42).clamp(0.5, 1.);
     let size = (0.37 - height * 0.045) * framing.sqrt();
-    // A serving plate overhangs the palm. Keep the near rim above the
-    // forearm without changing the stance for narrow bowls or utensils.
+    // Thin boards and plates overhang the palm. Keep the near edge above
+    // the forearm without changing the stance for bowls or taller tools.
     let angle = 0.08 + 0.32 * (1. - height);
-    let tilt = if plated { angle.min(0.23) } else { angle } + 0.06 * use_item - 0.10 * strike;
+    let tilt = if wide_flat { angle.min(0.23) } else { angle } + 0.06 * use_item - 0.10 * strike;
     let facing =
         Mat4::from_rotation_x(tilt) * Mat4::from_rotation_y(PI - side * (0.34 + 0.13 * strike));
     let rest = Vec3::new(side * 0.55, -0.635, -0.53);
@@ -712,7 +715,7 @@ fn palm_support(
     // under its center than a flat tray that already tips down at the rim.
     let palm_depth = 0.064 - 0.020 * height;
     let wrist = base
-        + if plated {
+        + if wide_flat {
             Vec3::new(side * 0.017, -palm_depth - 0.026, 0.035)
         } else {
             Vec3::new(side * 0.035, -palm_depth, 0.058)
@@ -1527,12 +1530,25 @@ fn avatar(
         );
         hands[hand as usize] = wrist.w_axis.truncate().to_array();
         if let Some(item) = item {
-            item_faces(
-                &mut faces,
-                wrist * Mat4::from_rotation_x(0.70) * Mat4::from_rotation_z(side * 0.22),
-                item,
-                0.20,
-            );
+            let (grip, size) = if item.item == Item::CuttingBoard {
+                // Hang the board by its slotted +X end. The ordinary block grip
+                // points the thin edge at the camera and buries it in the arm.
+                let size = 0.32;
+                let slot = Vec3::new(4.5 / 16.0, SUPPORTED_BASE_LIFT + 0.5 / 16.0, 0.0);
+                let grip = wrist
+                    * Mat4::from_translation(Vec3::new(side * 0.025, -0.046, 0.053))
+                    * Mat4::from_rotation_x(1.9)
+                    * Mat4::from_rotation_y(PI * 0.5)
+                    * Mat4::from_translation(-slot * size)
+                    * Mat4::from_rotation_y(-HELD_VESSEL_TURN);
+                (grip, size)
+            } else {
+                (
+                    wrist * Mat4::from_rotation_x(0.70) * Mat4::from_rotation_z(side * 0.22),
+                    0.20,
+                )
+            };
+            item_faces(&mut faces, grip, item, size);
         }
     }
     if let Some(state) = carried {
@@ -1596,12 +1612,21 @@ fn livestock_item_model(item: Item) -> Option<&'static [crate::mesh::Vertex]> {
     }
 }
 
+fn palm_block_model(item: Item) -> Option<&'static [crate::mesh::Vertex]> {
+    match item {
+        Item::CuttingBoard => Some(crate::mesh::cutting_board_model()),
+        Item::StoneBoundChest => Some(crate::mesh::stone_chest_model()),
+        _ => None,
+    }
+}
+
 pub(crate) fn dropped_block_model(item: Item) -> Option<&'static [crate::mesh::Vertex]> {
     match item {
         Item::WoodenBox => Some(crate::mesh::wooden_box_model()),
-        Item::StoneBoundChest => Some(crate::mesh::stone_chest_model()),
         Item::SieveFrame => Some(crate::mesh::sieve_model(engine_core::content::SIEVE_FRAME)),
-        _ => fence_item_model(item).or_else(|| livestock_item_model(item)),
+        _ => palm_block_model(item)
+            .or_else(|| fence_item_model(item))
+            .or_else(|| livestock_item_model(item)),
     }
 }
 
@@ -2015,6 +2040,59 @@ mod tests {
 
     fn held(item: Item) -> HeldItem {
         HeldItem::from_stack(Stack::new(item, 1))
+    }
+
+    #[test]
+    fn cutting_board_preserves_the_placed_board_shape_and_uvs_in_both_hands_and_in_flight() {
+        let model = crate::mesh::cutting_board_model();
+        let item = held(Item::CuttingBoard);
+        let (supported, tile) = supported_item_model(item).unwrap();
+        assert!(std::ptr::eq(model, supported));
+        assert!(std::ptr::eq(model, dropped_block_model(item.item).unwrap()));
+        let mut faces = Vec::new();
+        item_faces(&mut faces, Mat4::IDENTITY, item, 0.2);
+        assert!(faces.len() > 6);
+        assert_eq!(faces.len() * 6, model.len());
+        for (face, src) in faces.iter().zip(model.chunks_exact(6)) {
+            assert_eq!(face.tile, src[0].layer);
+            assert_eq!(&face.uv[..3], &[src[0].uv, src[1].uv, src[2].uv]);
+        }
+        let now = Instant::now();
+        let stack = Some(Stack::new(Item::CuttingBoard, 1));
+        for items in [[stack, None], [None, stack]] {
+            let mut animation = Animation::default();
+            animation.update_items(items, now, true);
+            let vertices =
+                animation.view_mesh(1.6, now, 0., &[None; 4], 1., &HeldItemMeshes::default());
+            let board = vertices
+                .iter()
+                .filter(|v| v.tile == tile)
+                .collect::<Vec<_>>();
+            assert_eq!(board.len(), model.len());
+            assert!(board.iter().all(|v| {
+                let [x, y, _, w] = v.position;
+                x.abs() < w && y.abs() < w
+            }));
+        }
+    }
+
+    #[test]
+    fn idle_world_board_hangs_below_the_gripping_hand() {
+        let now = Instant::now();
+        let player = engine_core::Game::courtyard().player();
+        let tile = crate::mesh::cutting_board_model()[0].layer;
+        for hand in Hand::BOTH {
+            let mut items = [None; 2];
+            items[hand as usize] = Some(Stack::new(Item::CuttingBoard, 1));
+            let mut animation = Animation::default();
+            animation.update_items(items, now, true);
+            let (mesh, hands) = animation.world_model(player, now, 1.0, &[None; 4], 1.0);
+            let wrist_y = hands[hand as usize][1];
+            assert!(
+                mesh.iter()
+                    .any(|v| v.tile == tile && v.position[1] < wrist_y - 0.15)
+            );
+        }
     }
 
     #[test]

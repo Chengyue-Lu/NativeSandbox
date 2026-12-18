@@ -1165,8 +1165,9 @@ fn item_links(task: Task) -> &'static [Item] {
             Item::CookingRack,
             Item::CeramicPot,
             Item::RoastedFish,
+            Item::RoastedMeat,
             Item::Porridge,
-            Item::FishStew,
+            Item::FishSoup,
         ],
         SieveReady => &[
             Item::SieveFrame,
@@ -1222,9 +1223,9 @@ fn item_links(task: Task) -> &'static [Item] {
             Item::Bowl,
             Item::Wheat,
             Item::Porridge,
-            Item::RicePorridge,
-            Item::Porridge,
-            Item::FishStew,
+            Item::CookedRice,
+            Item::MeatSoup,
+            Item::FishSoup,
         ],
         Charcoal => &[Item::Log, Item::DryGrass, Item::FireDrill, Item::Charcoal],
         Refractory => &[
@@ -1927,6 +1928,19 @@ pub(crate) fn screen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stone_cards_use_current_items_for_icons_and_guide_links() {
+        for node in NODES {
+            assert!(!node.icon.is_retired(), "{}", node.title);
+            let links = item_links(node.id);
+            for (index, item) in links.iter().enumerate() {
+                assert!(!item.is_retired(), "{} {item:?}", node.title);
+                assert!(!links[..index].contains(item), "{} {item:?}", node.title);
+            }
+        }
+        assert!(engine_core::grill_display_items().any(|i| i == node(Task::Meal).icon));
+    }
 
     #[test]
     fn completion_toasts_animate_and_show_simultaneous_completions_in_order() {

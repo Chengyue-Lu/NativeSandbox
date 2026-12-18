@@ -224,7 +224,7 @@ pub(super) const NODES: &[Node] = &[
         point: [1350.0, 180.0],
         title: "热食",
         body: "从烤架或陶锅取出一份热食。",
-        icon: Item::FishStew,
+        icon: Item::RoastedFish,
         frame: TaskFrame::Side,
     },
     Node {
