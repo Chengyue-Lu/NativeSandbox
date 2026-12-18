@@ -4668,6 +4668,26 @@ fn waterwheel_geometry(vertices: &mut Vec<Vertex>, base: [f32; 3], turned: bool)
     }));
 }
 
+/// The registered item is the complete wheel scaled to one block. Its axle
+/// runs along X in the world, so turn the whole assembly towards the viewer.
+pub(crate) fn waterwheel_item_model() -> &'static [Vertex] {
+    static WHEEL: OnceLock<Vec<Vertex>> = OnceLock::new();
+    WHEEL.get_or_init(|| {
+        let state = content::WOODEN_WATERWHEEL;
+        let mut model = bound_model_or_box(
+            state,
+            crate::materials::face_layer(state, 0),
+            [1. / 3., 0., 0.],
+            [2. / 3., 1., 1.],
+        );
+        for vertex in &mut model {
+            let [x, y, z] = vertex.position;
+            vertex.position = [1. - z, y, x];
+        }
+        model
+    })
+}
+
 fn waterwheel_rotor() -> &'static [Vertex] {
     static ROTOR: OnceLock<Vec<Vertex>> = OnceLock::new();
     ROTOR.get_or_init(|| {

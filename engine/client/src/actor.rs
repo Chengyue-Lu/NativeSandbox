@@ -1615,6 +1615,7 @@ fn livestock_item_model(item: Item) -> Option<&'static [crate::mesh::Vertex]> {
 fn palm_block_model(item: Item) -> Option<&'static [crate::mesh::Vertex]> {
     match item {
         Item::CuttingBoard => Some(crate::mesh::cutting_board_model()),
+        Item::WoodenWaterwheel => Some(crate::mesh::waterwheel_item_model()),
         Item::StoneBoundChest => Some(crate::mesh::stone_chest_model()),
         _ => None,
     }
@@ -2044,8 +2045,19 @@ mod tests {
 
     #[test]
     fn cutting_board_preserves_the_placed_board_shape_and_uvs_in_both_hands_and_in_flight() {
-        let model = crate::mesh::cutting_board_model();
-        let item = held(Item::CuttingBoard);
+        check_portable_model(Item::CuttingBoard, crate::mesh::cutting_board_model());
+    }
+
+    #[test]
+    fn waterwheel_faces_the_player_in_both_hands_and_keeps_its_axle_and_uvs() {
+        let model = crate::mesh::waterwheel_item_model();
+        let (_, span, extent) = supported_bounds(model);
+        assert!(span.x > 0.9 && span.y > 0.9 && span.z < 0.4 && extent == 1.);
+        check_portable_model(Item::WoodenWaterwheel, model);
+    }
+
+    fn check_portable_model(kind: Item, model: &[crate::mesh::Vertex]) {
+        let item = held(kind);
         let (supported, tile) = supported_item_model(item).unwrap();
         assert!(std::ptr::eq(model, supported));
         assert!(std::ptr::eq(model, dropped_block_model(item.item).unwrap()));
@@ -2058,18 +2070,18 @@ mod tests {
             assert_eq!(&face.uv[..3], &[src[0].uv, src[1].uv, src[2].uv]);
         }
         let now = Instant::now();
-        let stack = Some(Stack::new(Item::CuttingBoard, 1));
+        let stack = Some(Stack::new(kind, 1));
         for items in [[stack, None], [None, stack]] {
             let mut animation = Animation::default();
             animation.update_items(items, now, true);
             let vertices =
                 animation.view_mesh(1.6, now, 0., &[None; 4], 1., &HeldItemMeshes::default());
-            let board = vertices
+            let visible = vertices
                 .iter()
                 .filter(|v| v.tile == tile)
                 .collect::<Vec<_>>();
-            assert_eq!(board.len(), model.len());
-            assert!(board.iter().all(|v| {
+            assert_eq!(visible.len(), model.len());
+            assert!(visible.iter().all(|v| {
                 let [x, y, _, w] = v.position;
                 x.abs() < w && y.abs() < w
             }));

@@ -51,6 +51,14 @@ cargo test --release --locked --workspace -- lookup:: kiln:: independently_built
 cargo test --release --locked --workspace -- spun_cord crafting_cards_and_transfer bark_fiber
 ~~~
 
+### 木水轮持物复核
+
+手持与掉落用美术清单中缩到一格的完整木水轮，轮面转向玩家，保留原模型的逐面 UV。放置后继续绘制九格支座、轮体和轮轴。在独立存档选中木水轮，分别用切换主副手和丢弃操作检查轮体、叶片、支架和轮轴。
+
+~~~powershell
+cargo test --release --locked -p engine-client -- waterwheel_faces cutting_board_preserves
+~~~
+
 ### 任务书与交接复核
 
 农耕章的格点和前后关系取自 `../mc_native_plan_v0.2/delivery/t1_radial_layout.json`、`t1_task_relations.csv`。在仓库根目录执行 `python -I -X utf8 tools/sync-t1-task-map.py`，检查生成的 `farming_map.rs`。事件写入和图标、图鉴入口分别见 `survival/farming_tasks.rs`、`survival.rs` 和 `handbook/farming_cards.rs`。结业汇总可先于地图显示已完成的成果。
