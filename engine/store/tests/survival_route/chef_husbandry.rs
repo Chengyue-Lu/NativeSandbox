@@ -324,7 +324,7 @@ fn tame_in_pen(game: &mut Game, id: u64, gate: BlockPosition, feed: Item) {
     action(
         game,
         SurvivalAction::UseAnimal { id, slot: hand },
-        "已解开并收回草绳",
+        "已解开并收回绳子",
     );
     let bait = slot(game, feed);
     action(game, SurvivalAction::UseAnimal { id, slot: bait }, "已驯养");

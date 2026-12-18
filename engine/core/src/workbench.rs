@@ -1744,6 +1744,11 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
             access: BenchAccess::Grid,
         },
         ShapelessRecipe {
+            ingredients: &[Ingredient::Any(&[CottonThread, WoolYarn]); 2],
+            output: Stack::new(GrassCord, 2),
+            access: BenchAccess::Grid,
+        },
+        ShapelessRecipe {
             ingredients: &[One(SieveFrame), One(GrassFiber), One(GrassFiber)],
             output: Stack::new(FlourScreen, 1),
             access: BenchAccess::Advanced,
@@ -2406,7 +2411,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         let mut entry = guide::grid_entry("Crafting", grid, rule.output, worksite, duration);
         entry.method = guide::Method::Crafting;
         if stone_age && rule.output.item == Item::WorkshopShelter {
-            entry.note = "棚顶三格可用木材或长秆。支架用去皮木段、木材和草绳。";
+            entry.note = "棚顶三格可用木材或长秆。支架用去皮木段、木材和绳子。";
         }
         if stone_age && rule.output.item == Item::Stick {
             entry.note = "木棍继承木材的树种。工具保留并耗一点耐久。";
@@ -2487,9 +2492,13 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 } else {
                     "甘蔗和蔗渣都可打浆抄纸。石锤保留并耗一点耐久，空杯留在原格。"
                 }
-            } else if rule.output.item == Item::CottonThread {
-                "手纺锭保留并耗一点耐久。"
-            } else if rule.output.item == Item::WoolYarn {
+            } else if rule.output.item == Item::GrassCord {
+                if entry.uses(Item::GrassFiber) {
+                    "两份草纤维编成一根绳子。"
+                } else {
+                    "棉线和羊毛线可以混用。织布请用木织机。"
+                }
+            } else if matches!(rule.output.item, Item::CottonThread | Item::WoolYarn) {
                 "手纺锭保留并耗一点耐久。"
             } else if rule.output.item == Item::WoolCoat {
                 "穿到胸部装备位后，体感温度提高 4°C。"
@@ -5048,6 +5057,54 @@ mod pack_interaction_tests {
                 cord.grid[index] = Some(Stack::new(Item::GrassFiber, 1));
             }
             assert_eq!(cord.result(station), Some(Stack::new(Item::GrassCord, 1)));
+        }
+    }
+
+    #[test]
+    fn spun_cord_uses_either_yarn_without_changing_the_loom() {
+        let at = BlockPosition([4, 1, 4]);
+        let recipes = guide_entries(true);
+        let (id, recipe) = recipes
+            .iter()
+            .enumerate()
+            .find(|(_, e)| {
+                e.gets(Item::GrassCord) && e.uses(Item::CottonThread) && e.uses(Item::WoolYarn)
+            })
+            .unwrap();
+        for (a, b, cloth) in [
+            (
+                Item::CottonThread,
+                Item::CottonThread,
+                Some(Item::CottonCloth),
+            ),
+            (Item::WoolYarn, Item::WoolYarn, Some(Item::WoolCloth)),
+            (Item::WoolYarn, Item::CottonThread, None),
+        ] {
+            for station in [
+                CraftingStation::Player,
+                CraftingStation::Table(at),
+                CraftingStation::AdvancedTable(at),
+            ] {
+                let mut bag = Inventory::default();
+                let mut craft = CraftingInventory::default();
+                craft.begin_stone_age();
+                for item in [a, b] {
+                    assert_eq!(bag.deposit(Stack::new(item, 1)), 0);
+                }
+                assert_eq!(recipe.transfer_for(station), Some(id));
+                craft.fill_recipe(&mut bag, station, id).unwrap();
+                assert_eq!(
+                    craft.result(CraftingStation::Loom(at)),
+                    cloth.map(|item| Stack::new(item, 1))
+                );
+                let mut job = BenchWork::submit_at(station, &mut craft, false).unwrap();
+                for _ in 0..job.duration() {
+                    job.tick();
+                }
+                assert_eq!(job.output, Some(Stack::new(Item::GrassCord, 2)));
+                assert!(job.grid().iter().all(Option::is_none));
+                assert_eq!(bag.count(a) + bag.count(b), 0);
+            }
         }
     }
 

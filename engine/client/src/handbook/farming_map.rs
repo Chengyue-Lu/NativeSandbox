@@ -7,7 +7,7 @@ pub(super) const STEP: f32 = 56.0;
 
 #[rustfmt::skip]
 pub(super) const CARDS: &[Card] = &[
-    Card { id: Bench, cell: [-8, 0], style: TaskStyle::Foundation, requires: Prerequisites::All(&[]), title: "高级工作台", note: "筛净黏土和细砂捏成砖湿坯，落地阴干，再用定型小窑烧成普通砖。", proof: "普通工作台以木材 5、普通烧成砖 2、草绳 1 组装。制得即记，放下后能接高级木作。" },
+    Card { id: Bench, cell: [-8, 0], style: TaskStyle::Foundation, requires: Prerequisites::All(&[]), title: "高级工作台", note: "筛净黏土和细砂捏成砖湿坯，落地阴干，再用定型小窑烧成普通砖。", proof: "普通工作台以木材 5、普通烧成砖 2、绳子 1 组装。制得即记，放下后能接高级木作。" },
     Card { id: Paper, cell: [2, 1], style: TaskStyle::Main, requires: Prerequisites::All(&[Bench]), title: "纸笔制作", note: "纸笔用来记下观察到的现象。", proof: "纸张与炭笔制成整套纸笔，单张纸不计。首张纸可用甘蔗。" },
     Card { id: ResearchDesk, cell: [2, -1], style: TaskStyle::Main, requires: Prerequisites::All(&[Bench]), title: "农作台", note: "这里可以研究农机和改良工艺。", proof: "高级台制作，在完整支撑面放好双格农作台。" },
     Card { id: Research, cell: [17, 0], style: TaskStyle::Research, requires: Prerequisites::All(&[ResearchDesk, Paper]), title: "农业研究", note: "手持纸笔对准目标，按提示记录。带材料回农作台开研，离开后研究继续。", proof: "农作台已放好且已制得成套纸笔，任意顺序。点一次「了解研究」展开课题。不扣物品，不代替真实研究。" },
@@ -22,7 +22,7 @@ pub(super) const CARDS: &[Card] = &[
     Card { id: Haul, cell: [6, 2], style: TaskStyle::Side, requires: Prerequisites::All(&[Cart]), title: "木车运输", note: "载货拖行四格，停车卸货。", proof: "手动装货与一键装车均可，货箱满时余量留包。" },
     Card { id: Shelter, cell: [-8, 6], style: TaskStyle::Side, requires: Prerequisites::All(&[Bench]), title: "高作业棚", note: "棚下可遮雨，梁下能挂灯。", proof: "高级台组装整棚，放在有足够净空和支撑的位置。" },
     Card { id: Cellar, cell: [-18, -2], style: TaskStyle::Side, requires: Prerequisites::All(&[Store]), title: "覆土地窖", note: "把鲜食存入覆土窖室，可以减缓腐败。", proof: "覆土小室、入口和窖架成型，放入鲜食。窖室可独立建造，无需棚顶。" },
-    Card { id: DryRack, cell: [-6, -5], style: TaskStyle::Side, requires: Prerequisites::All(&[]), title: "晾晒架", note: "食材和皮料都能挂在架上避雨晾干。", proof: "以木料和草绳在普通台制架并放置，独立开线。陶坯可继续落地晾干。" },
+    Card { id: DryRack, cell: [-6, -5], style: TaskStyle::Side, requires: Prerequisites::All(&[]), title: "晾晒架", note: "食材和皮料都能挂在架上避雨晾干。", proof: "以木料和绳子在普通台制架并放置，独立开线。陶坯可继续落地晾干。" },
     Card { id: DryFood, cell: [-6, -10], style: TaskStyle::Side, requires: Prerequisites::All(&[DryRack]), title: "菜干", note: "晾干的蔬菜更易保存。", proof: "从晾晒架上取走菜干。" },
     Card { id: Tanning, cell: [-2, -8], style: TaskStyle::Side, requires: Prerequisites::All(&[DryRack]), title: "鞣皮水袋", note: "树皮鞣过的皮料可做八杯水袋。", proof: "刮皮上架，树皮加水浸鞣，再晾整、裁缝，制成后饮用熟水。普通水袋已归 T0，无须先做或消耗它。" },
     Card { id: GateCore, cell: [1, -3], style: TaskStyle::Main, requires: Prerequisites::All(&[Bench]), title: "筑坝备料", note: "一件木闸坝芯配五块粗砌石。", proof: "备齐一芯五石，或制成预制坝件，已建成坝也补认。普通台用石凿加工石料，高级台制坝芯。" },
@@ -46,7 +46,7 @@ pub(super) const CARDS: &[Card] = &[
     Card { id: BakeOven, cell: [-4, 4], style: TaskStyle::Side, requires: Prerequisites::All(&[Bench]), title: "砖烤炉", note: "普通砖和高温砖能砌成砖烤炉。", proof: "小窑能供齐用砖，砖烤炉放置成型即可。" },
     Card { id: Oven, cell: [-3, 9], style: TaskStyle::Side, requires: Prerequisites::All(&[BakeOven]), title: "烤面包", note: "把细粉和水揉成面团，入炉烘烤。", proof: "在厨台制坯，从砖烤炉或厨房烤炉取出面包。" },
     Card { id: Pastry, cell: [-1, 13], style: TaskStyle::Side, requires: Prerequisites::All(&[BakeOven]), title: "草莓点心", note: "面团配草莓、粗糖和食用油。", proof: "在厨台制坯，从砖烤炉或厨房烤炉取出草莓点心。" },
-    Card { id: Spindle, cell: [-6, 5], style: TaskStyle::Side, requires: Prerequisites::All(&[Bench]), title: "手纺锭", note: "手纺锭能把棉絮和羊毛纺成线。", proof: "普通台制锭，可提前做。棉铃分离棉絮并留棉籽。" },
+    Card { id: Spindle, cell: [-6, 5], style: TaskStyle::Side, requires: Prerequisites::All(&[Bench]), title: "手纺锭", note: "手纺锭把棉絮和羊毛纺成线。随身编绳，木织机织布。", proof: "普通台制锭，可提前做。棉铃分离棉絮并留棉籽。" },
     Card { id: Weaver, cell: [-6, 10], style: TaskStyle::Side, requires: Prerequisites::All(&[Spindle]), title: "木织机", note: "棉线织棉布，毛纱织毛布。", proof: "高级台制机并放置。棉、毛两种路线独立。" },
     Card { id: WoolCoat, cell: [-8, 15], style: TaskStyle::Side, requires: Prerequisites::All(&[Weaver]), title: "羊毛外衣", note: "羊毛外衣能提高体感温度。", proof: "成年羊剪毛后纺纱织布，制成外衣并穿上。无须棉布。" },
     Card { id: Loom, cell: [-4, 15], style: TaskStyle::Side, requires: Prerequisites::All(&[Weaver]), title: "棉布", note: "棉布可裁成滤布、粮袋和背包。", proof: "在木织机上织成棉布。纺棉线并入此卡。" },

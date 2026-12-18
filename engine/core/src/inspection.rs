@@ -52,8 +52,8 @@ pub fn inspect_animal(game: &Game, expanded: bool) -> Option<AnimalInspection> {
         let now = game.tick();
         if let Some(anchor) = animal.lead() {
             let label = match anchor {
-                crate::LeadAnchor::Player => "草绳牵引中",
-                crate::LeadAnchor::Fence(_) => "草绳已系在栅栏",
+                crate::LeadAnchor::Player => "绳子牵引中",
+                crate::LeadAnchor::Fence(_) => "绳子已系在栅栏",
             };
             details.push(InspectionDetail::Text(label.into()));
         }

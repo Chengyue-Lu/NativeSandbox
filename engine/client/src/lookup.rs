@@ -1671,6 +1671,13 @@ fn rule_title(rule: &Entry, topic: Topic, tab: Tab) -> String {
     if rule.is_grid_crafting()
         && let Some(output) = rule.parts.iter().find(|part| part.role == Role::Product)
     {
+        if rule.gets(Item::GrassCord) {
+            return if rule.uses(Item::GrassFiber) {
+                "草纤维编绳".into()
+            } else {
+                format!("纺线编绳 ×{}", output.count)
+            };
+        }
         // The three clay mixes share an item ID but have different recipes and uses.
         if rule.gets(Item::BrickMud) {
             return format!("{} ×{}", rule.title, output.count);
@@ -2639,7 +2646,11 @@ mod tests {
                         _ => None,
                     })
                     .collect();
-                assert_eq!(cards, [format!("制作{}", item_name(item))]);
+                if item == Item::GrassCord {
+                    assert_eq!(cards, ["草纤维编绳", "纺线编绳 ×2"]);
+                } else {
+                    assert_eq!(cards, [format!("制作{}", item_name(item))]);
+                }
                 assert!(
                     view.widgets.iter().any(
                         |widget| matches!(&widget.face, Face::Text(text, _) if text == "合成")

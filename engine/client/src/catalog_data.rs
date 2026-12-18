@@ -118,7 +118,7 @@ pub(crate) const GROUPS: &[Group] = &[
         home_for: &[],
         items: &[
             (Item::GrassFiber, "植物纤维", "草纤维 Grass fiber 树皮纤维"),
-            (Item::GrassCord, "草绳", ""),
+            (Item::GrassCord, "绳子", "草绳 棉绳 羊毛绳 绳索"),
             (Item::Pebble, "小石头", "石子"),
             (Item::T0Leaf, "叶片", "树叶"),
             (Item::Bark, "树皮", ""),

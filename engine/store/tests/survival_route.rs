@@ -4172,7 +4172,7 @@ fn stone_age_husbandry_reopens_and_only_self_raised_livestock_provide_leather() 
             id: 3,
             slot: empty_slot,
         },
-        "已解开并收回草绳",
+        "已解开并收回绳子",
     );
     assert_eq!(count(&game, Item::GrassCord), cords);
     use_on(&mut game, 3, Item::ButcherKnife, "屠刀只用于自己驯养的成体");

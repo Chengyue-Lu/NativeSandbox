@@ -7938,7 +7938,7 @@ impl Survival {
             AnimalUse::ReleaseLead => {
                 self.wildlife.detach_lead(id);
                 self.return_leads(animal.cell_at(tick), 1);
-                Ok("已解开并收回草绳")
+                Ok("已解开并收回绳子")
             }
             AnimalUse::CatchFish => {
                 let fish = self
@@ -7955,7 +7955,7 @@ impl Survival {
             }
             AnimalUse::AttachLead => {
                 if !self.wildlife.attach_lead(id, tick) {
-                    return Err("草绳可用于陆生家畜或野兽");
+                    return Err("绳子可用于陆生家畜或野兽");
                 }
                 self.inventory.take(slot, 1);
                 Ok("已牵住动物，保持距离并引回圈内")
@@ -8638,11 +8638,11 @@ impl Survival {
         {
             let (tied, released) = self.wildlife.use_lead_post(hit.block, tick);
             if tied != 0 {
-                return Ok("已把草绳系在栅栏上");
+                return Ok("已把绳子系在栅栏上");
             }
             if released != 0 {
                 self.return_leads(hit.block, released);
-                return Ok("已从栅栏解下草绳");
+                return Ok("已从栅栏解下绳子");
             }
         }
         if let Some(state) = world

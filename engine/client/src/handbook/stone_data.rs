@@ -232,7 +232,7 @@ pub(super) const NODES: &[Node] = &[
         chapter: Chapter::StoneAge,
         point: [456.0, -174.0],
         title: "牲畜入圈",
-        body: "用食物或草绳引动物入圈，关上圈门。",
+        body: "用食物或绳子引动物入圈，关上圈门。",
         icon: Item::FenceGate,
         frame: TaskFrame::Side,
     },

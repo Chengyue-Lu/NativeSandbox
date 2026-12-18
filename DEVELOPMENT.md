@@ -43,6 +43,14 @@ $env:MC_PIXEL_CHECK_PROFILE = 'playtest'
 cargo test --release --locked --workspace -- lookup:: kiln:: independently_built_large_kilns stone_age_pit_charcoal brick_molds_air_dry sorting_ sort_targets
 ~~~
 
+### 纺线编绳复核
+
+绳子沿用 `sandbox:grass_cord`。草纤维两份出一根，手纺的棉线或羊毛线任意两份出两根。在随身格、普通台或高级台分别查两张配方并补料，木织机仍以两份同种线织布。牵引、研究及其他用绳配方用同一个成品。图鉴保留“草绳”搜索词。
+
+~~~powershell
+cargo test --release --locked --workspace -- spun_cord crafting_cards_and_transfer bark_fiber
+~~~
+
 ### 任务书与交接复核
 
 农耕章的格点和前后关系取自 `../mc_native_plan_v0.2/delivery/t1_radial_layout.json`、`t1_task_relations.csv`。在仓库根目录执行 `python -I -X utf8 tools/sync-t1-task-map.py`，检查生成的 `farming_map.rs`。事件写入和图标、图鉴入口分别见 `survival/farming_tasks.rs`、`survival.rs` 和 `handbook/farming_cards.rs`。结业汇总可先于地图显示已完成的成果。
