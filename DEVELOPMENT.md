@@ -70,6 +70,19 @@ cargo fmt -p engine-client --check
 cargo test --release --locked -p engine-client -- waterwheel_faces cutting_board_preserves
 ~~~
 
+### 三路取水与末端用水复核
+
+在木制传动场北侧增设并排的高岸木渠、轮斗提水、石坝直供及独立的清水和薄肥对照。48×48 样板从观景台朝北进入。先在空目录生成样板和读数，再用副本进游戏。测试环境变量仅控制是否写出文件。
+
+~~~powershell
+$env:WATER_LAB_DIR = Join-Path $PWD 'target/water-lab'
+New-Item -ItemType Directory -Force -Path $env:WATER_LAB_DIR | Out-Null
+cargo test --release --locked -p engine-store --test survival_route compare_water_routes -- --nocapture
+Remove-Item Env:WATER_LAB_DIR
+~~~
+
+`Water-Lab.sqlite3` 保留两边全开、已完成一单制肥的状态。各管径、关阀、起供门槛及湿磨单另用副本。`measurements.json` 的 `trace` 为启动 28 秒逐秒箱余量与供水，`lines.dist` 为主管、西喷头、东喷头实供，`areas` 按北到南逐行记录湿度。`cases` 包含三水源 × 两种主管 × 四种开阀组合，掩码 1 西、2 东。`sinks` 中管件数组为实供、请求、可达标志，母液以百分之一份计。`wet_mill` 是湿磨单每秒所取清水。
+
 ### 水轮、木制传动和负载复核
 
 `farmstead/transmission.rs` 按实际端口建立物理网和离合器隔开的运行分组。拓扑在构件改变时重建，工作状态、来水、提水斗或负载变化时刷新供给与排队结果。原来的传动轴保留 `sandbox:short_axle`。新增木制转向箱、分动箱、离合器。三种模型从工作室 `tools/t1_wooden_drive.py` 及已有木制水力色板生成。只给相邻同向轴隐藏内端套。

@@ -1,5 +1,7 @@
 //! Reproducible, fixed, lit survival yard. No writes to the shared playtest.
 use super::*;
+#[path = "water_lab.rs"]
+mod water_lab;
 use engine_core::{
     GameSnapshot,
     content::*,
