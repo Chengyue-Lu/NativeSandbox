@@ -538,19 +538,7 @@ impl Animation {
                     * Mat4::from_rotation_z(-side * 0.14);
                 let size = if let Some((model, _)) = supported_item_model(item) {
                     let support = palm_support(
-                        model,
-                        matches!(
-                            item.item,
-                            Item::CuttingBoard | Item::KitchenPrepBoard | Item::KitchenRollingBoard
-                        ) || engine_core::kitchen::serving_vessel(item.item)
-                            == Some(Item::DinnerPlate),
-                        side,
-                        aspect,
-                        position,
-                        dip,
-                        windup,
-                        strike,
-                        use_item,
+                        model, item.item, side, aspect, position, dip, windup, strike, use_item,
                     );
                     let pole = position + Vec3::new(side * 0.14, -0.17, -0.12);
                     (shoulder, elbow) =
@@ -657,7 +645,25 @@ fn supported_item_model(held: HeldItem) -> Option<(&'static [crate::mesh::Vertex
     if let Some(model) = palm_block_model(held.item) {
         return Some((model, model.first()?.layer));
     }
-    crate::mesh::portable_kitchen_model(held.item, held.half, held.layout)
+    if let Some(portable) = crate::mesh::portable_kitchen_model(held.item, held.half, held.layout) {
+        return Some(portable);
+    }
+    if uses_wooden_bowl(held.item) {
+        return Some((crate::mesh::wooden_bowl_model(), materials::BOWL_WOOD));
+    }
+    // Preserve sprites, dedicated vessels, fences, and livestock equipment.
+    if held.sprite.is_some()
+        || held.item == Item::CeramicJar
+        || dropped_block_model(held.item).is_some()
+    {
+        return None;
+    }
+    let model = crate::mesh::carried_block_model(held.block?)?;
+    Some((model, model.first()?.layer))
+}
+
+fn uses_wooden_bowl(item: Item) -> bool {
+    item == Item::Bowl || engine_core::pot_meal_items().any(|meal| meal == item)
 }
 
 const SUPPORTED_BASE_LIFT: f32 = 0.14;
@@ -681,7 +687,7 @@ fn supported_bounds(model: &[crate::mesh::Vertex]) -> (Vec3, Vec3, f32) {
 // through the forearm. Only the first-person camera uses this pose.
 fn palm_support(
     model: &[crate::mesh::Vertex],
-    wide_flat: bool,
+    item: Item,
     side: f32,
     aspect: f32,
     shoulder: Vec3,
@@ -692,6 +698,14 @@ fn palm_support(
 ) -> PalmSupport {
     let (_, span, extent) = supported_bounds(model);
     let height = span.y / extent;
+    let board = matches!(
+        item,
+        Item::CuttingBoard | Item::KitchenPrepBoard | Item::KitchenRollingBoard
+    );
+    let wide_flat = board
+        || (height <= 0.26 && span.x.max(span.z) > 0.6)
+        || engine_core::kitchen::serving_vessel(item) == Some(Item::DinnerPlate);
+    let glass = engine_core::glass::VESSELS.contains(&item);
     let framing = (aspect / 1.42).clamp(0.5, 1.);
     let size = (0.37 - height * 0.045) * framing.sqrt();
     // Thin boards and plates overhang the palm. Keep the near edge above
@@ -715,8 +729,19 @@ fn palm_support(
     // under its center than a flat tray that already tips down at the rim.
     let palm_depth = 0.064 - 0.020 * height;
     let wrist = base
-        + if wide_flat {
-            Vec3::new(side * 0.017, -palm_depth - 0.026, 0.035)
+        + if glass {
+            Vec3::new(side * 0.015, -palm_depth + 0.006, 0.036)
+        } else if wide_flat {
+            Vec3::new(
+                side * 0.017,
+                -palm_depth - if board { 0.041 } else { 0.026 },
+                0.035,
+            )
+        } else if uses_wooden_bowl(item) {
+            Vec3::new(side * 0.017, -palm_depth - 0.018, 0.032)
+        } else if span.z / extent >= 0.90 && span.x / extent >= 0.80 {
+            // A deep base projects over the forearm, not just the wrist.
+            Vec3::new(side * 0.022, -palm_depth - 0.028, 0.035)
         } else {
             Vec3::new(side * 0.035, -palm_depth, 0.058)
         };
@@ -791,10 +816,15 @@ fn drink_at_mouth(
     // Both waterskin sprites put the spout at pixel (11, 2) of a 16x16 tile.
     let rim = if bag {
         Vec3::new(0.255, 1.0075, 0.0)
-    } else if bowl {
-        // Use the near edge of the actual rim, which is lower and wider than a cup.
-        Quat::from_rotation_y(HELD_VESSEL_TURN)
-            * held_bowl_point([0.5, 5.0 / 16.0, 0.5 + direction * 5.5 / 16.0])
+    } else if bowl || engine_core::glass::VESSELS.contains(&item.item) {
+        let (model, _) = supported_item_model(item).expect("carried vessel");
+        let (_, span, extent) = supported_bounds(model);
+        let rim = Vec3::new(
+            0.,
+            span.y / extent + SUPPORTED_BASE_LIFT,
+            direction * (span.z * 0.5 - 0.5 / 16.) / extent,
+        );
+        Quat::from_rotation_y(HELD_VESSEL_TURN) * rim
     } else {
         Vec3::Y
     } * size;
@@ -807,7 +837,7 @@ fn drink_at_mouth(
 fn drinking_wrist(item: HeldItem, grip: Mat4, size: f32, side: f32, lift: f32) -> Vec3 {
     if item.item == Item::Bowl || item.item.is_sipped_from_bowl() {
         // A wide bowl rests on the outer palm below its rim as it tips.
-        let support = Quat::from_rotation_y(HELD_VESSEL_TURN) * Vec3::new(side * 0.53, -0.46, 0.57);
+        let support = Quat::from_rotation_y(HELD_VESSEL_TURN) * Vec3::new(side * 0.21, -0.11, 0.14);
         grip.transform_point3(support * (size * lift))
     } else {
         grip.w_axis.truncate()
@@ -1470,11 +1500,36 @@ fn avatar(
                     - side * (0.47 + 0.23 * pump) * stride
                     - 0.90 * gesture,
             );
-        let bend = (if item.is_some() {
+        // In third person a rigid load rests above a bent forearm. Keep
+        // the cutting board's separate grip through the hole in its end.
+        let supported = item.is_some_and(|held| {
+            held.item != Item::CuttingBoard && supported_item_model(held).is_some()
+        });
+        let bend = (if supported {
+            -1.16 - 0.08 * pump
+        } else if item.is_some() {
             -0.49 - 0.24 * pump
         } else {
             -0.07 - 0.74 * pump
         }) - 0.36 * gesture;
+        let grip_at = |wrist: Mat4| {
+            if supported {
+                let size = 0.32;
+                let grip = wrist
+                    * Mat4::from_rotation_x(1.45)
+                    * Mat4::from_translation(Vec3::new(side * 0.022, 0.073, 0.053))
+                    * Mat4::from_rotation_x(0.12)
+                    * Mat4::from_rotation_y(PI + side * 0.24)
+                    * Mat4::from_translation(-Vec3::Y * (SUPPORTED_BASE_LIFT * size))
+                    * Mat4::from_rotation_y(-HELD_VESSEL_TURN);
+                (grip, size)
+            } else {
+                (
+                    wrist * Mat4::from_rotation_x(0.70) * Mat4::from_rotation_z(side * 0.22),
+                    0.20,
+                )
+            }
+        };
         if pose.drink > 0.0 {
             let inverse = torso.inverse();
             let local = inverse * shoulder;
@@ -1485,16 +1540,9 @@ fn avatar(
                 0.11,
                 0.25,
             ));
+            let (rest, size) = grip_at(wrist);
             let grip = match item {
-                Some(item) => drink_at_mouth(
-                    wrist * Mat4::from_rotation_x(0.70) * Mat4::from_rotation_z(side * 0.22),
-                    item,
-                    0.20,
-                    mouth,
-                    side,
-                    pose.drink,
-                    pose.tip,
-                ),
+                Some(item) => drink_at_mouth(rest, item, size, mouth, side, pose.drink, pose.tip),
                 None => Mat4::from_translation(wrist.w_axis.truncate().lerp(mouth, pose.drink)),
             };
             let pole = elbow
@@ -1503,7 +1551,7 @@ fn avatar(
                 .lerp(pivot + Vec3::new(side * 0.21, -0.16, 0.26), pose.drink);
             let wrist = item.map_or_else(
                 || grip.w_axis.truncate(),
-                |worn| drinking_wrist(worn, grip, 0.20, side, pose.drink),
+                |worn| drinking_wrist(worn, grip, size, side, pose.drink),
             );
             let (upper, forearm) = reach_joints(local, elbow, pivot, pole, wrist);
             arm_parts(
@@ -1516,7 +1564,7 @@ fn avatar(
             );
             hands[hand as usize] = (torso * wrist_joint(forearm)).w_axis.truncate().to_array();
             if let Some(item) = item {
-                item_faces(&mut faces, torso * grip, item, 0.20);
+                item_faces(&mut faces, torso * grip, item, size);
             }
             continue;
         }
@@ -1543,10 +1591,7 @@ fn avatar(
                     * Mat4::from_rotation_y(-HELD_VESSEL_TURN);
                 (grip, size)
             } else {
-                (
-                    wrist * Mat4::from_rotation_x(0.70) * Mat4::from_rotation_z(side * 0.22),
-                    0.20,
-                )
+                grip_at(wrist)
             };
             item_faces(&mut faces, grip, item, size);
         }
@@ -1781,29 +1826,7 @@ fn wooden_cup_faces(faces: &mut Vec<Face>, joint: Mat4, item: Item, size: f32) {
 const HELD_VESSEL_TURN: f32 = 0.45;
 
 fn held_bowl_point([x, y, z]: [f32; 3]) -> Vec3 {
-    Vec3::new((x - 0.5) * 1.55, y * 1.7 - 0.10, (z - 0.5) * 1.55 + 0.48)
-}
-
-fn wooden_bowl_faces(faces: &mut Vec<Face>, joint: Mat4, surface: Option<u32>, size: f32) {
-    let point = |position| joint.transform_point3(held_bowl_point(position) * size);
-    vessel_faces(
-        faces,
-        crate::mesh::wooden_bowl_model(),
-        point,
-        [1.0; 3],
-        |_| materials::BOWL_WOOD,
-    );
-    if let Some(tile) = surface {
-        let [lo, hi] = [3.8 / 16.0, 12.2 / 16.0];
-        let y = 3.25 / 16.0;
-        faces.push(Face {
-            points: [[lo, y, hi], [hi, y, hi], [lo, y, lo], [hi, y, lo]].map(point),
-            normal: joint.transform_vector3(Vec3::Y).normalize(),
-            tint: [1.0; 3],
-            uv: UV,
-            tile,
-        });
-    }
+    Vec3::new(x - 0.5, y + SUPPORTED_BASE_LIFT, z - 0.5)
 }
 
 fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
@@ -1830,13 +1853,30 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
             },
             [1.; 3],
             |original| {
-                if held.item == Item::FruitCake {
+                if matches!(held.item, Item::FruitCake | Item::WoodSlab | Item::Snow) {
                     original
                 } else {
                     layer
                 }
             },
         );
+        if uses_wooden_bowl(held.item) && held.item != Item::Bowl {
+            let [lo, hi] = [3.8 / 16.0, 12.2 / 16.0];
+            let y = 3.25 / 16.0;
+            let (tile, tint) = match materials::meal_surface_layer(held.item) {
+                Some(tile) => (tile, [1.; 3]),
+                None if held.item == Item::FineSalt => (SOLID, [0.96, 0.94, 0.87]),
+                None => (SOLID, [0.65, 0.08, 0.06]),
+            };
+            faces.push(Face {
+                points: [[lo, y, hi], [hi, y, hi], [lo, y, lo], [hi, y, lo]]
+                    .map(|p| joint.transform_point3(held_bowl_point(p) * size)),
+                normal: joint.transform_vector3(Vec3::Y).normalize(),
+                tint,
+                uv: UV,
+                tile,
+            });
+        }
         return;
     }
     if let Some(model) = dropped_block_model(held.item) {
@@ -1863,11 +1903,6 @@ fn item_faces(faces: &mut Vec<Face>, grip: Mat4, held: HeldItem, size: f32) {
             | Item::CottonseedOil
     ) {
         wooden_cup_faces(faces, joint, held.item, size);
-        return;
-    }
-    let meal_surface = materials::meal_surface_layer(held.item);
-    if held.item == Item::Bowl || engine_core::pot_meal_items().any(|meal| meal == held.item) {
-        wooden_bowl_faces(faces, joint, meal_surface, size);
         return;
     }
     if let Some(tile) = held.sprite {
@@ -1931,6 +1966,126 @@ mod tests {
         assert_eq!(faces.len() * 6, box_model.len());
         for (face, mesh) in faces.iter().zip(box_model.chunks_exact(6)) {
             assert_eq!(face.tile, mesh[0].layer);
+        }
+    }
+
+    #[test]
+    fn carried_workstations_and_dishes_keep_their_geometry_in_both_hands() {
+        use Item::*;
+        for kind in [
+            WoodSlab,
+            Snow,
+            AdvancedWorkbench,
+            BreedingTable,
+            BrickCharcoalPit,
+            BrickDryerCore,
+            BrickMold,
+            BrickOven,
+            CellarShelf,
+            ChickenNest,
+            ClayOilLamp,
+            CompostBin,
+            DryBakingTray,
+            DryDinnerPlate,
+            DryRamekin,
+            DryingRack,
+            FertilizerVat,
+            FieldHeater,
+            GrainCabinet,
+            LargeGrainJar,
+            LargeKilnCore,
+            RootWaterOutlet,
+            SeedWinnower,
+            StoneStove,
+            WaterMill,
+            WaterMixer,
+            WaterThresher,
+            WetBakingTray,
+            WetDinnerPlate,
+            WetRamekin,
+            WideWoodenWaterPipe,
+            WoodTimberMachine,
+            WoodenBellows,
+            WoodenDamGate,
+            WoodenFlume,
+            WoodenLoom,
+            WoodenPress,
+            WoodenSprinkler,
+            WoodenWaterJunction,
+            WoodenWaterPipe,
+            WoodenWaterTank,
+            WoodenWaterValve,
+            Bowl,
+            GlassBottle,
+            ConcentratedFruitPaste,
+            CookedRice,
+            FineSalt,
+            FishSoup,
+            GlassBoiledWater,
+            GlassCup,
+            GlassMilk,
+            GlassRawWater,
+            MeatSoup,
+            Porridge,
+            CuttingBoard,
+            KitchenPrepBoard,
+            KilnCore,
+            KitchenBoilingPot,
+            KitchenFryingPan,
+        ] {
+            let item = held(kind);
+            let (model, layer) = supported_item_model(item)
+                .unwrap_or_else(|| panic!("missing hand geometry: {kind:?}"));
+            let (_, span, extent) = supported_bounds(model);
+            assert!(span.min_element() > 0. && extent.is_finite(), "{kind:?}");
+            if !matches!(kind, WoodSlab | Snow) {
+                assert!(model.len() > 36, "{kind:?} fell back to a box");
+            }
+            let mut faces = Vec::new();
+            item_faces(&mut faces, Mat4::IDENTITY, item, 0.2);
+            let extra = usize::from(uses_wooden_bowl(kind) && kind != Bowl);
+            assert_eq!(faces.len(), model.len() / 6 + extra, "{kind:?}");
+            for (face, src) in faces.iter().zip(model.chunks_exact(6)) {
+                assert_eq!(
+                    &face.uv[..3],
+                    &[src[0].uv, src[1].uv, src[2].uv],
+                    "{kind:?}"
+                );
+                assert!(face.normal.is_finite(), "{kind:?}");
+                if !matches!(kind, WoodSlab | Snow) {
+                    assert_eq!(face.tile, layer, "{kind:?}");
+                }
+            }
+            let stack = Some(Stack::new(kind, 1));
+            let now = Instant::now();
+            for hands in [[stack, None], [None, stack]] {
+                let mut animation = Animation::default();
+                animation.update_items(hands, now, true);
+                let mesh =
+                    animation.view_mesh(1.6, now, 0., &[None; 4], 1., &HeldItemMeshes::default());
+                let mut visible = 0;
+                for v in mesh.iter().filter(|v| v.tile == layer) {
+                    let [x, y, _, w] = v.position;
+                    assert!(w > 0.06 && x.abs() < w && y.abs() < w, "{kind:?}");
+                    visible += 1;
+                }
+                assert!(visible > 0, "{kind:?}");
+                let (world, wrists) = animation.world_model(
+                    engine_core::Game::courtyard().player(),
+                    now,
+                    1.0,
+                    &[None; 4],
+                    1.0,
+                );
+                let wrist = Vec3::from(wrists[usize::from(hands[0].is_none())]);
+                let mut count = 0;
+                for v in world.iter().filter(|v| v.tile == layer) {
+                    let p = Vec3::from_slice(&v.position);
+                    assert!(p.is_finite() && p.distance(wrist) < 0.65, "{kind:?}");
+                    count += 1;
+                }
+                assert!(count > 0, "missing third-person model for {kind:?}");
+            }
         }
     }
 
@@ -2351,6 +2506,11 @@ mod tests {
                 Item::WaterCup,
                 Item::BoiledWaterCup,
                 Item::MilkCup,
+                Item::GlassRawWater,
+                Item::GlassBoiledWater,
+                Item::GlassMilk,
+                Item::FishSoup,
+                Item::Porridge,
                 Item::CeramicJar,
                 Item::Waterskin,
                 Item::DurableWaterskin,
@@ -2389,6 +2549,20 @@ mod tests {
                 ] {
                     let rim = if item.is_waterskin() {
                         Vec3::new(1.36 * (11.0 / 16.0 - 0.5), 1.18 - 1.38 * 2.0 / 16.0, 0.0)
+                    } else if item.is_sipped_from_bowl()
+                        || engine_core::glass::VESSELS.contains(&item)
+                    {
+                        let (height, radius) = if item.is_sipped_from_bowl() {
+                            (5., 5.5)
+                        } else {
+                            (7., 2.5)
+                        };
+                        Quat::from_rotation_y(HELD_VESSEL_TURN)
+                            * Vec3::new(
+                                0.,
+                                height / 16. + SUPPORTED_BASE_LIFT,
+                                -mouth.z.signum() * radius / 16.,
+                            )
                     } else {
                         Vec3::Y
                     } * 0.2;
@@ -2399,12 +2573,19 @@ mod tests {
                         assert!(grip.transform_vector3(Vec3::Y).z * mouth.z < 0.0);
                     }
                 }
-                if item.placed_cup().is_some() {
-                    stacks[index] = Some(Stack::new(Item::Cup, 1));
+                if item.placed_cup().is_some() || item.is_sipped_from_bowl() {
+                    let empty = if item.is_sipped_from_bowl() {
+                        Item::Bowl
+                    } else if engine_core::glass::VESSELS.contains(&item) {
+                        Item::GlassCup
+                    } else {
+                        Item::Cup
+                    };
+                    stacks[index] = Some(Stack::new(empty, 1));
                     animation.update_items(stacks, at(1600), false);
                     assert_eq!(
                         animation.hands[index].model(at(1650)),
-                        (Some(held(Item::Cup)), 0.0)
+                        (Some(held(empty)), 0.0)
                     );
                 }
                 assert_eq!(animation.hands[index].gesture(at(2000)).drink, 0.0);

@@ -51,6 +51,17 @@ cargo test --release --locked --workspace -- lookup:: kiln:: independently_built
 cargo test --release --locked --workspace -- spun_cord crafting_cards_and_transfer bark_fiber
 ~~~
 
+### 工位、薄件与餐具持物复核
+
+已有图标、工具和专用造型保留各自的显示方式。其余有注册模型的设备使用中性模型和面 UV，按完整外廓缩放；双格农作台、肥液缸与木料机使用整机外形。第一人称检查板沿、玻璃底、碗口和液面与手掌的相对位置，第三人称检查屈肘承托和切割板的独立握姿。双耳煮锅的独立和装灶状态由共享资产的同一锅身体素源导出。
+
+~~~powershell
+cargo test --release --locked -p engine-client -- actor::tests
+cargo fmt -p engine-client --check
+~~~
+
+复核范围为手持清单的 56 件待修项、另列的小窑核心、双耳煮锅及平煎锅。隔离世界逐件观察主手和副手，切换第三人称正视后复测。对照图位于此检出的 `target/held/review/index.html`。双耳锅分别在台面和砖灶上查看四向和俯视，检查细口与较宽锅口之间的四个转角。引擎包使用工作室的正式资源。图鉴、背包图标与世界掉落分流保持原有范围。
+
 ### 木水轮持物复核
 
 手持与掉落用美术清单中缩到一格的完整木水轮，轮面转向玩家，保留原模型的逐面 UV。放置后继续绘制九格支座、轮体和轮轴。在独立存档选中木水轮，分别用切换主副手和丢弃操作检查轮体、叶片、支架和轮轴。

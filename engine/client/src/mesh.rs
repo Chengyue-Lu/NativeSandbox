@@ -4391,26 +4391,66 @@ fn lying_carcass_models(pose: CarcassPose) -> [Vec<Vertex>; 4] {
     })
 }
 
+/// Resolve a block for carrying only after dedicated item and tool visuals.
+/// Cache the decoded neutral pose per state, never a live machine's contents.
+pub(crate) fn carried_block_model(state: BlockState) -> Option<&'static [Vertex]> {
+    static MODELS: [OnceLock<Option<Vec<Vertex>>>; content::LAST_BLOCK as usize + 1] =
+        [const { OnceLock::new() }; content::LAST_BLOCK as usize + 1];
+    match state {
+        content::FERTILIZER_VAT => return Some(fertilizer_vat_item_model()),
+        content::WOOD_TIMBER_MACHINE => return Some(timber_item_model()),
+        content::BREEDING_TABLE => return Some(research_table_model(state).1),
+        _ => {}
+    }
+    MODELS
+        .get(state as usize)?
+        .get_or_init(|| {
+            if matches!(state, WOOD_SLAB | SNOW) {
+                let mut vertices = Vec::new();
+                let height = content::vertical_bounds(state)[1];
+                cuboid_with_uv(
+                    &mut vertices,
+                    [0.; 3],
+                    [1., height, 1.],
+                    |_| true,
+                    |normal| surface_layer(state, normal, false),
+                    |normal, _, [u, v]| {
+                        if normal[1] == 0 {
+                            [u, 1. - height + v * height]
+                        } else {
+                            [u, v]
+                        }
+                    },
+                );
+                return Some(vertices);
+            }
+            bound_model(state, crate::materials::face_layer(state, 0))
+        })
+        .as_deref()
+}
+
 pub(crate) fn bound_model_or_box(
     state: BlockState,
     layer: u32,
     min: [f32; 3],
     max: [f32; 3],
 ) -> Vec<Vertex> {
-    if let Some(model) = crate::visual_assets::world_model(state)
-        .and_then(|source| serde_json::from_slice::<crate::block_model::BlockModel>(source).ok())
-        .filter(crate::block_model::BlockModel::is_drawable)
-    {
-        let mut vertices = block_model_geometry(model);
-        for vertex in &mut vertices {
-            vertex.layer = layer;
-        }
-        vertices
-    } else {
+    bound_model(state, layer).unwrap_or_else(|| {
         let mut vertices = Vec::new();
         cuboid(&mut vertices, min, max, |_| true, |_| layer);
         vertices
+    })
+}
+
+fn bound_model(state: BlockState, layer: u32) -> Option<Vec<Vertex>> {
+    let model = crate::visual_assets::world_model(state)
+        .and_then(|source| serde_json::from_slice::<crate::block_model::BlockModel>(source).ok())
+        .filter(crate::block_model::BlockModel::is_drawable)?;
+    let mut vertices = block_model_geometry(model);
+    for vertex in &mut vertices {
+        vertex.layer = layer;
     }
+    Some(vertices)
 }
 
 pub(crate) fn farm_water(
