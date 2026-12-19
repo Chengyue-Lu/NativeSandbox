@@ -117,6 +117,8 @@ struct Options {
     skin: PlayerSkin,
     skin_path: Option<PathBuf>,
     capture_path: Option<PathBuf>,
+    capture_water_panel: bool,
+    capture_water_flow: bool,
     profile: Option<(PathBuf, u64)>,
     profile_actions: Option<PathBuf>,
     profile_route: profile::Route,
@@ -148,6 +150,8 @@ impl Options {
         let mut skin = PlayerSkin::Explorer;
         let mut skin_path = None;
         let mut capture_path = None;
+        let mut capture_water_panel = false;
+        let mut capture_water_flow = false;
         let mut profile = None;
         let mut profile_actions = None;
         let mut profile_route = profile::Route::default();
@@ -188,6 +192,8 @@ impl Options {
                         skin_path = Some(path);
                     }
                 }
+                Some("--capture-water-flow") => capture_water_flow = true,
+                Some("--capture-water-panel") => capture_water_panel = true,
                 Some("--capture-frame") if capture_path.is_none() => {
                     capture_path = Some(PathBuf::from(
                         arguments
@@ -318,7 +324,7 @@ impl Options {
                 }
                 _ => {
                     return Err(
-                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology | --stone-age] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--perspective first|rear|front] [--player-skin explorer|prospector|technician|steve|PNG] [--smoke | --capture-frame PNG | --profile CSV SECONDS | --benchmark-entry BLOCKS|default] [--profile-actions JSON] [--profile-fixed-camera | --profile-route walk|sprint|stationary] [--profile-size WIDTH HEIGHT] [--profile-gpu] [--profile-uncapped]",
+                        "usage: engine-client [--world FILE] [--seed N] [--courtyard | --runtime-lab | --streaming | --geology | --stone-age] [--debug] [--module FILE] [--resource-pack 26.3 ZIP [--resource-base ARCHIVE]] [--render-radius N] [--view-radius N] [--frame-limit FPS] [--vsync] [--flat-lighting] [--perspective first|rear|front] [--player-skin explorer|prospector|technician|steve|PNG] [--smoke | --capture-frame PNG [--capture-water-panel | --capture-water-flow] | --profile CSV SECONDS | --benchmark-entry BLOCKS|default] [--profile-actions JSON] [--profile-fixed-camera | --profile-route walk|sprint|stationary] [--profile-size WIDTH HEIGHT] [--profile-gpu] [--profile-uncapped]",
                     );
                 }
             }
@@ -328,6 +334,9 @@ impl Options {
         }
         if view_radius.is_some_and(|radius| radius > render_radius) {
             return Err("--view-radius must not exceed --render-radius");
+        }
+        if (capture_water_panel || capture_water_flow) && capture_path.is_none() {
+            return Err("water captures require --capture-frame");
         }
         if capture_path.is_some() && (world.is_none() || smoke) {
             return Err("--capture-frame requires --world and runs separately from --smoke");
@@ -422,6 +431,8 @@ impl Options {
             perspective,
             skin,
             skin_path,
+            capture_water_panel,
+            capture_water_flow,
             capture_path,
             profile,
             profile_actions,
@@ -852,6 +863,7 @@ struct App {
     chef: Option<hud::chef::Panel>,
     chef_filter: String,
     chef_search: bool,
+    water_panel: Option<hud::water::Panel>,
     rest_menu: bool,
     rest_capture: Option<bool>,
     inventory: Option<CraftingStation>,
@@ -941,7 +953,9 @@ impl App {
         }
         self.window = Some(loaded);
         self.last_update = Instant::now();
-        self.previous_camera = (self.game.player(), self.last_update);
+        if self.capture.is_none() {
+            self.previous_camera = (self.game.player(), self.last_update);
+        }
         self.step_camera = None;
         self.frame_due = self.last_update;
         self.last_present = None;
@@ -1347,6 +1361,14 @@ impl App {
     }
 
     fn redraw(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(p) = self.water_panel
+            && !p.valid(&self.game)
+        {
+            self.water_panel = None;
+            if self.game.survival().is_some_and(|m| m.is_alive()) {
+                self.set_capture(true);
+            }
+        }
         if let Some(loaded) = &self.window {
             loaded.buttons.paint(Instant::now(), self.cursor);
         }
@@ -1687,6 +1709,10 @@ impl App {
             };
             overlay.extend(hud::research::hint(loaded.renderer.size(), &label));
         }
+        if let Some(panel) = self.water_panel {
+            overlay.clear();
+            overlay.extend(panel.draw(loaded.renderer.size(), &self.game, self.cursor));
+        }
         overlay.extend(hud::rest_panel(
             loaded.renderer.size(),
             &self.game,
@@ -1895,7 +1921,11 @@ impl App {
                         && self.perspective != Perspective::Front
                 })
                 .and_then(|work| work.stage().map(|stage| (work.target.0, stage))),
-            if clean_view { &[] } else { &overlay },
+            if clean_view && self.water_panel.is_none() {
+                &[]
+            } else {
+                &overlay
+            },
             &hands,
             &avatar,
             &drops,
@@ -2108,7 +2138,7 @@ impl App {
     fn render_pose(&self, now: Instant, fraction: f32) -> (Player, Player) {
         let mut player = self.game.player();
         if self.capture.is_some() {
-            return (player, player);
+            return (self.previous_camera.0, self.previous_camera.0);
         }
         let mut eye_offset = 0.0;
         let (previous, stepped) = self.previous_camera;
@@ -2344,7 +2374,7 @@ impl App {
         let mut motion = if let Some(profile) = &self.profile {
             profile.motion(self.game.tick(), previous, self.view_radius.is_some())
         } else {
-            if self.rest_menu {
+            if self.rest_menu || self.water_panel.is_some() {
                 Motion::default()
             } else {
                 self.input.motion(self.video.controls)
@@ -3828,6 +3858,8 @@ impl App {
             WOODEN_WATER_PIPE => Item::WoodenWaterPipe,
             WIDE_WATER_PIPE => Item::WideWoodenWaterPipe,
             WOODEN_WATER_JUNCTION => Item::WoodenWaterJunction,
+            engine_core::content::DAM_OUTLET => Item::DamOutlet,
+            engine_core::content::WOODEN_WATER_MERGER => Item::WoodenWaterMerger,
             WOODEN_DAM_GATE => Item::WoodenDamGate,
             engine_core::content::ROUGH_MASONRY => Item::RoughMasonry,
             COMPOST_BIN => Item::CompostBin,
@@ -4104,6 +4136,7 @@ impl App {
         } else if kind == HeldUse::DiscardWater
             || (target.is_some()
                 && (kind != HeldUse::Place
+                    || item == Some(Item::MasonryBundle)
                     || item.and_then(Item::block).is_some()
                     || (item == Some(Item::Stick) && self.game.is_stone_age())))
             || (kind == HeldUse::Interact
@@ -4201,6 +4234,22 @@ impl App {
             .game
             .survival()
             .is_some_and(|mode| mode.research_enabled());
+        if !sneaking
+            && main.is_none()
+            && off.is_none_or(|it| {
+                it.block().is_none()
+                    && !matches!(
+                        it,
+                        Item::WoodenBucket | Item::MasonryBundle | Item::PaperAndPen
+                    )
+            })
+            && let Some((at, b)) = target
+            && hud::water::accepts(b)
+        {
+            self.water_panel = Some(hud::water::Panel::new(at));
+            self.set_capture(false);
+            return;
+        }
         if research_enabled
             && !sneaking
             && let Some(desk) = target.and_then(|(at, _)| {
@@ -5016,6 +5065,15 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                if self.water_panel.is_some() {
+                    if !event.repeat
+                        && (key == KeyCode::Escape || control == Some(Control::Inventory))
+                    {
+                        self.water_panel = None;
+                        self.set_capture(true);
+                    }
+                    return;
+                }
                 if let Some(panel) = self.chef {
                     if self.chef_search {
                         self.chef.as_mut().unwrap().recipe_page = 0;
@@ -5233,6 +5291,29 @@ impl ApplicationHandler for App {
                         cursor,
                         delta,
                     );
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.water_panel.is_some() => {
+                let v = match delta {
+                    MouseScrollDelta::LineDelta(_, v) => v,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32,
+                };
+                if let Some(panel) = &mut self.water_panel {
+                    panel.scroll(&self.game, v);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } if self.water_panel.is_some() => {
+                if state == ElementState::Pressed
+                    && (self.video.controls.control(Button::Mouse(button))
+                        == Some(Control::Inventory)
+                        || (button == MouseButton::Left
+                            && self
+                                .cursor
+                                .zip(self.window.as_ref())
+                                .is_some_and(|(p, w)| hud::water::close_at(w.renderer.size(), p))))
+                {
+                    self.water_panel = None;
+                    self.set_capture(true);
                 }
             }
             WindowEvent::MouseWheel { .. } if self.station_help => {}
@@ -6232,7 +6313,7 @@ fn choose_use(
             (_, item) if hungry && (item.is_food() || item.is_waterskin()) => HeldUse::Eat,
             (Some(_), _)
                 if item.block().is_some()
-                    || matches!(item, Item::WoodenDamKit | Item::WoodenCart) =>
+                    || matches!(item, Item::MasonryBundle | Item::WoodenCart) =>
             {
                 HeldUse::Place
             }
@@ -6387,6 +6468,22 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
     if options.debug && game.survival().is_none() && game.world().finite_water().is_none() {
         return Err("debug controls require a survival world or finite water lab".into());
     }
+    // Capture reads the same post-pulse values as right-click. This path does not save.
+    let initial_water = if options.capture_water_panel {
+        let hit = game
+            .aim()
+            .filter(|h| game.world().block(h.block).is_some_and(hud::water::accepts))
+            .ok_or("Aim at a dam core or tank to capture its panel")?;
+        Some(hud::water::Panel::new(hit.block))
+    } else {
+        None
+    };
+    let capture_camera = game.player();
+    if options.capture_water_flow || options.capture_water_panel {
+        for _ in 0..(20 - game.tick() % 20) {
+            game.step(Motion::default(), &[]);
+        }
+    }
     let saved_video = pause::Video::load();
     let audio =
         (standalone && !benchmark && options.capture_path.is_none() && game.survival().is_some())
@@ -6415,7 +6512,14 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
             .collect(),
     );
     let is_survival = game.survival().is_some();
-    let previous_camera = (game.player(), Instant::now());
+    let previous_camera = (
+        if options.capture_path.is_some() {
+            capture_camera
+        } else {
+            game.player()
+        },
+        Instant::now(),
+    );
     let profile = options
         .profile
         .map(|(path, seconds)| {
@@ -6480,6 +6584,7 @@ fn open_world(options: Options, standalone: bool) -> Result<App, Box<dyn std::er
         chef: None,
         chef_filter: String::new(),
         chef_search: false,
+        water_panel: initial_water,
         rest_menu: false,
         rest_capture: None,
         inventory: None,

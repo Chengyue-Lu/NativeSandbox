@@ -1,5 +1,5 @@
 /// A source's acyclic distribution network. Parents precede their children;
-/// parser code collapses a run of identical through-pipes to one connection.
+/// each fitting carries its own flow limit and pressure trace.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Node {
     pub parent: Option<usize>,
@@ -33,10 +33,14 @@ pub(super) fn reachability(nodes: &[Node], height: i64) -> Vec<bool> {
     reachable
 }
 
-pub(super) fn distribute(nodes: &[Node], available: u32, height: i64) -> FlowPlan {
+#[cfg(test)]
+fn distribute(nodes: &[Node], available: u32, height: i64) -> FlowPlan {
+    allocate(nodes, available, reachability(nodes, height))
+}
+pub(super) fn allocate(nodes: &[Node], available: u32, reachable: Vec<bool>) -> FlowPlan {
     let mut requested = vec![0u32; nodes.len()];
     let mut supplied = vec![0u32; nodes.len()];
-    let reachable = reachability(nodes, height);
+
     if nodes.is_empty() {
         return FlowPlan {
             supplied,

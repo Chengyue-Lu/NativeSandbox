@@ -163,6 +163,17 @@ impl Waterwheel {
         self.current_direction(world) != 0
     }
 
+    /// The two end faces of the bottom row, in local -Z / +Z order.
+    pub fn race_ends(self, world: &World<DenseSection>) -> [bool; 2] {
+        [-1, 1].map(|sign| {
+            let offset = self.facing.rotate([0, -1, 2 * sign]);
+            let face = self.facing.rotate([0, 0, -sign]);
+            self.center
+                .checked_offset(offset)
+                .and_then(|p| world.block(p))
+                .is_some_and(|s| irrigation::race_port(s, face))
+        })
+    }
     fn lower_rim(self) -> Option<[BlockPosition; 3]> {
         let at = |z| self.center.checked_offset(self.facing.rotate([0, -1, z]));
         Some([at(-1)?, at(0)?, at(1)?])
@@ -501,3 +512,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod water_tests;

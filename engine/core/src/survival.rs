@@ -4687,6 +4687,12 @@ impl Survival {
         self.irrigation.allocate(world, jobs);
     }
 
+    pub fn wheel_current(&self, at: BlockPosition) -> Option<(i8, u8)> {
+        self.irrigation
+            .routed_wheels
+            .get(&at)
+            .map(|r| (r.direction, r.flow))
+    }
     pub fn wheel_supplied_by_pipe(&self, at: BlockPosition) -> bool {
         self.irrigation.routed_wheels.contains_key(&at)
     }
@@ -4727,6 +4733,15 @@ impl Survival {
             .collect();
     }
 
+    pub fn dam_outlets(&self, at: BlockPosition) -> &[BlockPosition] {
+        self.irrigation
+            .dam_ports
+            .get(&at)
+            .map_or(&[], Vec::as_slice)
+    }
+    pub fn tank_fill(&self, at: BlockPosition) -> u16 {
+        self.irrigation.tank_fill.get(&at).copied().unwrap_or(0)
+    }
     pub fn irrigation_tank(&self, at: BlockPosition) -> Option<(u16, u16, bool)> {
         let tank = self.irrigation.tank(at)?;
         Some((
@@ -9507,38 +9522,20 @@ impl Survival {
             Stack::take_from(self.held_mut(slot), 1);
             return Ok(parts[0]);
         }
-        if held.item == Item::WoodenDamKit {
-            if hit.face != [0, 1, 0] || !world.block(hit.block).is_some_and(is_solid) {
-                return Err("把预制坝放在实心河床顶面");
-            }
-            let gate = offset(hit.block, 1).ok_or("水坝超出建造范围")?;
-            let dam = crate::farmstead::dam::Dam {
-                gate,
-                facing: crate::HorizontalFacing::facing_player(player.direction()),
-            };
-            let edits = dam.edits().ok_or("水坝超出建造范围")?;
-            if edits.iter().any(|&edit| {
-                !world.block(edit.position).is_some_and(|state| {
-                    state == AIR
-                        || replaceable_vegetation(state)
-                        || FluidKind::at(state) == Some(FluidKind::Water)
-                }) || !world.accepts_terrain_edit(edit)
-                    || player.overlaps(edit.position)
+        if held.item == Item::MasonryBundle {
+            let edits = crate::farmstead::dam::fill(world, hit.block, held.count)?;
+            if edits.iter().any(|e| {
+                player.overlaps(e.position)
                     || self
                         .wildlife
                         .animals()
                         .iter()
-                        .any(|animal| animal.cell_at(tick) == edit.position)
-            }) || edits[..3].iter().any(|edit| {
-                !offset(edit.position, -1)
-                    .and_then(|below| world.block(below))
-                    .is_some_and(is_solid)
+                        .any(|a| a.cell_at(tick) == e.position)
             }) {
-                return Err("预制坝需要三格实心河床和两格高的净空");
+                return Err("施工列有人或动物");
             }
             self.rules.apply(world, changed, &edits);
-            self.irrigation.dams.insert(gate);
-            Stack::take_from(self.held_mut(slot), 1);
+            Stack::take_from(self.held_mut(slot), edits.len() as u16);
             return Ok(edits[0]);
         }
         if held.item == Item::FertilizerVat {
@@ -10011,7 +10008,12 @@ impl Survival {
                     as BlockState
         } else if matches!(
             held.item,
-            Item::WoodenDamGate | Item::WoodenWaterJunction | Item::FieldHeater | Item::WaterMixer
+            Item::DamOutlet
+                | Item::WoodenWaterMerger
+                | Item::WoodenDamGate
+                | Item::WoodenWaterJunction
+                | Item::FieldHeater
+                | Item::WaterMixer
         ) {
             held.block().expect("rotatable water fitting")
                 + crate::HorizontalFacing::facing_player(player.direction()) as BlockState
@@ -11671,14 +11673,14 @@ impl Survival {
             if delivery.watered_trees {
                 progress.record_farming(FarmingTask::Root);
             }
-            if !self.irrigation.dam_readings.is_empty() {
+            if self.irrigation.dam_readings.values().any(|r| r.supply > 0) {
                 progress.record_farming(FarmingTask::DamMaterials);
             }
             if let Some((&at, _)) = self
                 .irrigation
                 .dam_readings
                 .iter()
-                .find(|(_, reading)| reading.supply > 0)
+                .find(|(_, reading)| reading.delivered > 0)
             {
                 progress.first_operating_dam.get_or_insert(at);
             }
@@ -11952,8 +11954,9 @@ impl Survival {
                     .stone_age_progress
                     .farming_task_achieved(FarmingTask::GateCore)
                     && self.inventory.count(Item::WoodenDamGate) > 0
-                    && self.inventory.count(Item::RoughMasonry)
-                        >= crate::farmstead::dam::DAM.shell.len() as u16
+                    && self.inventory.count(Item::DamOutlet) > 0
+                    && (self.inventory.count(Item::RoughMasonry) > 0
+                        || self.inventory.count(Item::MasonryBundle) > 0)
                 {
                     self.stone_age_progress
                         .record_farming(FarmingTask::DamMaterials);
@@ -12486,6 +12489,10 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         }
         crate::content::WOODEN_WATER_JUNCTION..=crate::content::WOODEN_WATER_JUNCTION_WEST => {
             Item::WoodenWaterJunction
+        }
+        crate::content::DAM_OUTLET..=crate::content::DAM_OUTLET_WEST => Item::DamOutlet,
+        crate::content::WOODEN_WATER_MERGER..=crate::content::WOODEN_WATER_MERGER_WEST => {
+            Item::WoodenWaterMerger
         }
         state if crate::farmstead::dam::is_gate(state) => Item::WoodenDamGate,
         state if breeding::is_part(state) => Item::BreedingTable,

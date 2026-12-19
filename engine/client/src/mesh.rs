@@ -69,6 +69,7 @@ impl Voxel for Cell {
                 | content::SHORT_AXLE_Y..=content::DRIVE_LAST
                 | content::WOODEN_WATERWHEEL..=content::WOOD_TIMBER_MACHINE_PART_WEST
                 | content::WIDE_WATER_PIPE..=content::WOODEN_DAM_GATE_WEST
+                | content::DAM_OUTLET..=content::WOODEN_WATER_MERGER_WEST
                 | content::FIELD_HEATER..=content::FIELD_HEATER_LAST
                 | content::COMPOST_BIN..=content::FERTILIZER_VAT_LAST
                 | content::WATER_THRESHER..=content::WATER_THRESHER_Z
@@ -2102,6 +2103,8 @@ fn add_special_geometry(
                             static TIMBER: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static WIDE_PIPE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static JUNCTION: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static OUTLET: OnceLock<Vec<Vertex>> = OnceLock::new();
+                            static MERGER: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static DAM_GATE: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static FIELD_HEATER: OnceLock<Vec<Vertex>> = OnceLock::new();
                             static FIELD_HEATER_LIT: OnceLock<Vec<Vertex>> = OnceLock::new();
@@ -2133,6 +2136,8 @@ fn add_special_geometry(
                                 content::WOOD_TIMBER_MACHINE => &TIMBER,
                                 content::WIDE_WATER_PIPE => &WIDE_PIPE,
                                 content::WOODEN_WATER_JUNCTION => &JUNCTION,
+                                content::DAM_OUTLET => &OUTLET,
+                                content::WOODEN_WATER_MERGER => &MERGER,
                                 content::WOODEN_DAM_GATE => &DAM_GATE,
                                 content::FIELD_HEATER => &FIELD_HEATER,
                                 content::FIELD_HEATER_LIT => &FIELD_HEATER_LIT,
@@ -4590,30 +4595,79 @@ pub(crate) fn farm_water(
             );
         }
     }
-    for (dam, reading) in mode.active_dams() {
-        let Some(base) = visible(dam, 80.0) else {
+    for state in mode.farm_wheels() {
+        let wheel = state.wheel;
+        let Some((direction, flow)) = mode.wheel_current(wheel.center) else {
             continue;
         };
-        let Some(state) = world
-            .block(dam)
-            .filter(|&state| engine_core::farmstead::dam::is_gate(state))
-        else {
+        let Some(base) = visible(wheel.center, 80.) else {
             continue;
         };
-        let face = engine_core::HorizontalFacing::ALL[(state - content::WOODEN_DAM_GATE) as usize];
-        let [x, _, z] = face.rotate([1, 0, 0]);
-        let side = Vec3::new(x as f32, 0.0, z as f32);
-        let [x, _, z] = face.front();
-        let front = Vec3::new(x as f32, 0.0, z as f32);
-        let middle = base + Vec3::new(0.5, 0.08, 0.5) + front * 0.505;
-        let crest = middle + Vec3::Y * (f32::from(reading.height) - 0.12);
-        let half = side * (f32::from(reading.width) * 0.5 - 0.08);
-        let intensity = light((crest + front * 0.10).to_array());
-        quad(
-            [middle - half, crest - half, crest + half, middle + half],
-            [intensity * 0.57, intensity * 0.80, intensity, 0.55],
-            water_tile,
-        );
+        if !wheel.race_ends(world).contains(&true) {
+            continue;
+        }
+        let turned = wheel.facing == engine_core::HorizontalFacing::East;
+        let intensity = light((base + Vec3::new(0.5, -0.48, 0.5)).to_array());
+        let point = |x: f32, y: f32, z: f32| {
+            Vec3::from(waterwheel_position(
+                [x / 16., y / 16., z / 16.],
+                base.to_array(),
+                turned,
+            ))
+        };
+        let mut surface = |l, r, a, b, y, color| {
+            quad(
+                [
+                    point(l, y, a),
+                    point(l, y, b),
+                    point(r, y, b),
+                    point(r, y, a),
+                ],
+                color,
+                u32::MAX,
+            )
+        };
+        // Span the open bed and both tapered transitions, inside the collars.
+        for (l, r, a, b) in [
+            (6., 10., 0., 5.),
+            (5., 11., 5., 7.),
+            (4., 12., 7., 41.),
+            (5., 11., 41., 43.),
+            (6., 10., 43., 48.),
+        ] {
+            surface(
+                l,
+                r,
+                a,
+                b,
+                6.25,
+                [0.064 * intensity, 0.23 * intensity, 0.35 * intensity, 0.94],
+            );
+        }
+        // Stagger narrow glints along the measured current. Low discharge moves slower.
+        let phase = ((tick % 1200) as f32 + blend) * f32::from(flow) * 0.06;
+        for (offset, x, len) in [
+            (0., 5.1, 3.2),
+            (7., 8.8, 2.4),
+            (15., 6.4, 4.2),
+            (21., 9.9, 2.9),
+            (28., 7.6, 2.1),
+        ] {
+            let u = (offset + phase).rem_euclid(36.);
+            let z = if direction > 0 { 6. + u } else { 42. - u };
+            let a = (z - len * 0.5).max(7.1);
+            let b = (z + len * 0.5).min(40.9);
+            if b > a {
+                surface(
+                    x,
+                    x + 0.68,
+                    a,
+                    b,
+                    6.31,
+                    [0.34 * intensity, 0.62 * intensity, 0.76 * intensity, 0.92],
+                );
+            }
+        }
     }
     for at in mode.flowing_pipe_cells() {
         let Some(base) = visible(at, 42.0) else {
@@ -4992,6 +5046,36 @@ pub fn wooden_carts(
     }
 }
 
+// The race sits in the three reserved rim cells. Its end collars stay in
+// place when a valve closes, independently of the rotor and actual discharge.
+fn race_models(ends: [bool; 2]) -> impl Iterator<Item = &'static Vertex> {
+    static BED: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static CAP_A: OnceLock<Vec<Vertex>> = OnceLock::new();
+    static CAP_B: OnceLock<Vec<Vertex>> = OnceLock::new();
+    let bed = BED.get_or_init(|| {
+        vessel_geometry(visual_str!(
+            "models/t1/first_route/wooden_waterwheel/race.json"
+        ))
+    });
+    let a = (!ends[0]).then(|| {
+        CAP_A.get_or_init(|| {
+            vessel_geometry(visual_str!(
+                "models/t1/first_route/wooden_waterwheel/race_cap_z0.json"
+            ))
+        })
+    });
+    let b = (!ends[1]).then(|| {
+        CAP_B.get_or_init(|| {
+            vessel_geometry(visual_str!(
+                "models/t1/first_route/wooden_waterwheel/race_cap_z48.json"
+            ))
+        })
+    });
+    bed.iter()
+        .chain(a.into_iter().flatten())
+        .chain(b.into_iter().flatten())
+}
+
 pub fn rotating_waterwheels(
     vertices: &mut Vec<crate::actor::ActorVertex>,
     mode: &Survival,
@@ -5091,6 +5175,22 @@ pub fn rotating_waterwheels(
         let turn = glam::Quat::from_rotation_x(-rotation.angle(blend));
         let turned = wheel.facing == engine_core::HorizontalFacing::East;
         let brightness = light(base.map(|coordinate| coordinate + 0.5));
+        if !mode.wheel_buckets(wheel.center) && delta.length_squared() < 96. * 96. {
+            let ends = wheel.race_ends(world);
+            if ends.contains(&true) {
+                let shade = light([base[0] + 0.5, base[1] - 0.52, base[2] + 0.5]);
+                vertices.extend(race_models(ends).map(|v| {
+                    let [x, y, z] = waterwheel_position(v.position, base, turned);
+                    let l = shade * v.light;
+                    crate::actor::ActorVertex {
+                        position: [x, y, z, 1.],
+                        uv: v.uv,
+                        color: [l, l, l, 1.],
+                        tile: layer,
+                    }
+                }));
+            }
+        }
         vertices.extend(rotor.iter().chain(waterwheel_shaft()).map(|vertex| {
             let point = pivot + turn * (glam::Vec3::from(vertex.position) - pivot);
             let [x, y, z] = waterwheel_position(point.to_array(), base, turned);

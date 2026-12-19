@@ -402,7 +402,11 @@ pub const WOODEN_SPLITTER: BlockState = WOODEN_ELBOW + 24;
 pub const WOODEN_CLUTCH: BlockState = WOODEN_SPLITTER + 3;
 pub const CLUTCH_OPEN: BlockState = WOODEN_CLUTCH + 3;
 pub const DRIVE_LAST: BlockState = CLUTCH_OPEN + 2;
-const _: () = assert!(LAST_BLOCK == DRIVE_LAST);
+pub const DAM_OUTLET: BlockState = DRIVE_LAST + 1;
+pub const DAM_OUTLET_WEST: BlockState = DAM_OUTLET + 3;
+pub const WOODEN_WATER_MERGER: BlockState = DAM_OUTLET_WEST + 1;
+pub const WOODEN_WATER_MERGER_WEST: BlockState = WOODEN_WATER_MERGER + 3;
+const _: () = assert!(LAST_BLOCK == WOODEN_WATER_MERGER_WEST);
 
 pub const fn is_wheel_rim(state: BlockState) -> bool {
     matches!(
@@ -491,6 +495,8 @@ pub const fn oriented_farm_model(state: BlockState) -> Option<BlockState> {
             WIDE_WATER_PIPE..=WIDE_WATER_PIPE_Y => Some(WIDE_WATER_PIPE),
             WOODEN_WATER_JUNCTION..=WOODEN_WATER_JUNCTION_WEST => Some(WOODEN_WATER_JUNCTION),
             WOODEN_DAM_GATE..=WOODEN_DAM_GATE_WEST => Some(WOODEN_DAM_GATE),
+            DAM_OUTLET..=DAM_OUTLET_WEST => Some(DAM_OUTLET),
+            WOODEN_WATER_MERGER..=WOODEN_WATER_MERGER_WEST => Some(WOODEN_WATER_MERGER),
             FIELD_HEATER..FIELD_HEATER_LIT => Some(FIELD_HEATER),
             FIELD_HEATER_LIT..=FIELD_HEATER_LAST => Some(FIELD_HEATER_LIT),
             COMPOST_BIN => Some(COMPOST_BIN),
@@ -1512,6 +1518,14 @@ const NAMES: &[&str] = &[
     "sandbox:wooden_clutch_open",
     "sandbox:wooden_clutch_open_y",
     "sandbox:wooden_clutch_open_z",
+    "sandbox:dam_outlet",
+    "sandbox:dam_outlet_east",
+    "sandbox:dam_outlet_south",
+    "sandbox:dam_outlet_west",
+    "sandbox:wooden_water_merger",
+    "sandbox:wooden_water_merger_east",
+    "sandbox:wooden_water_merger_south",
+    "sandbox:wooden_water_merger_west",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -2009,6 +2023,7 @@ pub fn mining_ticks(state: BlockState, item: Option<Item>) -> u16 {
         | ADVANCED_WORKBENCH..=ADVANCED_WORKBENCH_WEST
         | WOODEN_WATERWHEEL..=WOOD_TIMBER_MACHINE_PART_WEST
         | WIDE_WATER_PIPE..=WOODEN_DAM_GATE_WEST
+        | DAM_OUTLET..=WOODEN_WATER_MERGER_WEST
         | SIEVE_FRAME
         | SIEVE
         | CHICKEN_NEST
@@ -2342,7 +2357,9 @@ items! {
     WideWoodenWaterPipe => ("sandbox:wide_wooden_water_pipe", Building),
     WoodenWaterJunction => ("sandbox:wooden_water_junction", Workstation),
     WoodenDamGate => ("sandbox:wooden_dam_gate", Workstation),
-    WoodenDamKit => ("sandbox:wooden_dam_kit", Workstation),
+    MasonryBundle => ("sandbox:masonry_bundle", Building),
+ DamOutlet => ("sandbox:dam_outlet", Workstation),
+ WoodenWaterMerger => ("sandbox:wooden_water_merger", Workstation),
     StoneScythe => ("sandbox:stone_scythe", Tool),
     BrickCharcoalPit => ("sandbox:brick_charcoal_pit", Workstation),
     StoneStove => ("sandbox:stone_stove", Workstation),
@@ -3037,7 +3054,9 @@ impl Item {
             Self::WideWoodenWaterPipe => "Wide wooden pipe",
             Self::WoodenWaterJunction => "Wooden water junction",
             Self::WoodenDamGate => "Timber sluice gate",
-            Self::WoodenDamKit => "Prefabricated sluice dam",
+            Self::MasonryBundle => "Packed masonry",
+            Self::DamOutlet => "Dam outlet",
+            Self::WoodenWaterMerger => "Wooden water merger",
             Self::StoneScythe => "Stone scythe",
             Self::BrickCharcoalPit => "Brick charcoal pit door",
             Self::StoneStove => "Stone stove",
@@ -3321,6 +3340,8 @@ impl Item {
             Self::WideWoodenWaterPipe => Some(WIDE_WATER_PIPE),
             Self::WoodenWaterJunction => Some(WOODEN_WATER_JUNCTION),
             Self::WoodenDamGate => Some(WOODEN_DAM_GATE),
+            Self::DamOutlet => Some(DAM_OUTLET),
+            Self::WoodenWaterMerger => Some(WOODEN_WATER_MERGER),
             Self::BrickCharcoalPit => Some(BRICK_CHARCOAL_PIT),
             Self::StoneStove => Some(STONE_STOVE),
             Self::LargeKilnCore => Some(LARGE_KILN_CORE),
@@ -3387,6 +3408,7 @@ impl Item {
 
     pub fn capacity(self) -> u16 {
         match self {
+            Self::MasonryBundle => 32,
             Self::Bucket | Self::Snowball => 16,
             item if crate::glass::seasoning(item).is_some() => 1,
             Self::WoodenBucket

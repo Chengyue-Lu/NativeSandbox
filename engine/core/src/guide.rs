@@ -555,6 +555,7 @@ mod tests {
             titles,
             [
                 "用木提桶存取水",
+                "管路水压",
                 "向稻田侧灌",
                 "Supply drinking water to a trough",
                 "Feed a tank from upstream",
@@ -574,7 +575,8 @@ mod tests {
             Item::WoodTimberMachine,
             Item::FertilizerVat,
             Item::WorkshopShelter,
-            Item::WoodenDamKit,
+            Item::MasonryBundle,
+            Item::DamOutlet,
             Item::FoldingShelter,
             Item::StrawBed,
             Item::ButcherRack,
@@ -604,7 +606,6 @@ mod tests {
             Item::BrickDryerCore,
             Item::BrickOven,
             Item::BrickCharcoalPit,
-            Item::WoodenDamGate,
         ] {
             assert!(
                 rules.iter().any(|entry| {
@@ -616,23 +617,17 @@ mod tests {
                 "{item:?} has no assembly diagram"
             );
         }
-        let dam = rules
-            .iter()
-            .find(|entry| entry.structure == Some(crate::farmstead::dam::DAM.blueprint()))
-            .unwrap();
-        assert!(dam.parts.iter().any(|part| {
-            part.role == Role::Input
-                && part.items == [Item::RoughMasonry]
-                && usize::from(part.count) == crate::farmstead::dam::DAM.shell.len()
-        }));
+        assert!(rules.iter().any(|e| e.uses(Item::DamOutlet)
+            && e.uses(Item::WoodenDamGate)
+            && e.structure.is_none()));
     }
 
     #[test]
-    fn stone_dam_guide_lists_the_same_masonry_for_the_kit_and_hand_assembly() {
+    fn stone_dam_guide_separates_quarry_packing_and_unpacking() {
         let rules = entries_for_profile(true, None, true);
         let quarry: Vec<_> = rules
             .iter()
-            .filter(|rule| rule.gets(Item::RoughMasonry))
+            .filter(|rule| rule.gets(Item::RoughMasonry) && !rule.uses(Item::MasonryBundle))
             .collect();
         for stone in [Item::Stone, Item::Cobblestone] {
             assert!(quarry.iter().any(|rule| rule.uses(stone)));
@@ -661,26 +656,15 @@ mod tests {
             assert_eq!(stones, 5);
         }
 
-        let kit = rules
-            .iter()
-            .find(|rule| rule.gets(Item::WoodenDamKit))
-            .unwrap();
-        assert!(kit.uses(Item::WoodenDamGate));
-        assert!(kit.structure.is_none());
-        let built = rules
-            .iter()
-            .find(|rule| rule.structure == Some(crate::farmstead::dam::DAM.blueprint()))
-            .unwrap();
-        for rule in [kit, built] {
-            assert!(rule.parts.iter().any(|part| {
-                part.role == Role::Input
-                    && part.items == [Item::RoughMasonry]
-                    && usize::from(part.count) == crate::farmstead::dam::DAM.shell.len()
-            }));
-        }
-        assert_eq!(
-            built.structure.unwrap().shell_block,
-            crate::content::ROUGH_MASONRY
+        assert!(
+            rules
+                .iter()
+                .any(|rule| rule.gets(Item::MasonryBundle) && rule.uses(Item::RoughMasonry))
+        );
+        assert!(
+            rules
+                .iter()
+                .any(|rule| rule.gets(Item::RoughMasonry) && rule.uses(Item::MasonryBundle))
         );
     }
 

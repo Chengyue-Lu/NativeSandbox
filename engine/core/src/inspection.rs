@@ -358,31 +358,50 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         view.text("暖炉抵消寒季生长减速");
     }
     if crate::farmstead::dam::is_gate(state) {
-        if let Some(reading) = mode.and_then(|mode| mode.dam_reading(at)) {
-            view.text(format!(
-                "坝宽 {}　高 {}　出水标高 {}",
-                reading.width, reading.height, reading.outflow_elevation
-            ));
+        if let Some(r) = mode.and_then(|m| m.dam_reading(at)) {
+            view.text(if let Some(issue) = r.issue {
+                match issue {
+                    "迎水面积不足" => format!("迎水面积 {}/9", r.wetted),
+                    "连续水深不足" => format!("连续水深 {}/2", r.depth),
+                    _ => issue.into(),
+                }
+            } else {
+                format!("供水 {}/{}  {}P", r.delivered, r.supply, r.pressure)
+            });
             if expanded {
                 view.text(format!(
-                    "有效迎水面 {}　可用水量 {}",
-                    reading.wetted, reading.supply
+                    "两面 {} / {}　有效深度 {}",
+                    r.faces[0], r.faces[1], r.depth
                 ));
             }
         } else {
-            view.text("坝体未成型，检查同层两侧和上方木料");
+            view.text("正在检查河道截面");
+        }
+    } else if let Some(flow) = mode.and_then(|m| m.pipe_flow(at)) {
+        let label = if !flow.reachable && flow.shortage == 0 {
+            "无有效来水".into()
+        } else if !flow.reachable {
+            format!("水压不足  差 {}P", flow.shortage)
+        } else if flow.received < flow.requested {
+            format!(
+                "水量不足 {}/{}  {}P",
+                flow.received, flow.requested, flow.pressure
+            )
+        } else {
+            format!(
+                "流量 {}/{}  {}P",
+                flow.received, flow.capacity, flow.pressure
+            )
+        };
+        view.text(label);
+        if expanded {
+            view.text(format!("请求 {}  路径 {} 格", flow.requested, flow.length));
         }
     }
-    if expanded && let Some(flow) = mode.and_then(|mode| mode.pipe_flow(at)) {
-        if !flow.reachable {
-            view.text("水头不足");
-        } else {
-            view.details.push(InspectionDetail::Ratio {
-                label: "供水",
-                current: flow.received,
-                maximum: flow.requested,
-            });
-        }
+    if matches!(state,content::DAM_OUTLET..=content::WOODEN_WATER_MERGER_WEST|content::WOODEN_WATER_PIPE..=content::WOODEN_WATER_PIPE_Y|content::WIDE_WATER_PIPE..=content::WOODEN_WATER_JUNCTION_WEST)
+        && mode.is_some_and(|m| m.pipe_flow(at).is_none())
+    {
+        view.text("未接通水源");
     }
     if crate::cellar::is_shelf(state) {
         view.text(game.world().cellar_survey(at).label());
@@ -562,10 +581,12 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             current: u32::from(water),
             maximum: u32::from(capacity),
         });
-        view.text(if supplied {
+        view.text(if water == 0 && !supplied {
+            "空箱 · 无来水"
+        } else if supplied {
             "持续进水"
         } else {
-            "等待木渠或水轮供水"
+            "木渠未补水"
         });
     }
     if matches!(
@@ -575,7 +596,7 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         view.text(if mode.is_some_and(|mode| mode.sprinkler_active(at)) {
             "正在向耕地供水"
         } else {
-            "检查来水、水头、阀门和耕地"
+            "检查水源、阀门与耕地"
         });
     }
     if let Some(facing) = content::irrigation_brick_facing(state) {
@@ -599,7 +620,7 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
             if reading.received != 0 {
                 view.text(format!("正供水给 {} 株树苗", reading.received));
             } else {
-                view.text("未供水，查看阀门、水头和同层苗位");
+                view.text("检查阀门、水压和同层苗位");
             }
         } else {
             view.text("沿两端接清水管，最多供四株");

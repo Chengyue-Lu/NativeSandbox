@@ -239,8 +239,10 @@ impl StoneAgeProgress {
             Item::PaperAndPen => Paper,
             Item::StoneScythe => Sickle,
             Item::RoughMasonry => CutStone,
-            Item::WoodenDamKit => DamMaterials,
-            Item::WoodenWaterJunction | Item::WideWoodenWaterPipe => Branch,
+
+            Item::WoodenWaterMerger | Item::WoodenWaterJunction | Item::WideWoodenWaterPipe => {
+                Branch
+            }
             Item::HandSpindle => Spindle,
             Item::FilterCloth => Filter,
             Item::GrainPotatoFlour => GrainPowder,

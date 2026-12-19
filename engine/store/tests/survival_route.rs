@@ -250,12 +250,12 @@ fn t1_a_charcoal_heater_restores_growth_only_inside_its_cold_field() {
 }
 
 #[test]
-fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() {
+fn t1_pack_fills_from_dry_crest_and_a_valved_dam_remains_a_real_source_after_reopen() {
     use engine_core::content::{
         ADVANCED_WORKBENCH, DIRT, FluidKind, ROUGH_MASONRY, WOODEN_DAM_GATE, WOODEN_SPRINKLER,
         WOODEN_WATER_VALVE_Z,
     };
-    let gate = BlockPosition([6, 3, 6]);
+    let gate = BlockPosition([5, 4, 6]);
     let valve = BlockPosition([6, 4, 7]);
     let field = BlockPosition([6, 1, 8]);
     let bench = BlockPosition([10, 1, 10]);
@@ -269,14 +269,21 @@ fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() 
             put(BlockPosition([x, 0, z]), DIRT);
         }
     }
-    for dx in -1..=1 {
-        put(gate.checked_offset([dx, -1, 0]).unwrap(), DIRT);
+    for x in 4..=8 {
+        for z in [5, 6] {
+            put(BlockPosition([x, 1, z]), DIRT);
+            for y in 2..=3 {
+                put(BlockPosition([x, y, z]), FluidKind::Water.source());
+            }
+        }
+        if x != 5 && x != 6 {
+            put(BlockPosition([x, 4, 6]), ROUGH_MASONRY);
+        }
+    }
+    for x in [3, 9] {
+        put(BlockPosition([x, 3, 6]), DIRT);
     }
     put(bench, ADVANCED_WORKBENCH);
-    put(
-        gate.checked_offset([0, 0, -1]).unwrap(),
-        FluidKind::Water.source(),
-    );
     put(valve, WOODEN_WATER_VALVE_Z);
     put(BlockPosition([6, 4, 8]), WOODEN_SPRINKLER + 1);
     put(field, DIRT);
@@ -284,6 +291,7 @@ fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() 
     let mut game = Game::restore(snapshot).unwrap();
     for (item, count) in [
         (Item::Lumber, 5),
+        (Item::WoodenWaterPipe, 1),
         (Item::Stone, 3),
         (Item::Cobblestone, 2),
         (Item::StoneChisel, 1),
@@ -303,11 +311,16 @@ fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() 
     let station = CraftingStation::AdvancedTable(bench);
     let command = |action| SurvivalAction::Inventory { station, action };
     let entries = engine_core::guide::entries(true, None);
-    for part in [Item::RoughMasonry, Item::WoodenDamGate, Item::WoodenDamKit] {
+    for part in [
+        Item::RoughMasonry,
+        Item::WoodenDamGate,
+        Item::DamOutlet,
+        Item::MasonryBundle,
+    ] {
         aim_at(&mut game, bench.0);
         let recipe = entries
             .iter()
-            .filter(|r| r.gets(part))
+            .filter(|r| r.gets(part) && !r.uses(Item::MasonryBundle))
             .find_map(|r| r.transfer_for(station))
             .unwrap();
         action(&mut game, command(SlotAction::FillRecipe(recipe)), "");
@@ -325,6 +338,13 @@ fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() 
         );
         if part == Item::RoughMasonry {
             assert_eq!(count(&game, Item::RoughMasonry), 5);
+            game.step(
+                Motion::default(),
+                &[Action::Control(ControlAction::GiveDirectItem {
+                    item: Item::RoughMasonry,
+                    count: 32,
+                })],
+            );
             assert_eq!(count(&game, Item::Stone), 0);
             assert_eq!(count(&game, Item::Cobblestone), 0);
             action(&mut game, SurvivalAction::CloseInventory, "");
@@ -349,28 +369,37 @@ fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() 
             .unwrap()
             .farming_task_achieved(engine_core::FarmingTask::Dam)
     );
-    let held = slot(&game, Item::WoodenDamKit);
-    let mut view = game.snapshot();
-    view.player.feet = [6.5, 4.1, 5.4];
-    view.player.yaw = std::f32::consts::PI;
-    view.player.pitch = -1.30;
-    game = Game::restore(view).unwrap();
-    let hit = game.aim().unwrap();
-    assert_eq!(hit.block.checked_offset(hit.face), Some(gate));
-    action(&mut game, SurvivalAction::Place(held), "Block placed");
-    assert_eq!(count(&game, Item::WoodenDamKit), 0);
-    assert_eq!(count(&game, Item::RoughMasonry), 0);
-    let direction = engine_core::HorizontalFacing::ALL
-        [(game.world().block(gate).unwrap() - WOODEN_DAM_GATE) as usize];
-    let shell = engine_core::farmstead::dam::DAM
-        .shell_cells(gate, direction)
-        .unwrap();
+    let outlet = BlockPosition([6, 4, 6]);
+    for (p, item) in [(gate, Item::WoodenDamGate), (outlet, Item::DamOutlet)] {
+        let x = p.0[0] as f32;
+        let mut view = game.snapshot();
+        view.player.feet = [x + 1.20, 5.1, 8.65];
+        view.player.vertical_speed = 0.;
+        view.player.yaw = (-1.25_f32).atan2(2.15);
+        view.player.pitch = (-1.90_f32).atan2(2.49);
+        game = Game::restore(view).unwrap();
+        let hit = game.aim().unwrap();
+        assert_eq!(hit.block.checked_offset(hit.face), Some(p), "{hit:?}");
+        let held = slot(&game, item);
+        action(&mut game, SurvivalAction::Place(held), "Block placed");
+    }
     assert!(
-        shell
-            .iter()
-            .all(|&at| game.world().block(at) == Some(ROUGH_MASONRY))
+        game.world()
+            .block(gate)
+            .is_some_and(|s| s >= WOODEN_DAM_GATE)
     );
-
+    assert_eq!(
+        game.world().block(outlet),
+        Some(engine_core::content::DAM_OUTLET + 2)
+    );
+    let held = slot(&game, Item::MasonryBundle);
+    aim_at(&mut game, gate.0);
+    action(&mut game, SurvivalAction::Place(held), "Block placed");
+    assert_eq!(count(&game, Item::MasonryBundle), 22);
+    assert_eq!(
+        game.world().block(BlockPosition([5, 2, 6])),
+        Some(ROUGH_MASONRY)
+    );
     let hoe = slot(&game, Item::Hoe);
     aim_at(&mut game, field.0);
     action(&mut game, SurvivalAction::Till(hoe), "Soil tilled");
@@ -406,24 +435,19 @@ fn t1_dam_kit_places_once_and_a_valved_dam_remains_a_real_source_after_reopen() 
     assert!(mode.sprinkler_active(BlockPosition([6, 4, 8])));
 
     let pickaxe = slot(&game, Item::StonePick);
-    for (i, at) in shell.iter().chain([&gate]).enumerate() {
-        aim_at(&mut game, at.0);
-        let item = if at == &gate {
-            Item::WoodenDamGate
-        } else {
-            Item::RoughMasonry
-        };
-        let before = if at == &gate { 0 } else { i as u16 };
-        action(
-            &mut game,
-            SurvivalAction::Mine(pickaxe),
-            "Block mined - move close to pick up",
-        );
-        collect_ground(&mut game, at.0, item, before);
-        assert_eq!(count(&game, item), before + 1);
-    }
-    assert_eq!(count(&game, Item::RoughMasonry), 5);
-    assert_eq!(count(&game, Item::WoodenDamKit), 0);
+    let before = count(&game, Item::DamOutlet);
+    aim_at(&mut game, outlet.0);
+    action(
+        &mut game,
+        SurvivalAction::Mine(pickaxe),
+        "Block mined - move close to pick up",
+    );
+    collect_ground(&mut game, outlet.0, Item::DamOutlet, before);
+    advance(&mut game, 25);
+    assert_eq!(
+        game.survival().unwrap().dam_reading(gate).unwrap().supply,
+        0
+    );
 }
 
 #[test]

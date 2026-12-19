@@ -194,6 +194,7 @@ pub const STUDIES: &[Study] = {
             cost: &[(WoodenWaterPipe, 2), (GrassCord, 1)],
             unlocks: &[
                 Unlock::Item(WoodenWaterJunction),
+                Unlock::Item(WoodenWaterMerger),
                 Unlock::Item(WideWoodenWaterPipe),
             ],
             seconds: 60,

@@ -55,6 +55,51 @@ fn wheel(scene: &mut GameSnapshot, p: BlockPosition, dir: i32) {
         put(scene, at(x, y - 1, pos), state)
     }
 }
+// Crest and adjacent river have different bank tests. Leave both crest ends in air.
+fn cross_section(
+    s: &mut GameSnapshot,
+    x: i32,
+    y: i32,
+    z: i32,
+    depths: &[i32],
+    built: bool,
+) -> BlockPosition {
+    let half = depths.len() as i32 / 2;
+    let gate = at(x - 1, y, z);
+    for u in x - half - 1..=x + half + 1 {
+        let edge = (u - x).abs() > half;
+        let d = if edge {
+            0
+        } else {
+            depths[(u - x + half) as usize]
+        };
+        for v in z - 3..=z {
+            for h in y - 5..=y {
+                let state = if h == y {
+                    if v != z || edge {
+                        AIR
+                    } else if u == x - 1 {
+                        WOODEN_DAM_GATE
+                    } else if u == x {
+                        DAM_OUTLET + 2
+                    } else {
+                        ROUGH_MASONRY
+                    }
+                } else if edge || v == z - 3 || h < y - d {
+                    if h == y - 1 { GRASS } else { STONE }
+                } else if v == z && built {
+                    ROUGH_MASONRY
+                } else {
+                    FluidKind::Water.source()
+                };
+                if h >= 0 || d >= y {
+                    put(s, at(u, h, v), state);
+                }
+            }
+        }
+    }
+    gate
+}
 fn yard() -> Game {
     let mut s = Game::stone_age_world(1122).snapshot();
     s.stream = None;
@@ -161,23 +206,8 @@ fn yard() -> Game {
     ] {
         put(&mut s, at(x, y, z), block);
     }
-    // C. A three-high masonry dam feeds the entire bottom row. Its discharge
-    // waters the 3x3 plot below instead of becoming a world water source.
-    let dam = at(24, 4, 4);
-    for x in 23..=25 {
-        for z in 2..=4 {
-            board(&mut s, x, z, 4);
-        }
-        for y in 4..=6 {
-            put(&mut s, at(x, y, 4), ROUGH_MASONRY);
-        }
-        put(&mut s, at(x, 4, 2), ROUGH_MASONRY);
-        put(&mut s, at(x, 4, 3), FluidKind::Water.source());
-    }
-    for x in [22, 26] {
-        board(&mut s, x, 3, 5);
-    }
-    put(&mut s, dam, WOODEN_DAM_GATE);
+    // C. The outlet feeds the entire wheel row before the tail sprinkler.
+    let dam = cross_section(&mut s, 24, 4, 4, &[1, 2, 2, 2, 2], true);
     wheel(&mut s, at(24, 5, 8), 0);
     for x in 24..=28 {
         board(&mut s, x, 8, 4);
@@ -436,7 +466,7 @@ fn output(g: &Game, p: BlockPosition) -> Option<Item> {
 fn hydraulic_yard() {
     let mut g = yard();
     let mode = g.survival().unwrap();
-    let dam = at(24, 4, 4);
+    let dam = at(23, 4, 4);
     let lift = at(24, 4, 23);
     let mixer = at(35, 2, 20);
     let vat = at(35, 2, 22);

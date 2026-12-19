@@ -1281,12 +1281,7 @@ impl BenchWork {
         }
         if !matches!(
             self.result.item,
-            Item::WetAdobe
-                | Item::WetJar
-                | Item::WetPot
-                | Item::WetBrick
-                | Item::WoodenDamKit
-                | Item::AdvancedWorkbench
+            Item::WetAdobe | Item::WetJar | Item::WetPot | Item::WetBrick | Item::AdvancedWorkbench
         ) {
             return false;
         }
@@ -1296,7 +1291,6 @@ impl BenchWork {
             let item = match stack.item {
                 Item::Sand => Item::SievedSand,
                 Item::Clay => Item::SievedClay,
-                Item::Lumber if self.result.item == Item::WoodenDamKit => Item::RoughMasonry,
                 Item::Stone | Item::Cobblestone if self.result.item == Item::AdvancedWorkbench => {
                     Item::FiredBrick
                 }
@@ -1369,7 +1363,7 @@ impl GridRecipe {
             b'w' => Ingredient::One(Item::WoodenWheel),
             b'f' => Ingredient::One(Item::WoodenCartFrame),
             b'l' => Ingredient::One(Item::Leather),
-            b'g' => Ingredient::One(Item::WoodenDamGate),
+            b'g' => Ingredient::One(Item::WoodenWaterPipe),
             b'%' => Ingredient::Any(&[Item::CrudeStoneTool, Item::StoneAxe]),
             b'!' => Ingredient::One(Item::StoneKnife),
             b'd' => Ingredient::One(Item::DryGrass),
@@ -1573,6 +1567,11 @@ const T0_SHAPELESS: &[ShapelessRecipe] = {
     use Ingredient::One;
     use Item::*;
     &[
+        ShapelessRecipe {
+            ingredients: &[Ingredient::Counted(RoughMasonry, 32)],
+            output: Stack::new(MasonryBundle, 32),
+            access: BenchAccess::Advanced,
+        },
         ShapelessRecipe {
             ingredients: &[Ingredient::Counted(FiberPaper, 8), One(WritingStylus)],
             output: Stack::new(KitchenCookbook, 1),
@@ -2364,7 +2363,21 @@ const T0_PATTERNS: &[GridRecipe] = &[
     )
     .advanced(),
     sample(&[b"rrr", b"rcr"], Item::Stone, Item::RoughMasonry, 5).on_table(),
-    sample(&[b"###", b"#g#"], Item::RoughMasonry, Item::WoodenDamKit, 1).advanced(),
+    sample(
+        &[b" # ", b"#g#", b" # "],
+        Item::RoughMasonry,
+        Item::DamOutlet,
+        1,
+    )
+    .advanced(),
+    sample(
+        &[b" g ", b"g#g", b" & "],
+        Item::Lumber,
+        Item::WoodenWaterMerger,
+        1,
+    )
+    .advanced(),
+    sample(&[b"#"], Item::MasonryBundle, Item::RoughMasonry, 1),
     sample(
         &[b"##&", b"  |", b"  |"],
         Item::Pebble,
@@ -2470,7 +2483,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             }
             _ => {}
         }
-        if rule.output.item == Item::RoughMasonry {
+        if rule.output.item == Item::RoughMasonry && rule.material == Item::Stone {
             entry.note = "石头和圆石可以混用。石凿保留并耗一点耐久。";
         }
         entries.push(entry);
@@ -3407,13 +3420,15 @@ impl CraftingInventory {
             .into_iter()
             .chain(bag.slots().iter().copied())
             .collect();
+        // Counted ingredients may reserve more units than the number of grid cells.
+        let needed: u16 = grid.cells.iter().flatten().map(|i| i.count()).sum();
         let units: Vec<_> = available
             .iter()
             .enumerate()
             .flat_map(|(source, stack)| {
-                stack
-                    .iter()
-                    .flat_map(move |stack| (0..stack.count.min(9)).map(move |_| (source, *stack)))
+                stack.iter().flat_map(move |stack| {
+                    (0..stack.count.min(needed)).map(move |_| (source, *stack))
+                })
             })
             .collect();
         let mut assigned = vec![None; units.len()];

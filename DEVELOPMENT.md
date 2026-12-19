@@ -72,16 +72,22 @@ cargo test --release --locked -p engine-client -- waterwheel_faces cutting_board
 
 ### 三路取水与末端用水复核
 
-在木制传动场北侧增设并排的高岸木渠、轮斗提水、石坝直供及独立的清水和薄肥对照。48×48 样板从观景台朝北进入。先在空目录生成样板和读数，再用副本进游戏。测试环境变量仅控制是否写出文件。
+在木制传动场北侧增设并排的高岸木渠、轮斗提水、石坝直供及独立的清水和薄肥对照。48×80 样板从观景台朝北进入。先在空目录生成样板和读数，再用副本进游戏。测试环境变量仅控制是否写出文件。
 
 ~~~powershell
-$env:WATER_LAB_DIR = Join-Path $PWD 'target/water-lab'
+$env:WATER_LAB_DIR = Join-Path $PWD 'target/water-accepted'
 New-Item -ItemType Directory -Force -Path $env:WATER_LAB_DIR | Out-Null
 cargo test --release --locked -p engine-store --test survival_route compare_water_routes -- --nocapture
 Remove-Item Env:WATER_LAB_DIR
 ~~~
 
-`Water-Lab.sqlite3` 保留两边全开、已完成一单制肥的状态。各管径、关阀、起供门槛及湿磨单另用副本。`measurements.json` 的 `trace` 为启动 28 秒逐秒箱余量与供水，`lines.dist` 为主管、西喷头、东喷头实供，`areas` 按北到南逐行记录湿度。`cases` 包含三水源 × 两种主管 × 四种开阀组合，掩码 1 西、2 东。`sinks` 中管件数组为实供、请求、可达标志，母液以百分之一份计。`wet_mill` 是湿磨单每秒所取清水。
+`Water-Lab.sqlite3` 保留两边全开、已完成一单制肥的状态。改管、关阀、低存量、未封坝投料及湿磨均在副本中试验。`measurements.json` 的 `trace` 为启动 28 秒逐秒箱余量与供水，`lines.dist` 为主管、西喷头、东喷头实供，`areas` 按北到南逐行记录湿度。`cases` 包含三水源 × 两种主管 × 四种开阀组合，掩码 1 西、2 东。`sinks` 中管件数组为实供、请求、可达标志，母液以百分之一份计。`wet_mill` 是湿磨单每秒所取清水。
+
+`annex` 包含北区的 16 和 17 格对照、三轮串联及四种合流状态。每组压力读数为实供、入口压力、管长、缺压。汇流分两路全开、仅坝、仅箱、都关，记录实供和压力。西北角坝芯 (5,5,−41) 留给玩家施工，手持石料捆点顶排，32 块余 10。空手右键坝芯或水箱看实时读数。旧 3×2 坝和库存决定压力的样板仅用于前后对照。
+
+复核 `cargo test --locked --release -p engine-core --lib water_tests`，覆盖水面接岸、封底、有效水深、管路越高点、流量守恒、合流回灌和两轴向水轮接头。端口和轮底水流共用轮心的本地轴。闭阀仍装槽，拆掉两端收起槽体，实供时才绘制动态水面。水轮的槽体及两个端塞位于共享资产 `models/t1/first_route/wooden_waterwheel/race*.json`，没有独立掉落。工作室原套件仍供其他分支，本检出报告该绑定未使用。
+
+使用独立副本和 `--capture-frame <PNG>` 时，加 `--capture-water-flow` 先推进到下一水力结算再按原机位拍照，加 `--capture-water-panel` 则拍当前准星对准的坝芯或水箱面板。两项不适用于正常启动。正式包用工作室脚本 `../MC_Pixel_Studio/tools/package-engine.ps1 -Workspace $PWD.Path -Mode Playtest`，不要发布到根目录试玩入口。
 
 ### 水轮、木制传动和负载复核
 

@@ -2007,6 +2007,8 @@ mod tests {
             WoodTimberMachine,
             WoodenBellows,
             WoodenDamGate,
+            DamOutlet,
+            WoodenWaterMerger,
             WoodenFlume,
             WoodenLoom,
             WoodenPress,

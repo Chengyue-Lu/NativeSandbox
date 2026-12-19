@@ -19,6 +19,211 @@ fn head_pool(s: &mut GameSnapshot, x: i32, y: i32, z: i32, exit: [i32; 2]) {
     }
 }
 
+// Northern works: live construction, pressure ladder, directed merge, distance gauges.
+fn annex(s: &mut GameSnapshot, mode: &mut Value) {
+    for x in 0..48 {
+        for z in -48..-16 {
+            put(s, at(x, 0, z), STONE);
+            let path =
+                matches!(x, 0 | 12 | 24 | 26 | 46 | 47) || matches!(z, -47 | -28 | -24 | -16);
+            put(
+                s,
+                at(x, 1, z),
+                if path && (x + z) % 5 == 0 {
+                    LAMP
+                } else if path {
+                    ANDESITE
+                } else {
+                    GRASS
+                },
+            );
+        }
+    }
+    let mut dams = Vec::new();
+    for (x, built) in [(6, false), (19, true), (32, true)] {
+        dams.push(cross_section(
+            s,
+            x,
+            5,
+            -41,
+            &[1, 2, 3, 3, 4, 3, 3, 2, 1],
+            built,
+        ));
+        for i in 1..=3 {
+            board(s, x - 5, -41 + i, 5 - i);
+        }
+        for dx in [-5, 5] {
+            for z in -44..=-41 {
+                put(s, at(x + dx, 4, z), ANDESITE);
+            }
+        }
+    }
+    // Easy path onto the incomplete crest. Open water under it is filled by the player.
+    for i in 1..=3 {
+        board(s, 1, -41 + i, 5 - i);
+    }
+    let plot = |s: &mut GameSnapshot, x, y, z, dir| {
+        put(s, at(x, y, z), WOODEN_SPRINKLER + dir);
+        for u in x - 1..=x + 1 {
+            for v in z - 1..=z + 1 {
+                board(s, u, v, y - 3);
+                put(s, at(u, y - 3, v), FARMLAND);
+            }
+        }
+    };
+    for z in -40..=-28 {
+        put(s, at(19, 5, z), WOODEN_WATER_PIPE_Z);
+    }
+    put(s, at(19, 5, -40), WOODEN_WATER_VALVE_OPEN_Z);
+    for z in [-38, -34, -30] {
+        wheel(s, at(19, 6, z), 0);
+        for x in 19..=22 {
+            board(s, x, z, 5);
+        }
+        put(s, at(20, 6, z), SHORT_AXLE);
+        put(s, at(21, 6, z), WOODEN_CLUTCH);
+        put(s, at(22, 6, z), WATER_MILL);
+        for i in 1..=3 {
+            board(s, 22 + i, z, 6 - i);
+        }
+    }
+    plot(s, 19, 5, -27, 1);
+    for z in -40..=-37 {
+        put(s, at(32, 5, z), WOODEN_WATER_PIPE_Z);
+    }
+    put(s, at(32, 5, -36), WOODEN_WATER_JUNCTION + 3);
+    for x in 33..40 {
+        put(s, at(x, 5, -36), WOODEN_WATER_PIPE);
+    }
+    for x in [33, 39] {
+        put(s, at(x, 5, -36), WOODEN_WATER_VALVE_OPEN);
+        board(s, x, -36, 5);
+        for n in 1..=3 {
+            board(s, x, -36 + n, 5 - n);
+        }
+    }
+    put(s, at(36, 5, -36), WOODEN_WATER_MERGER + 2);
+    for z in -35..=-33 {
+        put(s, at(36, 5, z), WIDE_WATER_PIPE_Z);
+    }
+    put(s, at(36, 5, -32), WOODEN_WATER_JUNCTION + 2);
+    for dx in [-1, 1] {
+        put(s, at(36 + dx, 5, -32), WOODEN_WATER_VALVE_OPEN);
+        put(s, at(36 + 2 * dx, 5, -32), WOODEN_WATER_PIPE);
+        plot(s, 36 + 3 * dx, 5, -32, if dx < 0 { 2 } else { 0 });
+    }
+    for (x, y, z) in [(40, 5, -36), (3, 4, -22), (3, 4, -18)] {
+        let along_x = x == 3;
+        let (dx, dz) = if along_x { (1, 0) } else { (0, 1) };
+        head_pool(s, x - 2 * dx, y, z - 2 * dz, [dx, dz]);
+        board(s, x - dx, z - dz, y);
+        put(s, at(x - dx, y, z - dz), WOODEN_FLUME + u32::from(!along_x));
+        board(s, x, z, y);
+        put(s, at(x, y, z), WOODEN_WATER_TANK);
+        mode["irrigation"]["tanks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"position":at(x,y,z),"amount":200}));
+        if along_x {
+            let len = if z == -22 { 16 } else { 17 };
+            for u in 1..=len {
+                put(
+                    s,
+                    at(x + u, y, z),
+                    if u == 1 {
+                        WOODEN_WATER_VALVE_OPEN
+                    } else {
+                        WOODEN_WATER_PIPE
+                    },
+                );
+                if u % 6 == 1 {
+                    board(s, x + u, z, y);
+                }
+            }
+            plot(s, x + len + 1, y, z, 0);
+        }
+    }
+    // Unserved dry plot below the unfilled dam.
+    put(s, at(6, 5, -40), WOODEN_WATER_VALVE_OPEN_Z);
+    for z in -39..=-36 {
+        put(s, at(6, 5, z), WOODEN_WATER_PIPE_Z);
+    }
+    plot(s, 6, 5, -35, 1);
+    for gate in dams {
+        mode["irrigation"]["dams"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(gate));
+    }
+    mode["inventory"]["slots"][27] = json!(Stack::new(Item::MasonryBundle, 32));
+    mode["inventory"]["slots"][28] = json!(Stack::new(Item::DamOutlet, 2));
+    mode["inventory"]["slots"][29] = json!(Stack::new(Item::WoodenWaterMerger, 2));
+    mode["inventory"]["slots"][30] = json!(Stack::new(Item::WoodenWaterJunction, 4));
+    mode["inventory"]["slots"][31] = json!(Stack::new(Item::WoodenSprinkler, 2));
+}
+fn check_annex(g: &Game) -> Value {
+    let m = g.survival().unwrap();
+    let f = |x, y, z| {
+        let r = m
+            .pipe_flow(at(x, y, z))
+            .unwrap_or_else(|| panic!("no reading at {x},{y},{z}"));
+        [r.received, r.pressure, r.length, r.shortage]
+    };
+    let mut rows = Vec::new();
+    for (z, p) in [(-38, 8), (-34, 6), (-30, 4)] {
+        let q = f(19, 5, z);
+        assert_eq!([q[0], q[1]], [9, p]);
+        rows.push(q);
+    }
+    let tail = f(19, 5, -27);
+    assert_eq!([tail[0], tail[1]], [9, 2]);
+    let near = f(20, 4, -22);
+    let far = f(21, 4, -18);
+    assert_eq!(near, [9, 2, 16, 0]);
+    assert_eq!(far, [0, 1, 17, 1]);
+    let merged = f(36, 5, -36);
+    assert_eq!([merged[0], merged[1]], [18, 2]);
+    assert_eq!(f(33, 5, -36)[0], 9);
+    assert_eq!(f(39, 5, -36)[0], 9);
+    assert_eq!(m.dam_reading(at(5, 5, -41)).unwrap().supply, 0);
+    let mut flows = Vec::new();
+    for (a, b, rate, p) in [
+        (true, true, 18, 2),
+        (true, false, 12, 8),
+        (false, true, 12, 2),
+        (false, false, 0, 0),
+    ] {
+        let mut snap = g.snapshot();
+        for (x, on) in [(33, a), (39, b)] {
+            if !on {
+                put(&mut snap, at(x, 5, -36), WOODEN_WATER_VALVE);
+            }
+        }
+        let mut variant = Game::restore(snap).unwrap();
+        pulse(&mut variant);
+        let v = variant
+            .survival()
+            .unwrap()
+            .pipe_flow(at(36, 5, -36))
+            .map_or([0, 0], |r| [r.received, r.pressure]);
+        assert_eq!(v, [rate, p]);
+        flows.push(v);
+    }
+    let mut copy = Game::restore(g.snapshot()).unwrap();
+    aim_at(&mut copy, [5, 5, -41]);
+    let bag = slot(&copy, Item::MasonryBundle);
+    action(&mut copy, SurvivalAction::Place(bag), "Block placed");
+    assert_eq!(count(&copy, Item::MasonryBundle), 10);
+    advance(&mut copy, 42);
+    let core = copy.survival().unwrap().dam_reading(at(5, 5, -41)).unwrap();
+    assert_eq!(
+        (core.supply, core.pressure, core.delivered),
+        (44, 8, 9),
+        "{core:?}"
+    );
+    json!({"wheels":rows,"after_wheels":tail,"length16":near,"length17":far,"merge":flows,"packed_remaining":10})
+}
+
 fn make_lab() -> Game {
     let mut s = yard().snapshot();
     for x in 0..48 {
@@ -87,21 +292,7 @@ fn make_lab() -> Game {
     for x in [5, 16] {
         put(&mut s, at(x, 4, -9), WOODEN_WATER_TANK);
     }
-    let dam = at(27, 4, -9);
-    for x in 26..=28 {
-        for z in -11..=-9 {
-            board(&mut s, x, z, 4);
-        }
-        put(&mut s, at(x, 4, -11), ROUGH_MASONRY);
-        put(&mut s, at(x, 4, -10), FluidKind::Water.source());
-        for y in 4..=5 {
-            put(&mut s, at(x, y, -9), ROUGH_MASONRY);
-        }
-    }
-    for x in [25, 29] {
-        board(&mut s, x, -10, 5);
-    }
-    put(&mut s, dam, WOODEN_DAM_GATE);
+    let dam = cross_section(&mut s, 27, 4, -9, &[1, 2, 3, 3, 4, 3, 3, 2, 1], true);
     // Raised mixer. Its mother liquor outlet joins the irrigation branch;
     // the upper tank supplies clean water to both plots.
     wheel(&mut s, at(38, 4, -10), 1);
@@ -172,7 +363,7 @@ fn make_lab() -> Game {
             );
         }
     }
-    for x in LINES {
+    for x in [5, 16] {
         for (n, y) in [(3, 3), (2, 4)] {
             board(&mut s, x + n, -9, y);
         }
@@ -184,6 +375,7 @@ fn make_lab() -> Game {
         put(&mut s, at(x, 2, z + 1), WOODEN_FLUME + 1);
     }
     let mut m = serde_json::to_value(s.survival.take().unwrap()).unwrap();
+    annex(&mut s, &mut m);
     m["vitals"]["spawn"] = json!([16, 7, -1]);
     let tanks = m["irrigation"]["tanks"].as_array_mut().unwrap();
     for p in [at(5, 4, -9), at(16, 4, -9), at(40, 4, -12), at(40, 5, -9)] {
@@ -268,12 +460,12 @@ fn compare_water_routes() {
             "mix": g.survival().unwrap().mixer_status(MIX),
         }));
     }
-    for (step, flow) in [(14, 0), (15, 18)] {
+    for (step, flow) in [(1, 18), (15, 18)] {
         assert_eq!(trace[step - 1]["flows"][1][0], flow);
     }
     assert_eq!(dist(&g, 5), [12, 6, 6]);
     assert_eq!(dist(&g, 16), [18, 9, 9]);
-    assert_eq!(dist(&g, 27), [17, 8, 9]);
+    assert_eq!(dist(&g, 27), [18, 9, 9]);
 
     let mut scenarios = Vec::new();
     for x in LINES {
@@ -306,13 +498,7 @@ fn compare_water_routes() {
                         .map_or(0, |r| r.received)
                 };
                 let amounts = [get(-3), get(3)];
-                let limit = if !wide {
-                    12
-                } else if x == 27 {
-                    17
-                } else {
-                    24
-                };
+                let limit = if !wide { 12 } else { 24 };
                 assert_eq!(
                     amounts.iter().sum::<u32>(),
                     limit.min(9 * (open as u32).count_ones())
@@ -323,9 +509,8 @@ fn compare_water_routes() {
             }
         }
     }
-    // Hold all endpoints fixed and vary only whether the tank has reached
-    // the required surface height. Disconnect the flume for this sample.
-    for n in [258, 259] {
+    // Stored volume limits discharge but no longer changes pressure.
+    for n in [0, 5, 258, 259] {
         let mut snapshot = g.snapshot();
         put(&mut snapshot, at(5, 4, -10), AIR);
         let mut mode = serde_json::to_value(snapshot.survival.take().unwrap()).unwrap();
@@ -339,7 +524,14 @@ fn compare_water_routes() {
         snapshot.survival = Some(serde_json::from_value(mode).unwrap());
         let mut variant = Game::restore(snapshot).unwrap();
         pulse(&mut variant);
-        assert_eq!(read(&variant, 2, 4, -5)[0], if n == 258 { 0 } else { 6 });
+        assert_eq!(
+            variant
+                .survival()
+                .unwrap()
+                .pipe_flow(at(2, 4, -5))
+                .map_or(0, |r| r.received),
+            (n / 2).min(6)
+        );
     }
 
     // Produce the mother liquor in a working machine, and feed only the
@@ -407,8 +599,8 @@ fn compare_water_routes() {
             );
         }
     }
-    let head = m.dam_reading(at(27, 4, -9)).unwrap();
-    let other = m.dam_reading(at(24, 4, 4)).unwrap();
+    let head = m.dam_reading(at(26, 4, -9)).unwrap();
+    let other = m.dam_reading(at(23, 4, 4)).unwrap();
     let moist = |x: i32| -> Vec<_> {
         (-6..=-4)
             .flat_map(|z| (x - 1..=x + 1).map(move |dx| at(dx, 1, z)))
@@ -426,7 +618,7 @@ fn compare_water_routes() {
         })
     });
     assert_eq!(moist(2), [7, 7, 0, 7, 7, 0, 7, 7, 0]);
-    assert_eq!(moist(24), [7, 7, 7, 7, 7, 7, 7, 7, 0]);
+    assert_eq!(moist(24), [7; 9]);
     let rest = json!({
         "tail_in": read(&g, 24, 4, 8),
         "tail_out": read(&g, 24, 4, 11),
@@ -443,8 +635,8 @@ fn compare_water_routes() {
         "tank": [stock(&g, 5, 4, -9), stock(&g, 16, 4, -9)],
     });
     eprintln!("other {rest}");
-    assert_eq!(head.supply, 17);
-    assert_eq!(other.supply, 21);
+    assert_eq!((head.supply, head.pressure), (44, 8));
+    assert_eq!((other.supply, other.pressure), (18, 6));
     assert_eq!(read(&g, 24, 4, 8)[0], 9);
     assert_eq!(read(&g, 24, 4, 11)[0], 9);
     assert_eq!(read(&g, 40, 1, 24)[0], 6);
@@ -452,6 +644,7 @@ fn compare_water_routes() {
     assert_eq!(read(&g, 42, 4, -11)[0], 9);
     assert_eq!(read(&g, 42, 4, -7)[0], 9);
     // Wet milling is a separate replay, leaving the playable sample ready for input.
+    let annex = check_annex(&g);
     let mut other = Game::restore(g.snapshot()).unwrap();
     start(&mut other, at(12, 2, 5), Item::SoySlurry);
     let mut used = Vec::new();
@@ -467,8 +660,7 @@ fn compare_water_routes() {
             .unwrap()
             .save(&g)
             .unwrap();
-        let payload =
-            json!({"trace":trace,"lines":lines,"cases":scenarios,"sinks":rest,"wet_mill":used});
+        let payload = json!({"annex":annex,"trace":trace,"lines":lines,"cases":scenarios,"sinks":rest,"wet_mill":used});
         std::fs::write(
             dir.join("measurements.json"),
             serde_json::to_vec_pretty(&payload).unwrap(),

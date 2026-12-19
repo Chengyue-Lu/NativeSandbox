@@ -28,6 +28,7 @@ pub(crate) mod lookup;
 pub(crate) mod research;
 #[path = "status_info.rs"]
 mod status_info;
+pub(crate) mod water;
 pub(crate) mod world_menu;
 
 use chrome::{Button as UiButton, Tone};
@@ -502,6 +503,15 @@ fn heat_label(celsius: f32) -> &'static str {
 }
 
 pub(crate) fn probe_item(state: BlockState) -> Option<Item> {
+    use engine_core::content as blocks;
+    match state {
+        blocks::DAM_OUTLET..=blocks::DAM_OUTLET_WEST => return Some(Item::DamOutlet),
+        blocks::WOODEN_WATER_MERGER..=blocks::WOODEN_WATER_MERGER_WEST => {
+            return Some(Item::WoodenWaterMerger);
+        }
+        blocks::WOODEN_DAM_GATE..=blocks::WOODEN_DAM_GATE_WEST => return Some(Item::WoodenDamGate),
+        _ => {}
+    }
     if let Some((fixture, _)) = engine_core::kitchen::Fixture::decode(state) {
         return Some(fixture.item());
     }

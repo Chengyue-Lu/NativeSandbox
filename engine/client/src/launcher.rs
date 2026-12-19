@@ -486,6 +486,8 @@ impl Launcher {
             skin: self.skin,
             skin_path: None,
             capture_path: None,
+            capture_water_panel: false,
+            capture_water_flow: false,
             profile: None,
             profile_actions: None,
             profile_route: Default::default(),
