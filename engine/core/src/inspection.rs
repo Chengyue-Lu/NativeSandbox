@@ -254,10 +254,9 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
         kind,
         details: Vec::new(),
     };
-    let axle = matches!(state, content::SHORT_AXLE | content::SHORT_AXLE_Z);
-    let load = if axle {
-        crate::farmstead::axle_load(game.world(), at, state)
-    } else if content::is_advanced_workbench(state)
+    let axle = crate::farmstead::transmission::part(state);
+    let load = if axle
+        || content::is_advanced_workbench(state)
         || content::is_water_mill(state)
         || content::is_water_thresher(state)
         || content::is_seed_winnower(state)
@@ -270,12 +269,17 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
     };
     if let (Some(load), Some(mode)) = (load, mode) {
         use crate::farmstead::{Drive, RATED_WHEEL_FLOW};
-        match mode.drive_status(game.world(), load) {
-            Drive::NoAxle => view.text("未接动力 · 需同轴短轴"),
-            Drive::NoWheel => view.text("短轴已接 · 未接水轮"),
+        let (drive, r) = mode.drive_status(game.world(), load);
+        match drive {
+            Drive::NoAxle => view.text("未接动力 · 需传动轴"),
+            Drive::NoWheel => view.text("传动轴已接 · 未接水轮"),
             Drive::Misaligned => view.text("传动轴方向不符"),
             Drive::Incomplete => view.text("传动结构不完整"),
-            Drive::OtherLoad => view.text("水轮已带动另一台设备"),
+            Drive::Disconnected => view.text("离合器已断开"),
+            Drive::Waiting(n) if content::is_advanced_workbench(state) => {
+                view.text(format!("手工速度 · 助力还差 {n} 点"))
+            }
+            Drive::Waiting(n) => view.text(format!("等待动力 · 还差 {n} 点")),
             Drive::Lifting => view.text("提水斗占用动力"),
             Drive::Stopped(3) => view.text("已连接 · 水流方向不一致"),
             Drive::Stopped(wet) => view.text(format!("已连接 · 底排流水 {wet}/3")),
@@ -301,8 +305,23 @@ pub fn inspect_block(game: &Game, hit: RayHit, expanded: bool) -> Option<BlockIn
                 }
             }
         }
-    } else if axle {
-        view.text("短轴未接设备");
+        if (axle || expanded) && r.count != 0 {
+            view.text(format!(
+                "负载 {} / {} · 损耗 {} · 长度 {}/20",
+                r.load, r.supply, r.loss, r.count
+            ));
+            if expanded {
+                view.text(format!("水轮 {}/2", r.wheels));
+                if !axle {
+                    view.text(format!(
+                        "本机需要 {} 点",
+                        crate::farmstead::transmission::cost(
+                            game.world().block(load).unwrap_or(state)
+                        )
+                    ));
+                }
+            }
+        }
     }
     if let Some(oven) = mode.and_then(|mode| mode.oven_at(at, game.world())) {
         if expanded {

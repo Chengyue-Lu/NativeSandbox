@@ -3934,6 +3934,7 @@ impl Survival {
 
     pub(crate) fn snapshot_with_live_food(&self) -> Self {
         let mut saved = self.clone();
+        saved.irrigation.dispatch = Default::default();
         saved.field_watered = 0;
         saved.field_optimal = 0;
         if saved.inventory.food.needs_compaction() {
@@ -4634,25 +4635,56 @@ impl Survival {
     }
 
     pub fn farm_powered(&self, world: &World<DenseSection>, at: BlockPosition) -> bool {
-        crate::farmstead::power_for_load(
-            world,
-            at,
-            &self.irrigation.buckets,
-            &self.irrigation.routed_wheels,
-        ) != 0
+        self.irrigation.power(world, at) != 0
     }
 
     pub(crate) fn drive_status(
         &self,
         world: &World<DenseSection>,
         at: BlockPosition,
-    ) -> crate::farmstead::Drive {
-        crate::farmstead::drive_for_load(
-            world,
-            at,
-            &self.irrigation.buckets,
-            &self.irrigation.routed_wheels,
-        )
+    ) -> (
+        crate::farmstead::Drive,
+        crate::farmstead::transmission::Reading,
+    ) {
+        self.irrigation.read_drive(world, at)
+    }
+
+    pub fn shaft_angle(
+        &self,
+        world: &World<DenseSection>,
+        at: BlockPosition,
+        blend: f32,
+    ) -> Option<f32> {
+        let drive = self.drive_status(world, at).1.driver?;
+        self.farm_wheels
+            .iter()
+            .find(|rot| rot.wheel.center == drive)
+            .map(|rot| rot.angle(blend))
+    }
+
+    fn allocate_power(&mut self, world: &World<DenseSection>) {
+        let mut jobs: BTreeSet<_> = self
+            .bench_work
+            .iter()
+            .filter(|job| job.needs_drive(&self.inventory.food))
+            .filter_map(|job| job.position)
+            .chain(self.mixing.running())
+            .collect();
+        for kiln in self.kilns.iter().filter(|k| k.needs_air()) {
+            jobs.extend(crate::large_kiln::connected_bellows(
+                kiln.center,
+                kiln.facing(),
+                world,
+            ));
+        }
+        for dryer in self.brick_dryers.iter().filter(|d| d.active()) {
+            jobs.extend(crate::large_kiln::connected_bellows(
+                dryer.position,
+                dryer.facing(),
+                world,
+            ));
+        }
+        self.irrigation.allocate(world, jobs);
     }
 
     pub fn wheel_supplied_by_pipe(&self, at: BlockPosition) -> bool {
@@ -4680,15 +4712,7 @@ impl Survival {
         if !self.farm_powered(world, at) {
             return None;
         }
-        let facing = world
-            .block(at)
-            .and_then(crate::large_kiln::bellows_facing)?;
-        let drive =
-            at.checked_offset(crate::large_kiln::bellows_shaft(facing).map(|axis| axis * 2))?;
-        self.farm_wheels
-            .iter()
-            .find(|rotation| rotation.wheel.center == drive)
-            .map(|rotation| rotation.angle(blend))
+        self.shaft_angle(world, at, blend)
     }
 
     pub fn farm_wheels(&self) -> &[crate::farmstead::WheelRotation] {
@@ -8305,6 +8329,27 @@ impl Survival {
         sounds: &mut Vec<WorldSound>,
     ) -> Result<&'static str, &'static str> {
         if self.held(slot).is_none()
+            && let Some(s) = world
+                .block(hit.block)
+                .filter(|&s| crate::farmstead::transmission::fitting(s))
+        {
+            let next = crate::farmstead::transmission::switched(s);
+            world.drives.validate(hit.block, next)?;
+            self.rules.apply(
+                world,
+                changed,
+                &[BlockEdit {
+                    position: hit.block,
+                    state: next,
+                }],
+            );
+            return Ok(match next {
+                crate::content::CLUTCH_OPEN..=crate::content::DRIVE_LAST => "离合器已断开",
+                crate::content::WOODEN_CLUTCH.. => "离合器已接合",
+                _ => "已调整传动方向",
+            });
+        }
+        if self.held(slot).is_none()
             && let Some(pile) = world.block(hit.block).and_then(BrickPile::decode)
         {
             return self.take_one_brick(hit.block, pile, world, changed);
@@ -9357,32 +9402,28 @@ impl Survival {
         let target = world
             .block(hit.block)
             .ok_or("Placement is outside the world")?;
-        let on_axle = matches!(
-            target,
-            crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z
-        ) && crate::farmstead::shaft_port(target, hit.face);
-        if held.item == Item::ShortAxle
+        use crate::farmstead::transmission as drive;
+        let on_axle = drive::part(target) && crate::farmstead::shaft_port(target, hit.face);
+        if drive::item(held.item)
             && crate::farmstead::accepts_shaft_item(target)
             && !crate::farmstead::shaft_port(target, hit.face)
         {
-            return Err("请对准轮心或设备的传动轴端面");
+            return Err("请对准轮心或传动端口");
         }
-        if matches!(
-            target,
-            crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z
-        ) && matches!(
-            held.item,
-            Item::AdvancedWorkbench
-                | Item::WoodTimberMachine
-                | Item::WaterMixer
-                | Item::WoodenBellows
-                | Item::WaterMill
-                | Item::WaterThresher
-                | Item::SeedWinnower
-                | Item::ShortAxle
-        ) && !on_axle
+        if drive::part(target)
+            && matches!(
+                held.item,
+                Item::AdvancedWorkbench
+                    | Item::WoodTimberMachine
+                    | Item::WaterMixer
+                    | Item::WoodenBellows
+                    | Item::WaterMill
+                    | Item::WaterThresher
+                    | Item::SeedWinnower
+            )
+            && (!on_axle || hit.face[1] != 0)
         {
-            return Err("请对准短轴端面");
+            return Err("设备须连接水平轴端");
         }
         // Side clicks specify the destination, not its foundation. Reuse the
         // existing support, footprint and occupancy checks at the destination.
@@ -9546,7 +9587,7 @@ impl Survival {
                         })
                 })
             {
-                return Err("把木料机放在两格实心台面，或直接接短轴");
+                return Err("把木料机放在两格实心台面，或直接接传动轴");
             }
             if parts.iter().any(|&edit| {
                 !world
@@ -9674,6 +9715,7 @@ impl Survival {
             {
                 return Err("水轮轴心被占用");
             }
+            world.drives.validate(wheel.center, parts[0].state)?;
             self.rules.apply(world, changed, &parts);
             self.farm_wheels
                 .push(crate::farmstead::WheelRotation::new(wheel));
@@ -9933,7 +9975,15 @@ impl Survival {
         if wood_pile && held.count < crate::camp::PILE_STICKS {
             return Err("Hold three sticks to build a wood pile");
         }
-        let state = if wood_pile {
+        let state = if drive::item(held.item) {
+            drive::placement(
+                held.item,
+                target,
+                hit.face,
+                player.direction(),
+                player.crouched,
+            )
+        } else if wood_pile {
             crate::content::CAMPFIRE
         } else if held.item == Item::LavaBucket {
             LAVA_SOURCE
@@ -9985,8 +10035,7 @@ impl Survival {
             held.block().expect("placeable farm equipment") + facing as BlockState
         } else if matches!(
             held.item,
-            Item::ShortAxle
-                | Item::WaterMill
+            Item::WaterMill
                 | Item::WoodenWaterPipe
                 | Item::WideWoodenWaterPipe
                 | Item::WoodenWaterValve
@@ -10199,6 +10248,9 @@ impl Survival {
             return Err("大陶罐需要完整、平坦的实心顶面");
         }
         let edit = BlockEdit { position, state };
+        if drive::part(state) {
+            world.drives.validate(position, state)?;
+        }
         if !world.accepts_terrain_edit(edit) {
             return Err("Placement would overlap the finite water layer");
         }
@@ -11634,23 +11686,28 @@ impl Survival {
                 .farmland
                 .update_sprinklers(&self.irrigation.irrigated);
         }
+        self.allocate_power(world);
         if !asleep {
             for wheel in &mut self.farm_wheels {
-                wheel.advance(
-                    world,
-                    self.irrigation
-                        .routed_wheels
-                        .get(&wheel.wheel.center)
-                        .copied(),
-                );
+                let center = wheel.wheel.center;
+                let reading = self.irrigation.read_drive(world, center).1;
+                let routed = if reading.driver.is_some() {
+                    Some(crate::farmstead::RoutedWheel {
+                        direction: reading.direction,
+                        flow: reading.speed,
+                    })
+                } else {
+                    self.irrigation.routed_wheels.get(&center).copied()
+                };
+                wheel.advance(world, routed);
                 let progress = &mut self.stone_age_progress;
                 if wheel.turning() {
-                    progress
-                        .first_turning_wheel
-                        .get_or_insert(wheel.wheel.center);
-                    if !self.irrigation.buckets.contains(&wheel.wheel.center)
-                        && let Some(load) = wheel.wheel.attached_load(world)
-                    {
+                    progress.first_turning_wheel.get_or_insert(center);
+                }
+                if reading.driver == Some(center)
+                    && let Some(group) = world.drives.layout().at(center)
+                {
+                    for &(load, _) in &group.loads {
                         let task = match world.block(load) {
                             Some(state) if crate::content::is_water_mill(state) => {
                                 Some(FarmingTask::Mill)
@@ -11677,12 +11734,7 @@ impl Survival {
                         };
                         if (progress.first_driven_load.is_none()
                             || task.is_some_and(|task| !progress.farming_task_achieved(task)))
-                            && crate::farmstead::power_for_load(
-                                world,
-                                load,
-                                &self.irrigation.buckets,
-                                &self.irrigation.routed_wheels,
-                            ) != 0
+                            && self.irrigation.power(world, load) != 0
                         {
                             progress.first_driven_load.get_or_insert(load);
                             if let Some(task) = task {
@@ -11694,14 +11746,7 @@ impl Survival {
             }
         }
         changed.extend(self.troughs.take_dirty().into_iter().map(|at| at.split().0));
-        let power = |at| {
-            crate::farmstead::power_for_load(
-                world,
-                at,
-                &self.irrigation.buckets,
-                &self.irrigation.routed_wheels,
-            )
-        };
+        let power = |at| self.irrigation.power(world, at);
         let mut ready_products = Vec::new();
         let at_player = BlockPosition(player.feet.map(|axis| axis.floor() as i32));
         for work in &mut self.bench_work {
@@ -12429,7 +12474,9 @@ fn drops_for(state: BlockState) -> Result<Vec<Stack>, &'static str> {
         state if crate::large_kiln::bellows_facing(state).is_some() => Item::WoodenBellows,
         state if crate::content::is_advanced_workbench(state) => Item::AdvancedWorkbench,
         state if crate::farmstead::is_waterwheel(state) => Item::WoodenWaterwheel,
-        crate::content::SHORT_AXLE | crate::content::SHORT_AXLE_Z => Item::ShortAxle,
+        state if crate::farmstead::transmission::part(state) => {
+            crate::farmstead::transmission::part_item(state).unwrap()
+        }
         state if crate::content::is_water_mill(state) => Item::WaterMill,
         state if crate::content::is_water_thresher(state) => Item::WaterThresher,
         state if crate::content::is_seed_winnower(state) => Item::SeedWinnower,

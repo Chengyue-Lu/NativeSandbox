@@ -415,7 +415,10 @@ impl Kiln {
         }
     }
 
-    fn facing(&self) -> HorizontalFacing {
+    pub(crate) fn needs_air(&self) -> bool {
+        self.is_large() && self.stage == Stage::Firing && self.burning
+    }
+    pub(crate) fn facing(&self) -> HorizontalFacing {
         HorizontalFacing::from_front(self.front).expect("validated kiln front")
     }
 
@@ -2548,7 +2551,7 @@ pub(crate) fn large_firing_guide(entries: &mut Vec<crate::guide::Entry>) {
                 [Item::ShortAxle, Item::WoodenWaterwheel]
                     .map(|item| Part::one(Role::Station, item, 1)),
             );
-            "装入装铜坩埚、木炭和引火物。接通木风箱的短轴再点火，冷却后领出铜凿尖和原坩埚。"
+            "装入装铜坩埚、木炭和引火物。接通木风箱的传动轴再点火，冷却后领出铜凿尖和原坩埚。"
         } else {
             "把石灰岩单独装入大陶窑，用木炭煅成生石灰，冷却后再与杯水熟化。"
         };

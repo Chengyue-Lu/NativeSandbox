@@ -1,5 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
-
 use crate::{
     AIR, BlockEdit, BlockPosition, BlockState, DenseSection, HorizontalFacing,
     MultiblockDefinition, MultiblockPort, Player, World,
@@ -16,6 +14,7 @@ pub(crate) mod irrigation;
 pub use irrigation::FlowReading;
 pub mod mixing;
 pub mod timber;
+pub mod transmission;
 
 pub static WATERWHEEL: MultiblockDefinition<8> = MultiblockDefinition {
     id: "sandbox:wooden_waterwheel",
@@ -230,21 +229,13 @@ impl Waterwheel {
     }
 
     pub(crate) fn attached_load(self, world: &World<DenseSection>) -> Option<BlockPosition> {
-        let axle = axle_for(self.facing);
-        [-1, 1].into_iter().find_map(|side| {
-            let join = self
-                .center
-                .checked_offset(self.facing.rotate([side, 0, 0]))?;
-            let load = self
-                .center
-                .checked_offset(self.facing.rotate([2 * side, 0, 0]))?;
-            let input = self.facing.rotate([-side, 0, 0]);
-            (world.block(join) == Some(axle)
-                && world.block(load).is_some_and(|state| {
-                    load_axis(state) == Some(self.facing) && accepts_axle(state, input)
-                }))
-            .then_some(load)
-        })
+        world
+            .drives
+            .layout()
+            .at(self.center)?
+            .loads
+            .first()
+            .map(|&(at, _)| at)
     }
 
     pub(crate) fn removal(self, world: &World<DenseSection>) -> Option<[BlockEdit; 9]> {
@@ -285,15 +276,11 @@ impl WheelRotation {
     }
 
     pub(crate) fn advance(&mut self, world: &World<DenseSection>, routed: Option<RoutedWheel>) {
-        let natural = self.wheel.current_direction(world);
         let rated = i16::from(RATED_WHEEL_FLOW);
-        self.velocity = if natural != 0 {
-            i16::from(natural) * rated
-        } else {
-            routed.map_or(0, |drive| {
-                i16::from(drive.direction) * i16::from(drive.flow)
-            })
-        };
+        self.velocity = routed.map_or_else(
+            || i16::from(self.wheel.current_direction(world)) * rated,
+            |drive| i16::from(drive.direction) * i16::from(drive.flow),
+        );
         self.phase = (self.phase + self.velocity).rem_euclid(TICKS_PER_TURN * rated);
     }
 
@@ -305,14 +292,6 @@ impl WheelRotation {
         let sub_tick = self.velocity as f32 * (fraction.clamp(0.0, 1.0) - 1.0);
         (self.phase as f32 + sub_tick) * std::f32::consts::TAU
             / (TICKS_PER_TURN * i16::from(RATED_WHEEL_FLOW)) as f32
-    }
-}
-
-fn axle_for(facing: HorizontalFacing) -> BlockState {
-    if facing == HorizontalFacing::North {
-        crate::content::SHORT_AXLE
-    } else {
-        crate::content::SHORT_AXLE_Z
     }
 }
 
@@ -346,24 +325,14 @@ fn load_axis(state: BlockState) -> Option<HorizontalFacing> {
 }
 
 pub fn accepts_shaft_item(state: BlockState) -> bool {
-    is_waterwheel(state) || load_axis(state).is_some() || timber::is_part(state)
+    is_waterwheel(state)
+        || load_axis(state).is_some()
+        || timber::is_part(state)
+        || transmission::part(state)
 }
 
 pub(crate) fn shaft_port(state: BlockState, face: [i32; 3]) -> bool {
-    let facing = match state {
-        WOODEN_WATERWHEEL | crate::content::SHORT_AXLE => HorizontalFacing::North,
-        WOODEN_WATERWHEEL_Z | crate::content::SHORT_AXLE_Z => HorizontalFacing::East,
-        _ => {
-            let Some(facing) = load_axis(state) else {
-                return false;
-            };
-            facing
-        }
-    };
-    accepts_axle(state, face)
-        && [-1, 1]
-            .into_iter()
-            .any(|sign| facing.rotate([sign, 0, 0]) == face)
+    transmission::connects(state, face)
 }
 
 fn accepts_axle(state: BlockState, through: [i32; 3]) -> bool {
@@ -377,7 +346,8 @@ pub(crate) enum Drive {
     Misaligned,
     NoWheel,
     Incomplete,
-    OtherLoad,
+    Disconnected,
+    Waiting(u8),
     Lifting,
     Stopped(u8),
     Powered(u8),
@@ -391,94 +361,6 @@ impl Drive {
             0
         }
     }
-}
-
-pub(crate) fn power_for_load(
-    world: &World<DenseSection>,
-    load: BlockPosition,
-    reserved: &BTreeSet<BlockPosition>,
-    routed: &BTreeMap<BlockPosition, RoutedWheel>,
-) -> u8 {
-    drive_for_load(world, load, reserved, routed).power()
-}
-
-pub(crate) fn drive_for_load(
-    world: &World<DenseSection>,
-    load: BlockPosition,
-    reserved: &BTreeSet<BlockPosition>,
-    routed: &BTreeMap<BlockPosition, RoutedWheel>,
-) -> Drive {
-    use crate::content::{SHORT_AXLE, SHORT_AXLE_Z};
-    let Some(state) = world.block(load) else {
-        return Drive::Incomplete;
-    };
-    let Some(facing) = load_axis(state) else {
-        return Drive::Misaligned;
-    };
-    if timber::is_controller(state) && timber::controller_at(world, load) != Some(load) {
-        return Drive::Incomplete;
-    }
-    let mut best = Drive::NoAxle;
-    for step in [-1, 1] {
-        let offset = facing.rotate([step, 0, 0]);
-        let Some(join) = load.checked_offset(offset).and_then(|at| world.block(at)) else {
-            continue;
-        };
-        if join != axle_for(facing) || !accepts_axle(state, offset) {
-            if matches!(join, SHORT_AXLE | SHORT_AXLE_Z) {
-                best = best.max(Drive::Misaligned);
-            }
-            continue;
-        }
-        let Some(center) = load.checked_offset(facing.rotate([2 * step, 0, 0])) else {
-            continue;
-        };
-        let Some(wheel) = world
-            .block(center)
-            .and_then(|s| Waterwheel::from_controller(center, s))
-        else {
-            best = best.max(Drive::NoWheel);
-            continue;
-        };
-        let drive = if wheel.facing != facing {
-            Drive::Misaligned
-        } else if !wheel.intact(world) {
-            Drive::Incomplete
-        } else if reserved.contains(&center) {
-            Drive::Lifting
-        } else if wheel.attached_load(world) != Some(load) {
-            Drive::OtherLoad
-        } else {
-            let (wet, direction) = wheel.rim_flow(world);
-            if direction != 0 {
-                Drive::Powered(RATED_WHEEL_FLOW)
-            } else if let Some(drive) = routed.get(&center).filter(|d| d.flow > 0) {
-                Drive::Powered(drive.flow)
-            } else {
-                Drive::Stopped(wet)
-            }
-        };
-        best = best.max(drive);
-    }
-    best
-}
-
-pub(crate) fn axle_load(
-    world: &World<DenseSection>,
-    at: BlockPosition,
-    state: BlockState,
-) -> Option<BlockPosition> {
-    let dx = match state {
-        crate::content::SHORT_AXLE => [1, 0, 0],
-        crate::content::SHORT_AXLE_Z => [0, 0, 1],
-        _ => return None,
-    };
-    [dx, dx.map(|n| -n)].into_iter().find_map(|step| {
-        let load = at.checked_offset(step)?;
-        let machine = world.block(load)?;
-        let axis = load_axis(machine)?;
-        (axle_for(axis) == state && accepts_axle(machine, step.map(|n| -n))).then_some(load)
-    })
 }
 
 pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>, has_research: bool) {
@@ -496,7 +378,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>, has_research
             Part::one(Role::Station, Item::WoodenWaterwheel, 1),
             Part::one(Role::Station, Item::ShortAxle, 1),
         ]);
-        entry.note = "用一格同轴短轴连接木水轮和水力石磨。停轮或装上提水斗后暂停研磨。";
+        entry.note = "用传动轴连接木水轮和水力石磨。停轮或装上提水斗后暂停研磨。";
     }
     let mut entry = Entry::from_rule(
         Method::Processing,
@@ -504,7 +386,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>, has_research
         "farmstead.rs",
         vec![Part::one(Role::Station, Item::WoodenWaterwheel, 1)],
     );
-    entry.note = "对准河床顶面放置木水轮。底排三格均须有同向流水，也可从底排一端接入工程供水。轴心用一格同轴短轴连接设备。";
+    entry.note = "对准河床顶面放置木水轮。底排三格均须有同向流水，也可从底排一端接入工程供水。轴心沿轴向连接传动件。";
     entries.insert(mill_index.unwrap_or(entries.len()), entry);
     let mut entry = Entry::from_rule(
         Method::Processing,
@@ -518,7 +400,8 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>, has_research
         .map(|item| Part::one(Role::Station, item, 1))
         .to_vec(),
     );
-    entry.note = "用同轴短轴连接木水轮和高级工作台。受助力的工单在水轮满速时工时减半，停轮后按手工速度继续。";
+    entry.note =
+        "用传动轴连接木水轮和高级工作台。受助力的工单在水轮满速时工时减半，停轮后按手工速度继续。";
     entries.push(entry);
     timber::guide_placement(entries);
     dam::guide_entries(entries);

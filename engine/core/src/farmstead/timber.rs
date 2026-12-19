@@ -185,6 +185,6 @@ pub(super) fn guide_placement(entries: &mut Vec<Entry>) {
         ],
     );
     placement.note =
-        "机身占水平两格，可整件放在两格实心台面上，或直接接短轴。短轴另一端接转动的木水轮。";
+        "机身占水平两格，可整件放在两格实心台面上，或直接接传动轴。传动轴另一端接转动的木水轮。";
     entries.push(placement);
 }

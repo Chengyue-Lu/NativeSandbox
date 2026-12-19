@@ -11,7 +11,7 @@ use crate::{
     guide::{Entry, Method, Part, Phase, Role},
 };
 
-use super::{RATED_WHEEL_FLOW, irrigation::Irrigation, power_for_load};
+use super::{RATED_WHEEL_FLOW, irrigation::Irrigation};
 
 pub(crate) const UNITS_PER_STRAW: u16 = 8;
 const BATCH_UNITS: u16 = 4 * UNITS_PER_STRAW;
@@ -606,6 +606,10 @@ impl Mixing {
         self.composters.get_mut(index)
     }
 
+    pub(crate) fn running(&self) -> impl Iterator<Item = BlockPosition> + '_ {
+        self.mixers.iter().filter(|m| m.runs()).map(|m| m.at)
+    }
+
     pub(crate) fn mixer(&self, at: BlockPosition) -> Option<Mixer> {
         self.mixers
             .binary_search_by_key(&at, |stock| stock.at)
@@ -896,12 +900,7 @@ impl Mixing {
                 continue;
             };
             if mixer.runs() {
-                mixer.advance(power_for_load(
-                    world,
-                    mixer.at,
-                    &irrigation.buckets,
-                    &irrigation.routed_wheels,
-                ));
+                mixer.advance(irrigation.power(world, mixer.at));
             }
             if mixer.mother == 0 {
                 continue;
@@ -965,7 +964,7 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
             Part::one(Role::Input, Item::RawCompost, 1),
         ],
     );
-    mother.note = "水力搅拌机背面接清水，短轴接木水轮。前面的出液口直连或经水平木水管接肥液木缸正面左下方。用机内存水和原肥开工，空手右键启动，断力保留进度。";
+    mother.note = "水力搅拌机背面接清水，传动轴接木水轮。前面的出液口直连或经水平木水管接肥液木缸正面左下方。用机内存水和原肥开工，空手右键启动，断力保留进度。";
     mother.phases.push(Phase::FertilizerMix {
         units: MIX_WATER,
         rated_ticks: MIX_TICKS,
@@ -1004,7 +1003,7 @@ pub(super) fn guide(entries: &mut Vec<Entry>) {
             ],
         );
         entry.ticks = Some(MIX_TICKS);
-        entry.note = "空手蹲下右键切换砖泥配方。投料后从管路接入十份清水，用短轴供力，再空手右键启动。完成后空手取砖泥。";
+        entry.note = "空手蹲下右键切换砖泥配方。投料后从管路接入十份清水，用传动轴供力，再空手右键启动。完成后空手取砖泥。";
         entries.push(entry);
     }
     let (inputs, output) = MixOrder::LimeMortar.masonry().expect("mortar recipe");

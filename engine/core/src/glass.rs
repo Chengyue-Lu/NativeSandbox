@@ -189,7 +189,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
                 },
                 Phase::Cool { max_celsius: 40 },
             ]);
-            cast.note = "原料格放一副模，坩埚格放玻璃料。短轴带动木风箱持续供风。干模自动先快烧，成模直接灌注。取完四件返还空坩埚。";
+            cast.note = "原料格放一副模，坩埚格放玻璃料。传动轴带动木风箱持续供风。干模自动先快烧，成模直接灌注。取完四件返还空坩埚。";
             entries.push(cast);
         }
     }

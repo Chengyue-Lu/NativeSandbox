@@ -548,6 +548,9 @@ pub(crate) fn probe_item(state: BlockState) -> Option<Item> {
     if engine_core::lamp::is_lamp(state) {
         return Some(Item::ClayOilLamp);
     }
+    if let Some(part) = engine_core::farmstead::transmission::part_item(state) {
+        return Some(part);
+    }
     static BLOCK_ITEMS: std::sync::OnceLock<Vec<Option<Item>>> = std::sync::OnceLock::new();
     let items = BLOCK_ITEMS.get_or_init(|| {
         let mut items = vec![None; engine_core::content::LAST_BLOCK as usize + 1];
@@ -589,7 +592,15 @@ fn probe_block_name(state: BlockState) -> &'static str {
         block::DRY_GRAIN_JAR => "大陶罐干坯",
         state if block::is_advanced_workbench(state) => "高级工作台",
         state if engine_core::farmstead::is_waterwheel(state) => "木水轮",
-        block::SHORT_AXLE | block::SHORT_AXLE_Z => "短轴",
+        s if engine_core::farmstead::transmission::is_shaft(s) => "木制传动轴",
+        s if engine_core::farmstead::transmission::fitting(s) => {
+            match engine_core::farmstead::transmission::base(s) {
+                block::WOODEN_ELBOW => "木制转向箱",
+                block::WOODEN_SPLITTER => "木制分动箱",
+                _ if s >= block::CLUTCH_OPEN => "木制离合器 · 断开",
+                _ => "木制离合器 · 接合",
+            }
+        }
         state if block::is_water_mill(state) => "水力石磨",
         state if block::is_water_thresher(state) => "水力脱粒机",
         state if block::is_seed_winnower(state) => "水力风选机",
@@ -3640,6 +3651,7 @@ impl Canvas {
     }
 
     fn block_icon(&mut self, [x, y, size]: [f32; 3], state: engine_core::BlockState) {
+        let state = engine_core::farmstead::transmission::base(state);
         let state = if engine_core::content::is_chicken_nest(state) {
             engine_core::content::CHICKEN_NEST
         } else if let Some((base, _)) = engine_core::content::livestock_fixture(state) {

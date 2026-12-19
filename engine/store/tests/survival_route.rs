@@ -61,6 +61,8 @@ mod carrying;
 mod chef;
 #[path = "survival_route/chef_opening.rs"]
 mod chef_opening;
+#[path = "survival_route/drive_yard.rs"]
+mod drive_yard;
 #[path = "survival_route/fertilizer.rs"]
 mod fertilizer;
 #[path = "survival_route/forestry.rs"]

@@ -137,7 +137,7 @@ impl<S: SectionStorage> WorldSection<S> {
         }
     }
 
-    fn generated(terrain: S) -> Self {
+    fn generated(terrain: S, mut register: impl FnMut(SectionIndex, BlockState)) -> Self {
         let mut section = Self {
             terrain,
             fluids: None,
@@ -145,6 +145,9 @@ impl<S: SectionStorage> WorldSection<S> {
         };
         for index in SectionIndex::all() {
             let block = section.terrain.get(index);
+            if crate::farmstead::transmission::node(block) {
+                register(index, block);
+            }
             if FluidKind::at(block).is_some() || crate::content::is_wheel_rim(block) {
                 section.set(index, block);
             } else if block == crate::content::APPLE_FRUIT_SITE {
@@ -202,6 +205,7 @@ pub struct World<S> {
     edited: Option<BTreeSet<SectionPosition>>,
     finite_water: Option<FiniteWater>,
     pipe_revision: u64,
+    pub(crate) drives: crate::farmstead::transmission::Index,
     cellars: crate::cellar::SurveyCache,
 }
 
@@ -222,6 +226,7 @@ impl<S: SectionStorage> World<S> {
             edited: None,
             finite_water: None,
             pipe_revision: 0,
+            drives: Default::default(),
             cellars: Default::default(),
         }
     }
@@ -246,6 +251,7 @@ impl<S: SectionStorage> World<S> {
             edited: None,
             finite_water: None,
             pipe_revision: 0,
+            drives: Default::default(),
             cellars: Default::default(),
         })
     }
@@ -264,7 +270,11 @@ impl<S: SectionStorage> World<S> {
             .is_some_and(|bounds| bounds.intersects(WorldBounds::section(position)))
             && let std::collections::btree_map::Entry::Vacant(entry) = self.sections.entry(position)
         {
-            entry.insert(WorldSection::generated(storage));
+            entry.insert(WorldSection::generated(storage, |index, block| {
+                if let Some(at) = position.origin().checked_offset(index.coordinates()) {
+                    self.drives.edit(at, block);
+                }
+            }));
             self.cellars.invalidate();
             self.pipe_revision = self.pipe_revision.wrapping_add(1);
             true
@@ -275,6 +285,7 @@ impl<S: SectionStorage> World<S> {
 
     pub(crate) fn remove_section(&mut self, position: SectionPosition) {
         if self.sections.remove(&position).is_some() {
+            self.drives.unload(position);
             self.cellars.invalidate();
             self.pipe_revision = self.pipe_revision.wrapping_add(1);
         }
@@ -574,6 +585,15 @@ impl<S: SectionStorage> World<S> {
             if crate::farmstead::irrigation::is_network_cell(before)
                 || crate::farmstead::irrigation::is_network_cell(edit.state)
             {
+                self.pipe_revision = self.pipe_revision.wrapping_add(1);
+            }
+            if crate::content::is_wheel_rim(before) || crate::content::is_wheel_rim(edit.state) {
+                self.drives.water_changed();
+            }
+            if crate::farmstead::transmission::node(before)
+                || crate::farmstead::transmission::node(edit.state)
+            {
+                self.drives.edit(edit.position, edit.state);
                 self.pipe_revision = self.pipe_revision.wrapping_add(1);
             }
             storage.set(index, edit.state);

@@ -140,6 +140,10 @@ pub(crate) struct Irrigation {
     pub flow_readings: BTreeMap<BlockPosition, FlowReading>,
     #[serde(skip)]
     pub routed_wheels: BTreeMap<BlockPosition, RoutedWheel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) priority: Vec<BlockPosition>,
+    #[serde(skip)]
+    pub(crate) dispatch: super::transmission::Dispatch,
     #[serde(skip)]
     circuits: BTreeMap<BlockPosition, CachedNetwork>,
     #[serde(skip)]
@@ -154,7 +158,10 @@ pub(crate) struct Irrigation {
 
 impl Irrigation {
     pub fn empty(&self) -> bool {
-        self.tanks.is_empty() && self.buckets.is_empty() && self.dams.is_empty()
+        self.tanks.is_empty()
+            && self.buckets.is_empty()
+            && self.dams.is_empty()
+            && self.priority.is_empty()
     }
 
     pub fn tank(&self, position: BlockPosition) -> Option<Tank> {
@@ -226,6 +233,7 @@ impl Irrigation {
     pub(crate) fn reset_after_world_restore(&mut self) {
         // A rebuilt world's pipe revision is a new counter, not the old graph's generation.
         self.circuits.clear();
+        self.dispatch = Default::default();
         self.reset_readings();
         for tank in &mut self.tanks {
             tank.supplied = false;
@@ -1596,10 +1604,7 @@ mod tests {
             farm.flow_readings[&wheel].received,
             u32::from(RATED_WHEEL_FLOW)
         );
-        assert_eq!(
-            super::super::power_for_load(&world, load, &farm.buckets, &farm.routed_wheels),
-            RATED_WHEEL_FLOW
-        );
+        assert_eq!(farm.power(&world, load), RATED_WHEEL_FLOW);
 
         for z in 6..=8 {
             assert_eq!(

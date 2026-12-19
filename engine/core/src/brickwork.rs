@@ -359,7 +359,7 @@ impl Dryer {
         }
     }
 
-    fn facing(&self) -> HorizontalFacing {
+    pub(crate) fn facing(&self) -> HorizontalFacing {
         HorizontalFacing::from_front(self.front).expect("validated dryer direction")
     }
 
@@ -656,6 +656,6 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         .map(|item| Part::one(Station, item, 1))
         .to_vec(),
     );
-    draft.note = "木风箱下方要有实心支撑，出风口贴同层炉墙，背面经一格同轴短轴接木水轮。达温后供风可加速，断风则恢复普通速度。";
+    draft.note = "木风箱下方要有实心支撑，出风口贴同层炉墙，背面经传动轴接木水轮。达温后供风可加速，断风则恢复普通速度。";
     entries.push(draft);
 }

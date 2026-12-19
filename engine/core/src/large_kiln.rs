@@ -79,25 +79,27 @@ pub(crate) fn bellows_airflow(
     world: &World<DenseSection>,
     irrigation: &crate::farmstead::irrigation::Irrigation,
 ) -> u8 {
-    BELLOWS_PORTS
-        .into_iter()
-        .filter_map(|port| {
-            let wall = center.checked_offset(facing.rotate(port.offset))?;
-            let outside = facing.rotate(port.face);
-            let fan = wall.checked_offset(outside)?;
-            let direction = world.block(fan).and_then(bellows_facing)?;
-            if bellows_shaft(direction) != outside {
-                return None;
-            }
-            Some(crate::farmstead::power_for_load(
-                world,
-                fan,
-                &irrigation.buckets,
-                &irrigation.routed_wheels,
-            ))
-        })
+    connected_bellows(center, facing, world)
+        .map(|at| irrigation.power(world, at))
         .max()
         .unwrap_or(0)
+}
+
+pub(crate) fn connected_bellows(
+    center: BlockPosition,
+    facing: HorizontalFacing,
+    world: &World<DenseSection>,
+) -> impl Iterator<Item = BlockPosition> + '_ {
+    BELLOWS_PORTS.into_iter().filter_map(move |port| {
+        let wall = center.checked_offset(facing.rotate(port.offset))?;
+        let outside = facing.rotate(port.face);
+        let fan = wall.checked_offset(outside)?;
+        let direction = world.block(fan).and_then(bellows_facing)?;
+        if bellows_shaft(direction) != outside {
+            return None;
+        }
+        Some(fan)
+    })
 }
 
 const SHELL_SMALL: MultiblockDefinition<24> = MultiblockDefinition {
@@ -302,7 +304,7 @@ pub(crate) fn guide_entries(entries: &mut Vec<crate::guide::Entry>) {
         .map(|item| Part::one(Role::Station, item, 1))
         .to_vec(),
     );
-    assisted.note = "把木风箱放在窑芯一侧，出风口贴外墙，背面接一格同轴短轴。供风可提高长窑的烧成上限。超过自然通风上限的批次低于助燃温档时暂停。";
+    assisted.note = "把木风箱放在窑芯一侧，出风口贴外墙，背面接传动轴。供风可提高长窑的烧成上限。超过自然通风上限的批次低于助燃温档时暂停。";
     entries.push(assisted);
     crate::kiln::large_firing_guide(entries);
 }

@@ -660,6 +660,20 @@ impl BenchWork {
         })
     }
 
+    pub(crate) fn needs_drive(&self, food: &FoodBook) -> bool {
+        (self.accepts_assistance()
+            || matches!(
+                self.station(),
+                CraftingStation::WaterMill(_)
+                    | CraftingStation::WaterThresher(_)
+                    | CraftingStation::SeedWinnower(_)
+                    | CraftingStation::TimberMachine(_)
+            ))
+            && self.remaining > 0
+            && self.has_output_room()
+            && self.inputs_fresh(food)
+            && self.wet_mill_has_water() != Some(false)
+    }
     pub(crate) fn accepts_assistance(&self) -> bool {
         self.advanced
             && self.remaining != 0
@@ -2232,6 +2246,27 @@ const T0_PATTERNS: &[GridRecipe] = &[
     .advanced(),
     sample(&[b"##", b"& "], Item::Lumber, Item::CuttingBoard, 1),
     sample(&[b"p|p"], Item::Lumber, Item::ShortAxle, 1).advanced(),
+    sample(
+        &[b"p#p", b"p@#", b"ppp"],
+        Item::ShortAxle,
+        Item::WoodenElbow,
+        1,
+    )
+    .advanced(),
+    sample(
+        &[b"p#p", b"#@#", b"p#p"],
+        Item::ShortAxle,
+        Item::WoodenSplitter,
+        1,
+    )
+    .advanced(),
+    sample(
+        &[b" | ", b"#l#", b"p&p"],
+        Item::ShortAxle,
+        Item::WoodenClutch,
+        1,
+    )
+    .advanced(),
     sample(&[b"p p", b" r "], Item::Lumber, Item::WoodenWheelHub, 1).advanced(),
     sample(
         &[b" p ", b"p@p", b" p "],
@@ -2418,6 +2453,22 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
         }
         if rule.output.item == Item::StoneBoundChest {
             entry.note = "36 格通用收纳。上方留空开盖，拆箱时内容物掉落。";
+        }
+        match rule.output.item {
+            Item::ShortAxle => {
+                entry.note = "点侧面沿轴线延长，点轴端可接机器。蹲下点顶面立轴。整网最多 20 件和两台水轮，超过 10 件损耗 1 点。"
+            }
+            Item::WoodenElbow => {
+                entry.note =
+                    "输入端朝向安装面，空手右键切换垂直于输入的四个出口。等速换向，消耗 1 点动力。"
+            }
+            Item::WoodenSplitter => {
+                entry.note = "同一平面四面通轴。空手右键切换分动平面，消耗 1 点动力。"
+            }
+            Item::WoodenClutch => {
+                entry.note = "空手右键接合或断开，释放下游负载。断开时仍计入网络长度。"
+            }
+            _ => {}
         }
         if rule.output.item == Item::RoughMasonry {
             entry.note = "石头和圆石可以混用。石凿保留并耗一点耐久。";
@@ -2607,15 +2658,15 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 ),
                 Item::SoySlurry | Item::PotatoSlurry => (
                     "水力湿磨",
-                    "原料放左格，空碗放右格。水力石磨经短轴供力，从背面接清水。浆和湿渣一起领出。",
+                    "原料放左格，空碗放右格。水力石磨经传动轴供力，从背面接清水。浆和湿渣一起领出。",
                 ),
                 Item::GrainPotatoFlour | Item::CookedBeanFlour | Item::VegetableMushroomFlour => (
                     "干磨熟料",
-                    "把对应熟料放左格，水力石磨经短轴带动。额定动力下磨一份需 6 秒。",
+                    "把对应熟料放左格，水力石磨经传动轴带动。额定动力下磨一份需 6 秒。",
                 ),
                 _ => (
                     "Watermill wheat",
-                    "把短轴接到水力石磨的轴端，水轮转动时磨麦。",
+                    "把传动轴接到水力石磨的轴端，水轮转动时磨麦。",
                 ),
             };
             let mut entry = guide::grid_entry(
@@ -2646,7 +2697,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
             Part::one(Station, Item::WoodenWaterwheel, 1),
             Part::one(Station, Item::ShortAxle, 1),
         ]);
-        winnow.note = "用短轴连接转动的木水轮和风选机。每份带糠麦粮可领一份净麦粒和一份麦秕壳。";
+        winnow.note = "用传动轴连接转动的木水轮和风选机。每份带糠麦粮可领一份净麦粒和一份麦秕壳。";
         entries.push(winnow);
 
         let mut filtered = Entry::from_rule(
@@ -2684,7 +2735,7 @@ pub(crate) fn guide_entries(stone_age: bool) -> Vec<Entry> {
                 .map(|item| guide::Part::one(guide::Role::Station, item, 1)),
         );
         thresh.note =
-            "用短轴把水力脱粒机接到转动的木水轮，再投入带穗麦捆。停轮暂停，恢复后接着加工。";
+            "用传动轴把水力脱粒机接到转动的木水轮，再投入带穗麦捆。停轮暂停，恢复后接着加工。";
         thresh.mark_sheaf_outputs();
         entries.push(thresh);
         for order in TimberOrder::ALL {

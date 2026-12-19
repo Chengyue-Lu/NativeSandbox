@@ -65,6 +65,8 @@ impl Voxel for Cell {
                 | content::GRAIN_CABINET..=content::GRAIN_CABINET_WEST
                 | content::CELLAR_SHELF..=content::CELLAR_SHELF_WEST
                 | content::ADVANCED_WORKBENCH..=content::ADVANCED_WORKBENCH_WEST
+                | content::ROOT_WATER_OUTLET..=content::ROOT_WATER_OUTLET_Z
+                | content::SHORT_AXLE_Y..=content::DRIVE_LAST
                 | content::WOODEN_WATERWHEEL..=content::WOOD_TIMBER_MACHINE_PART_WEST
                 | content::WIDE_WATER_PIPE..=content::WOODEN_DAM_GATE_WEST
                 | content::FIELD_HEATER..=content::FIELD_HEATER_LAST
@@ -1909,13 +1911,8 @@ fn add_special_geometry(
                     continue;
                 }
                 let state = cell_at(cells, minimum).0;
-                if state.is_some_and(|s| matches!(s, content::SHORT_AXLE | content::SHORT_AXLE_Z))
-                    && axle_owner(state.unwrap(), |delta| {
-                        cell_at(cells, offset_cell(minimum, delta)).0
-                    })
-                    .is_some()
-                {
-                    // The rotating wheel owns this shaft, including when stopped.
+                if state.is_some_and(engine_core::farmstead::transmission::part) {
+                    // Motion is driven by the same active group as the machines.
                     continue;
                 }
                 if let Some(special) = state.filter(|&block| {
@@ -4759,19 +4756,34 @@ pub(crate) fn short_axle_model() -> &'static [Vertex] {
     })
 }
 
-// Pick one owner even when a single axle sits between two hubs.
-fn axle_owner(
-    state: BlockState,
-    block: impl Fn([i32; 3]) -> Option<BlockState>,
-) -> Option<[i32; 3]> {
-    let (axis, hub) = match state {
-        content::SHORT_AXLE => ([1, 0, 0], content::WOODEN_WATERWHEEL),
-        content::SHORT_AXLE_Z => ([0, 0, 1], content::WOODEN_WATERWHEEL_Z),
-        _ => return None,
-    };
-    [axis, axis.map(|n| -n)]
-        .into_iter()
-        .find(|&d| block(d) == Some(hub))
+// Keep the registered end fittings only on exposed ends. Stretch the
+// four longitudinal faces to the seam with no internal cap or extra ring.
+fn shaft_model(joined: [bool; 2]) -> &'static [Vertex] {
+    if joined == [false, false] {
+        return short_axle_model();
+    }
+    static SHAPES: [OnceLock<Vec<Vertex>>; 3] = [const { OnceLock::new() }; 3];
+    let key = usize::from(joined[0]) + 2 * usize::from(joined[1]);
+    SHAPES[key - 1].get_or_init(|| {
+        // short_axle_voxels has 3-pixel collars at both ends of a 16-pixel shaft.
+        let mut mesh = Vec::new();
+        for face in short_axle_model().chunks_exact(6) {
+            let [[lo, _, _], [hi, _, _]] = mesh_bounds(face);
+            if (joined[0] && hi <= 3. / 16.) || (joined[1] && lo >= 13. / 16.) {
+                continue;
+            }
+            mesh.extend(face.iter().copied().map(|mut v| {
+                if joined[0] && v.position[0] == 3. / 16. {
+                    v.position[0] = 0.;
+                }
+                if joined[1] && v.position[0] == 13. / 16. {
+                    v.position[0] = 1.;
+                }
+                v
+            }));
+        }
+        mesh
+    })
 }
 
 fn waterwheel_rotor() -> &'static [Vertex] {
@@ -4993,6 +5005,69 @@ pub fn rotating_waterwheels(
     let pivot = glam::Vec3::new(0.5, 1.5, 1.5);
     let eye = glam::Vec3::from(camera.eye());
     let forward = glam::Vec3::from(camera.direction());
+    use engine_core::farmstead::transmission as drive;
+    use glam::{Mat3, Vec3};
+    let unit = |i: usize| Vec3::from(drive::DIR[i].map(|v| v as f32));
+    for (at, state, joined) in world.transmission_parts() {
+        let center = Vec3::from(at.0.map(|v| v as f32)) + Vec3::splat(0.5);
+        let offset = center - eye;
+        if offset.dot(forward) < -1. || offset.length_squared() > 128. * 128. {
+            continue;
+        }
+        let angle = mode.shaft_angle(world, at, blend).unwrap_or(0.);
+        let brightness = light(center.to_array());
+        let (model, rotation) = if drive::is_shaft(state) {
+            let alignment = match drive::axis(state) {
+                1 => Mat3::from_rotation_z(std::f32::consts::FRAC_PI_2),
+                2 => Mat3::from_rotation_y(-std::f32::consts::FRAC_PI_2),
+                _ => Mat3::IDENTITY,
+            };
+            (
+                shaft_model(joined),
+                alignment * Mat3::from_rotation_x(-angle),
+            )
+        } else {
+            let base = drive::base(state);
+            let rot = match base {
+                content::WOODEN_ELBOW => {
+                    let (a, b) = drive::elbow(state);
+                    let (x, z) = (-unit(a), unit(b));
+                    Mat3::from_cols(x, z.cross(x), z)
+                }
+                content::WOODEN_SPLITTER => match state - base {
+                    1 => Mat3::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+                    2 => Mat3::from_rotation_z(std::f32::consts::FRAC_PI_2),
+                    _ => Mat3::IDENTITY,
+                },
+                _ => {
+                    let axis = match drive::axis(state) {
+                        1 => Mat3::from_rotation_z(std::f32::consts::FRAC_PI_2),
+                        2 => Mat3::from_rotation_y(-std::f32::consts::FRAC_PI_2),
+                        _ => Mat3::IDENTITY,
+                    };
+                    axis * Mat3::from_rotation_x(if state >= content::CLUTCH_OPEN {
+                        std::f32::consts::FRAC_PI_2
+                    } else {
+                        0.
+                    })
+                }
+            };
+            let Some(model) = carried_block_model(base) else {
+                continue;
+            };
+            (model, rot)
+        };
+        vertices.extend(model.iter().map(|v| {
+            let p = center + rotation * (Vec3::from(v.position) - Vec3::splat(0.5));
+            let shade = brightness * v.light;
+            crate::actor::ActorVertex {
+                position: p.extend(1.).to_array(),
+                color: [shade, shade, shade, 1.],
+                uv: v.uv,
+                tile: v.layer,
+            }
+        }));
+    }
     for rotation in mode.farm_wheels() {
         let wheel = rotation.wheel;
         let base = wheel.center.0.map(|c| c as f32);
@@ -5016,34 +5091,6 @@ pub fn rotating_waterwheels(
         let turn = glam::Quat::from_rotation_x(-rotation.angle(blend));
         let turned = wheel.facing == engine_core::HorizontalFacing::East;
         let brightness = light(base.map(|coordinate| coordinate + 0.5));
-        for side in [-1, 1] {
-            let delta = wheel.facing.rotate([side, 0, 0]);
-            let Some(at) = wheel.center.checked_offset(delta) else {
-                continue;
-            };
-            let Some(state) = world.block(at) else {
-                continue;
-            };
-            if axle_owner(state, |d| at.checked_offset(d).and_then(|p| world.block(p)))
-                != Some(delta.map(|n| -n))
-            {
-                continue;
-            }
-            let origin = at.0.map(|c| c as f32);
-            let brightness = light(origin.map(|c| c + 0.5));
-            vertices.extend(short_axle_model().iter().map(|vertex| {
-                let local = glam::Vec3::from(vertex.position) - glam::Vec3::splat(0.5);
-                let point = pivot + turn * local;
-                let [x, y, z] = waterwheel_position(point.to_array(), origin, turned);
-                let shade = brightness * vertex.light;
-                crate::actor::ActorVertex {
-                    position: [x, y, z, 1.],
-                    color: [shade, shade, shade, 1.],
-                    uv: vertex.uv,
-                    tile: vertex.layer,
-                }
-            }));
-        }
         vertices.extend(rotor.iter().chain(waterwheel_shaft()).map(|vertex| {
             let point = pivot + turn * (glam::Vec3::from(vertex.position) - pivot);
             let [x, y, z] = waterwheel_position(point.to_array(), base, turned);
@@ -6532,6 +6579,30 @@ mod tests {
                 .iter()
                 .any(|v| v.layer == inside && v.position[1] == 11.0 / 16.0)
         );
+    }
+
+    #[test]
+    fn shaft_runs_are_open_at_the_seam_and_root_outlets_keep_the_floor_visible() {
+        for ends in [[true, true], [true, false], [false, true], [false, false]] {
+            let model = shaft_model(ends);
+            let [lo, hi] = mesh_bounds(model);
+            assert_eq!((lo[0], hi[0]), (0., 1.));
+            for (side, joined) in ends.into_iter().enumerate() {
+                let cap = model
+                    .chunks_exact(6)
+                    .any(|face| face.iter().all(|v| v.position[0] == side as f32));
+                assert_ne!(cap, joined);
+            }
+            if ends == [true, true] {
+                assert_eq!(model.len(), 24);
+            }
+        }
+        for state in [content::ROOT_WATER_OUTLET, content::ROOT_WATER_OUTLET_Z] {
+            assert!(matches!(
+                Cell(Some(state)).get_visibility(),
+                VoxelVisibility::Empty
+            ));
+        }
     }
 
     #[test]

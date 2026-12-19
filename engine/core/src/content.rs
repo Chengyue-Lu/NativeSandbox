@@ -396,7 +396,13 @@ pub(crate) const BRICK_PILE_LAST: BlockState = BRICK_PILE_FIRST + 23;
 pub(crate) const WET_RIM_FIRST: BlockState = BRICK_PILE_LAST + 1;
 pub(crate) const WET_RIM_STRIDE: BlockState = FluidKind::FULL + 1;
 pub(crate) const WET_RIM_LAST: BlockState = WET_RIM_FIRST + 2 * WET_RIM_STRIDE - 1;
-const _: () = assert!(LAST_BLOCK == WET_RIM_LAST);
+pub const SHORT_AXLE_Y: BlockState = WET_RIM_LAST + 1;
+pub const WOODEN_ELBOW: BlockState = SHORT_AXLE_Y + 1;
+pub const WOODEN_SPLITTER: BlockState = WOODEN_ELBOW + 24;
+pub const WOODEN_CLUTCH: BlockState = WOODEN_SPLITTER + 3;
+pub const CLUTCH_OPEN: BlockState = WOODEN_CLUTCH + 3;
+pub const DRIVE_LAST: BlockState = CLUTCH_OPEN + 2;
+const _: () = assert!(LAST_BLOCK == DRIVE_LAST);
 
 pub const fn is_wheel_rim(state: BlockState) -> bool {
     matches!(
@@ -1472,6 +1478,40 @@ const NAMES: &[&str] = &[
     "sandbox:waterwheel_part_z_water_6",
     "sandbox:waterwheel_part_z_water_7",
     "sandbox:waterwheel_part_z_water_8",
+    "sandbox:short_axle_y",
+    "sandbox:wooden_elbow",
+    "sandbox:wooden_elbow_1",
+    "sandbox:wooden_elbow_2",
+    "sandbox:wooden_elbow_3",
+    "sandbox:wooden_elbow_4",
+    "sandbox:wooden_elbow_5",
+    "sandbox:wooden_elbow_6",
+    "sandbox:wooden_elbow_7",
+    "sandbox:wooden_elbow_8",
+    "sandbox:wooden_elbow_9",
+    "sandbox:wooden_elbow_10",
+    "sandbox:wooden_elbow_11",
+    "sandbox:wooden_elbow_12",
+    "sandbox:wooden_elbow_13",
+    "sandbox:wooden_elbow_14",
+    "sandbox:wooden_elbow_15",
+    "sandbox:wooden_elbow_16",
+    "sandbox:wooden_elbow_17",
+    "sandbox:wooden_elbow_18",
+    "sandbox:wooden_elbow_19",
+    "sandbox:wooden_elbow_20",
+    "sandbox:wooden_elbow_21",
+    "sandbox:wooden_elbow_22",
+    "sandbox:wooden_elbow_23",
+    "sandbox:wooden_splitter",
+    "sandbox:wooden_splitter_xy",
+    "sandbox:wooden_splitter_yz",
+    "sandbox:wooden_clutch",
+    "sandbox:wooden_clutch_y",
+    "sandbox:wooden_clutch_z",
+    "sandbox:wooden_clutch_open",
+    "sandbox:wooden_clutch_open_y",
+    "sandbox:wooden_clutch_open_z",
 ];
 
 pub fn block_name(state: BlockState) -> Option<&'static str> {
@@ -2276,6 +2316,9 @@ items! {
     AdvancedWorkbench => ("sandbox:advanced_workbench", Workstation),
     WoodenWaterwheel => ("sandbox:wooden_waterwheel", Workstation),
     ShortAxle => ("sandbox:short_axle", Building),
+    WoodenElbow => ("sandbox:wooden_elbow", Mechanism),
+    WoodenSplitter => ("sandbox:wooden_splitter", Mechanism),
+    WoodenClutch => ("sandbox:wooden_clutch", Mechanism),
     WaterMill => ("sandbox:water_mill", Workstation),
     WoodenWaterTank => ("sandbox:wooden_water_tank", Container),
     WoodenFlume => ("sandbox:wooden_flume", Building),
@@ -2967,7 +3010,10 @@ impl Item {
             Self::GrainCabinet => "Grain cabinet",
             Self::AdvancedWorkbench => "Advanced workbench",
             Self::WoodenWaterwheel => "Wooden waterwheel",
-            Self::ShortAxle => "Short axle",
+            Self::ShortAxle => "Wooden shaft",
+            Self::WoodenElbow => "Wooden right-angle drive",
+            Self::WoodenSplitter => "Wooden splitter",
+            Self::WoodenClutch => "Wooden clutch",
             Self::WaterMill => "Water mill",
             Self::WoodenWaterTank => "Wooden water tank",
             Self::WoodenFlume => "Wooden flume",
@@ -3257,6 +3303,9 @@ impl Item {
             Self::AdvancedWorkbench => Some(ADVANCED_WORKBENCH),
             Self::WoodenWaterwheel => Some(WOODEN_WATERWHEEL),
             Self::ShortAxle => Some(SHORT_AXLE),
+            Self::WoodenElbow => Some(WOODEN_ELBOW),
+            Self::WoodenSplitter => Some(WOODEN_SPLITTER),
+            Self::WoodenClutch => Some(WOODEN_CLUTCH),
             Self::WaterMill => Some(WATER_MILL),
             Self::WaterThresher => Some(WATER_THRESHER),
             Self::SeedWinnower => Some(SEED_WINNOWER),

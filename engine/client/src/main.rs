@@ -3811,7 +3811,9 @@ impl App {
             DRY_GRAIN_JAR => Item::DryLargeGrainJar,
             ADVANCED_WORKBENCH => Item::AdvancedWorkbench,
             state if engine_core::farmstead::is_waterwheel(state) => Item::WoodenWaterwheel,
-            SHORT_AXLE => Item::ShortAxle,
+            state if let Some(part) = engine_core::farmstead::transmission::part_item(state) => {
+                part
+            }
             state if engine_core::content::is_water_mill(state) => Item::WaterMill,
             state if engine_core::content::is_water_thresher(state) => Item::WaterThresher,
             state if engine_core::content::is_seed_winnower(state) => Item::SeedWinnower,
@@ -6133,12 +6135,15 @@ fn choose_use(
     // A shaft is an attachment, not a request to open the machine or
     // operate the bucket mount. Leave other uses of those blocks alone.
     if block.is_some_and(engine_core::farmstead::accepts_shaft_item) {
-        if held[0] == Some(Item::ShortAxle) {
+        if held[0].is_some_and(engine_core::farmstead::transmission::item) {
             return (Hand::Main, HeldUse::Place);
         }
-        if held == [None, Some(Item::ShortAxle)] {
+        if held[0].is_none() && held[1].is_some_and(engine_core::farmstead::transmission::item) {
             return (Hand::Off, HeldUse::Place);
         }
+    }
+    if block.is_some_and(engine_core::farmstead::transmission::fitting) && held[0].is_none() {
+        return (Hand::Main, HeldUse::Interact);
     }
     let bypass = sneak && held.iter().any(Option::is_some);
     if !bypass {

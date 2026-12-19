@@ -70,11 +70,25 @@ cargo fmt -p engine-client --check
 cargo test --release --locked -p engine-client -- waterwheel_faces cutting_board_preserves
 ~~~
 
-### 水轮、短轴和负载复核
+### 水轮、木制传动和负载复核
+
+`farmstead/transmission.rs` 按实际端口建立物理网和离合器隔开的运行分组。拓扑在构件改变时重建，工作状态、来水、提水斗或负载变化时刷新供给与排队结果。原来的传动轴保留 `sandbox:short_axle`。新增木制转向箱、分动箱、离合器。三种模型从工作室 `tools/t1_wooden_drive.py` 及已有木制水力色板生成。只给相邻同向轴隐藏内端套。
+
+在独立目录生成新的 48×32 测试档，检查完整水路、实际出料、断供再启和存读档。测试结束保留操作之前的样板。路径应指向本检出的试验文件，不要使用玩家存档。
+
+~~~powershell
+$env:DRIVE_YARD = Join-Path $PWD 'target/drive-yard.sqlite3'
+cargo test --locked -p engine-store --test survival_route drive_yard:: -- --nocapture
+cargo test --locked -p engine-core --lib -- transmission:: farmstead::irrigation
+Remove-Item Env:DRIVE_YARD
+~~~
+
+可将上述样板复制到新目录，用工作室打包后的 `engine-client.exe --stone-age --world <副本> --render-radius 4 --view-radius 4` 联查。面向双轮线出生，身后是竖轴及高位水箱。按轴、机器和水阀分别核对负载、实际输出和水量。
+
 
 在平底水道上让水横穿轮面。安装时点河床，轴心留空，轮缘可与流水共格。三格水位须沿轮面连续递减或递增，静水、垂直落水、只在下层流过或缺任一格都无动力。工程管路从底排任一端进水，另一端出水，三个过水格都计入该支路，阀门关断后在下一次供水结算停转。拆轮保留水。检查两种朝向、出区重载、炉窑风箱、提水斗、湿磨、搅拌、木作助力和自然生存制粉。
 
-对准轮心侧面右键装短轴，接轴端装机。观察短轴随轮转动，在轴上看是否接设备，在设备上看供力或停机原因。高级台分别测试空闲、受助力木作、其他工单。断开或装提水斗时木作恢复手工速度。另查柜、架和台面侧放，落点下方无有效支撑应当失败且不扣物品。
+对准轮心侧面右键装传动轴，接轴端装机。观察传动轴随轮转动，在轴上看是否接设备，在设备上看供力或停机原因。高级台分别测试空闲、受助力木作、其他工单。断开或装提水斗时木作恢复手工速度。另查柜、架和台面侧放，落点下方无有效支撑应当失败且不扣物品。
 
 ~~~powershell
 cargo test --release --locked --workspace -- wheel shaft axle milling_meters buckets_raise natural_sushi
